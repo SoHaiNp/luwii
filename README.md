@@ -1,0 +1,76 @@
+# LuWii
+
+A homebrew emulation hub for the Nintendo Wii with [RetroAchievements](https://retroachievements.org) support, built **without RetroArch**: our own frontend, libretro cores linked statically, and [`rcheevos`](https://github.com/RetroAchievements/rcheevos) for achievements.
+
+> **Status: pre-alpha.** Nothing here is playable yet. The first milestone (M0) is a diagnostic program that validates the build, logging and debugging loop in Dolphin and on real hardware.
+
+## Goals
+
+- Play retro systems on a softmodded Wii with achievements, playlists and cover art, in one place.
+- Keep it light: the Wii has a 729 MHz PowerPC CPU and 88 MB of RAM, and no operating system.
+- Talk to RetroAchievements correctly from the Wii: plain HTTP, reliable DNS, chunked `recv`, and our own User-Agent.
+
+## Architecture
+
+```
+frontend (ours, MIT)  ──  libretro API (libretro.h)  ──  core (e.g. Gambatte)
+        │
+        └── rcheevos (rc_client): login, game hash, per-frame checks, unlocks
+```
+
+- One `.dol` per core. Each binary is our frontend plus one core, and carries that core's license.
+- The same frontend code builds for the Wii (libogc) and for Linux (SDL2), so most logic can be tested on a PC.
+- A launcher `.dol` (coverflow, playlists) will start the per-core binaries.
+
+## Roadmap
+
+| Milestone | Deliverable |
+|---|---|
+| M0 | Diagnostic `hello` running in Dolphin and on a real Wii; build, log and debug tooling |
+| M1 | Minimal libretro frontend on Linux running Gambatte |
+| M2 | `rcheevos` on Linux: login, game identification, one casual unlock |
+| M3 | Wii backend (video, audio, input, SD, network) running in Dolphin |
+| M4 | Pilot complete on real hardware: one game, login and one unlock |
+
+## Building
+
+Requirements: Docker. Everything builds in the official [devkitPro](https://devkitpro.org) image.
+
+```sh
+tools/build.sh spikes/m0-hello            # -> spikes/m0-hello/m0-hello.dol
+```
+
+`LUWII_IMAGE` selects another image (default: `devkitpro/devkitppc:latest`).
+
+## Running
+
+**In Dolphin** (Flatpak `org.DolphinEmu.dolphin-emu`):
+
+```sh
+tools/run-dolphin.sh spikes/m0-hello/m0-hello.dol 40
+LUWII_GDB_PORT=2345 tools/run-dolphin.sh spikes/m0-hello/m0-hello.dol 120   # wait for gdb
+```
+
+The script uses its own Dolphin profile, a virtual SD card backed by a folder, and prints the program's log (OSREPORT). Dolphin uses the host's network stack, so network bugs specific to the Wii do not reproduce there.
+
+**On a Wii** with the Homebrew Channel open:
+
+```sh
+WII_IP=<wii-ip> tools/send-wii.sh spikes/m0-hello/m0-hello.dol
+```
+
+## RetroAchievements
+
+This is an **unofficial, unapproved** client. Until RetroAchievements approves it, the server treats it as an unknown client: login and **casual (softcore)** unlocks only, no hardcore. The client identifies itself with its own User-Agent and never with another emulator's. Development uses test accounts.
+
+## Use of AI
+
+This project is developed with heavy assistance from AI coding agents (Claude Code). Every change is reviewed by a human maintainer before it is merged. We do **not** send AI-assisted code to upstream projects whose contribution policies forbid it. See [AGENTS.md](AGENTS.md).
+
+## No ROMs
+
+This repository contains no game ROMs, BIOS files or copyrighted game data, and never will. Tests use public homebrew or test ROMs only.
+
+## License
+
+Our code is released under the [MIT License](LICENSE). Third-party components keep their own licenses; see [THIRD_PARTY.md](THIRD_PARTY.md). A distributed `.dol` is covered by the license of the core linked into it (for example, GPL-2.0 for Gambatte).
