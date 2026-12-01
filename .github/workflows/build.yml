@@ -13,9 +13,22 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
+      - name: Trust the checkout inside the container
+        run: git config --global --add safe.directory '*'
       - name: Build the M0 diagnostic spike
         run: make -C spikes/m0-hello
+      - name: Build the Gambatte core for Wii
+        run: tools/build-core.sh gambatte wii
       - uses: actions/upload-artifact@v4
         with:
           name: m0-hello
           path: spikes/m0-hello/m0-hello.dol
+
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Build the Gambatte core for Linux
+        run: tools/build-core.sh gambatte linux

@@ -29,6 +29,7 @@ A Wii homebrew emulation frontend: our code (MIT) + libretro cores linked static
 ## Build and test
 
 - Wii build: `tools/build.sh <dir>` (Docker image `devkitpro/devkitppc:latest`).
+- Cores: `tools/build-core.sh <core> <wii|linux>` builds a static library out of tree into `build/lib/<platform>/`. Never build inside `cores/`: it dirties the submodule.
 - Dolphin: `tools/run-dolphin.sh <app.dol> [seconds]`; `LUWII_GDB_PORT=<port>` for gdb (switches Dolphin to the interpreter, because the JIT ignores breakpoints).
 - Real Wii: `WII_IP=<ip> tools/send-wii.sh <app.dol>` with the Homebrew Channel open.
 - Dolphin does not reproduce the Wii's network stack (it uses the host's DNS and sockets) and does not emulate the CPU data cache by default. Network, cache and performance changes must be checked on real hardware before they are called done.
