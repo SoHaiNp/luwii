@@ -1,0 +1,21 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  wii:
+    runs-on: ubuntu-latest
+    container: devkitpro/devkitppc:latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Build the M0 diagnostic spike
+        run: make -C spikes/m0-hello
+      - uses: actions/upload-artifact@v4
+        with:
+          name: m0-hello
+          path: spikes/m0-hello/m0-hello.dol
