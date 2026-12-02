@@ -1,0 +1,63 @@
+{
+  "configurations": [
+    {
+      "name": "Wii (devkitPPC)",
+      "compilerPath": "${env:HOME}/.local/share/luwii/devkitpro/devkitPPC/bin/powerpc-eabi-gcc",
+      "compilerArgs": [
+        "-mrvl",
+        "-mcpu=750",
+        "-meabi",
+        "-mhard-float"
+      ],
+      "defines": [
+        "GEKKO",
+        "HW_RVL",
+        "__LIBRETRO__",
+        "HAVE_STDINT_H",
+        "HAVE_INTTYPES_H",
+        "CC_RESAMPLER_NO_HIGHPASS",
+        "VIDEO_RGB565",
+        "__wiiu__",
+        "__wut__"
+      ],
+      "includePath": [
+        "${workspaceFolder}/src",
+        "${workspaceFolder}/third_party",
+        "${env:HOME}/.local/share/luwii/devkitpro/libogc/include",
+        "${env:HOME}/.local/share/luwii/devkitpro/portlibs/wii/include",
+        "${env:HOME}/.local/share/luwii/devkitpro/portlibs/ppc/include",
+        "${workspaceFolder}/cores/gambatte/libgambatte/src",
+        "${workspaceFolder}/cores/gambatte/libgambatte/include",
+        "${workspaceFolder}/cores/gambatte/common",
+        "${workspaceFolder}/cores/gambatte/common/resample",
+        "${workspaceFolder}/cores/gambatte/libgambatte/libretro",
+        "${workspaceFolder}/cores/gambatte/libgambatte/libretro-common/include"
+      ],
+      "intelliSenseMode": "linux-gcc-x86"
+    },
+    {
+      "name": "Linux (host GCC)",
+      "compilerPath": "/usr/bin/gcc",
+      "defines": [
+        "__LIBRETRO__",
+        "HAVE_STDINT_H",
+        "HAVE_INTTYPES_H",
+        "CC_RESAMPLER_NO_HIGHPASS",
+        "VIDEO_RGB565"
+      ],
+      "includePath": [
+        "${workspaceFolder}/src",
+        "${workspaceFolder}/third_party",
+        "/usr/include/SDL2",
+        "${workspaceFolder}/cores/gambatte/libgambatte/src",
+        "${workspaceFolder}/cores/gambatte/libgambatte/include",
+        "${workspaceFolder}/cores/gambatte/common",
+        "${workspaceFolder}/cores/gambatte/common/resample",
+        "${workspaceFolder}/cores/gambatte/libgambatte/libretro",
+        "${workspaceFolder}/cores/gambatte/libgambatte/libretro-common/include"
+      ],
+      "intelliSenseMode": "linux-gcc-x64"
+    }
+  ],
+  "version": 4
+}
