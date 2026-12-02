@@ -9,6 +9,7 @@ Components used or planned, with their licenses. A component is listed under **I
 | libogc | Wii hardware library (video, input, SD, network) | zlib, with BSD-licensed RTEMS portions | https://github.com/devkitPro/libogc |
 | libfat | FAT filesystem on SD/USB | BSD-3-Clause | https://github.com/devkitPro/libfat |
 | devkitPPC / newlib | toolchain and C library | GPL (toolchain, does not apply to output); newlib: BSD-style | https://devkitpro.org |
+| Gambatte (libretro) | Game Boy / Game Boy Color core, `cores/gambatte` submodule | GPL-2.0-only | https://github.com/libretro/gambatte-libretro |
 
 ## Planned
 
@@ -16,7 +17,6 @@ Components used or planned, with their licenses. A component is listed under **I
 |---|---|---|---|
 | rcheevos | RetroAchievements client logic | MIT | https://github.com/RetroAchievements/rcheevos |
 | libretro.h | frontend/core API | MIT (this header only) | https://github.com/libretro/RetroArch/blob/master/libretro-common/include/libretro.h |
-| Gambatte (libretro) | Game Boy / Game Boy Color core | GPL-2.0-only | https://github.com/libretro/gambatte-libretro |
 | SDL2 | Linux backend for testing | zlib | https://github.com/libsdl-org/SDL |
 
 ## Combining licenses

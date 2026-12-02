@@ -37,8 +37,13 @@ frontend (ours, MIT)  ──  libretro API (libretro.h)  ──  core (e.g. Gamb
 Requirements: Docker. Everything builds in the official [devkitPro](https://devkitpro.org) image.
 
 ```sh
-tools/build.sh spikes/m0-hello            # -> spikes/m0-hello/m0-hello.dol
+git submodule update --init                 # third-party cores and libraries
+tools/build.sh spikes/m0-hello              # -> spikes/m0-hello/m0-hello.dol
+tools/build-core.sh gambatte wii            # -> build/lib/wii/libgambatte_libretro.a
+tools/build-core.sh gambatte linux          # -> build/lib/linux/libgambatte_libretro.a
 ```
+
+Cores are built out of tree, from a copy under `build/cores/`, so the submodules stay clean. The Linux build uses the host compiler; `LUWII_CFLAGS` adds flags such as sanitizers.
 
 `LUWII_IMAGE` selects another image (default: `devkitpro/devkitppc:latest`).
 

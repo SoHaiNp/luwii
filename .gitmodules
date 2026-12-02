@@ -1,0 +1,3 @@
+[submodule "cores/gambatte"]
+	path = cores/gambatte
+	url = https://github.com/libretro/gambatte-libretro.git
