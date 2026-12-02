@@ -10,6 +10,8 @@ Components used or planned, with their licenses. A component is listed under **I
 | libfat | FAT filesystem on SD/USB | BSD-3-Clause | https://github.com/devkitPro/libfat |
 | devkitPPC / newlib | toolchain and C library | GPL (toolchain, does not apply to output); newlib: BSD-style | https://devkitpro.org |
 | Gambatte (libretro) | Game Boy / Game Boy Color core, `cores/gambatte` submodule | GPL-2.0-only | https://github.com/libretro/gambatte-libretro |
+| dmg-acid2 v1.0 | Test ROM and reference image, `tests/roms/dmg-acid2/` (not linked into any binary) | MIT | https://github.com/mattcurrie/dmg-acid2 |
+| cgb-acid2 v1.1 | Test ROM and reference image, `tests/roms/cgb-acid2/` (not linked into any binary) | MIT | https://github.com/mattcurrie/cgb-acid2 |
 
 ## Planned
 

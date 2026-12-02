@@ -21,7 +21,7 @@ A Wii homebrew emulation frontend: our code (MIT) + libretro cores linked static
 - **Upstream etiquette.** Before proposing a change to any third-party project, read its CONTRIBUTING and AI policy. Do not send AI-assisted code to projects that forbid it (as of 2026: mGBA, libogc2, Dolphin, SDL, QEMU).
 - **Third-party code stays third-party.** Cores and libraries come in as git submodules pinned to a commit or tag, or as a single copied file with its license header (`libretro.h`). Patches go to a fork, never as silent edits of vendored code. Record every component in `THIRD_PARTY.md`.
 - **Licenses.** Our code is MIT. Never link a non-commercial core (Snes9x, Genesis Plus GX) into a binary with GPL code.
-- **No ROMs, BIOS files or game data** in the repository, tests, commit messages or logs. Tests use public homebrew or test ROMs.
+- **No commercial ROMs, BIOS files or game data** in the repository, tests, commit messages or logs. The only ROMs in the repository are redistributable test ROMs listed in `tests/roms/README.md`, each with its license, source release and SHA-256. Personal ROMs go in the git-ignored `roms/` folder.
 - **Secrets.** Never commit or log RetroAchievements passwords or tokens. Redact `password`/`token` fields in any log or HTTP trace.
 - **RetroAchievements.** Always identify with this project's own User-Agent (`LuWii/<version> (<platform>) <core>/<version>`), never with another emulator's. Development uses test accounts.
 
