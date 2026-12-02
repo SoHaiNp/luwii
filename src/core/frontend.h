@@ -51,6 +51,8 @@ struct lw_option_setting {
 	const char *value;
 };
 
+/* The frontend keeps the pointers in this struct (not copies): the strings
+ * must stay valid until lw_frontend_deinit. */
 struct lw_frontend_config {
 	const char *system_dir; /* BIOS and similar files; NULL = none */
 	const char *save_dir;   /* NULL = none */

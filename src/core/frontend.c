@@ -172,10 +172,9 @@ static void RETRO_CALLCONV core_log(enum retro_log_level level, const char *fmt,
 	va_end(ap);
 }
 
+/* libretro: answer true even without a directory, with NULL. */
 static bool get_directory(const char *dir, void *data)
 {
-	if (!dir)
-		return false;
 	*(const char **)data = dir;
 	return true;
 }
@@ -235,9 +234,16 @@ static bool RETRO_CALLCONV environment(unsigned cmd, void *data)
 	case RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO:
 		fe.av = *(const struct retro_system_av_info *)data;
 		return true;
-	case RETRO_ENVIRONMENT_SET_GEOMETRY:
-		fe.av.geometry = *(const struct retro_game_geometry *)data;
+	case RETRO_ENVIRONMENT_SET_GEOMETRY: {
+		/* max_width/max_height are ignored by definition: the core may
+		 * leave them 0, and platforms size their buffers from them. */
+		const struct retro_game_geometry *g = data;
+
+		fe.av.geometry.base_width = g->base_width;
+		fe.av.geometry.base_height = g->base_height;
+		fe.av.geometry.aspect_ratio = g->aspect_ratio;
 		return true;
+	}
 
 	case RETRO_ENVIRONMENT_SET_MESSAGE:
 		LW_LOGI(MOD_CORE, "message: %s", ((const struct retro_message *)data)->msg);

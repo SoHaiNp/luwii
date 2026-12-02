@@ -12,6 +12,8 @@
 #
 # The core library comes from tools/build-core.sh, which this Makefile runs
 # when the library is missing. After updating a core, run it again by hand.
+#
+# Needs GNU make 4.3 or newer (grouped targets, "&:").
 
 CORE ?= gambatte
 

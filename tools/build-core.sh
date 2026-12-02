@@ -24,6 +24,9 @@
 #                                flags, so each binary gets the version its
 #                                core was written against.
 set -euo pipefail
+# When called from make, MAKEFLAGS would carry the caller's variables (e.g.
+# CFLAGS=...) into the core's make and override its own "+=" assignments.
+unset MAKEFLAGS MFLAGS MAKELEVEL
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 CORE=${1:?usage: build-core.sh <core> <platform>}
 PLATFORM=${2:?usage: build-core.sh <core> <platform>}

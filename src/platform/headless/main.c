@@ -22,6 +22,7 @@
 #define MOD "run"
 #define MAX_OPTIONS 32
 #define MAX_ROM_SIZE (64u * 1024 * 1024)
+#define MAX_FRAMES 10000000ul /* about 46 hours of emulated time at 60 fps */
 
 struct frame {
 	unsigned char *pixels; /* tightly packed copy of the last frame */
@@ -103,17 +104,18 @@ static int16_t on_input_state(void *user, unsigned port, unsigned device,
 	return 0;
 }
 
-/* Reads one pixel as an integer, whatever the host byte order. */
+/* Reads one pixel as an integer, whatever the host byte order, without the
+ * bits the format leaves unused (cores may leave garbage there). */
 static uint32_t pixel_at(const struct frame *fr, size_t i)
 {
 	if (fr->format == LW_PIXEL_XRGB8888) {
 		uint32_t p;
 		memcpy(&p, fr->pixels + i * 4, 4);
-		return p;
+		return p & 0x00FFFFFFu;
 	} else {
 		uint16_t p;
 		memcpy(&p, fr->pixels + i * 2, 2);
-		return p;
+		return fr->format == LW_PIXEL_0RGB1555 ? p & 0x7FFFu : p;
 	}
 }
 
@@ -229,7 +231,7 @@ static void usage(FILE *out)
 {
 	fprintf(out,
 	        "usage: luwii-headless [options] <rom>\n"
-	        "  --frames N        frames to run (default 300)\n"
+	        "  --frames N        frames to run (default 300, at most 10000000)\n"
 	        "  --hash-every N    also print the hash every N frames (default: only the last)\n"
 	        "  --option KEY=VAL  set a core option (repeatable; unknown keys or values fail)\n"
 	        "  --dump FILE.ppm   write the last frame as a PPM image\n"
@@ -237,13 +239,16 @@ static void usage(FILE *out)
 	        "  --core-debug      show the core's debug log lines\n");
 }
 
+/* A plain decimal count from 0 to MAX_FRAMES (no sign, no spaces). */
 static int parse_count(const char *s, unsigned long *out)
 {
 	char *end;
 
+	if (*s < '0' || *s > '9')
+		return 0;
 	errno = 0;
 	*out = strtoul(s, &end, 10);
-	return errno == 0 && *s && !*end && s[0] != '-';
+	return errno == 0 && !*end && *out <= MAX_FRAMES;
 }
 
 int main(int argc, char **argv)

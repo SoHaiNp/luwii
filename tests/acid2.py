@@ -7,9 +7,12 @@ Comparison rules (see tests/roms/README.md):
   - dmg-acid2: every pixel equal in shade index (0 = lightest .. 3 = darkest),
     because Gambatte's grey palette differs from upstream's.
 
-Two negative controls run each ROM with a setting that changes the colours
-(a coloured palette for DMG, colour correction for CGB) and expect a mismatch,
-to prove each comparison can fail.
+Negative controls prove the comparison can fail:
+  - for every passing case, the emulator frame is changed in exactly one
+    pixel, to another valid value (another grey shade, or a 5-bit colour one
+    step away), and the comparison must report exactly that pixel;
+  - two runs with a setting that changes the colours (a coloured palette for
+    DMG, colour correction for CGB) must not match the reference.
 
 Python standard library only (no Pillow). Writes each emulator frame as a PNG
 to the output folder, plus a diff image when a test fails.
@@ -27,6 +30,7 @@ import zlib
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ROMS = os.path.join(REPO, "tests", "roms")
 FRAMES = 300  # the picture is stable from frame ~30 on; leave a margin
+RUNNER_TIMEOUT = 120  # seconds; 300 frames take well under 1 s
 
 # Fixed so the output does not depend on the core's defaults.
 COMMON_OPTIONS = {
@@ -150,11 +154,13 @@ def read_ppm(path):
         data = f.read()
     fields, pos = [], 0
     while len(fields) < 4:
-        while data[pos:pos + 1].isspace():
+        while pos < len(data) and data[pos:pos + 1].isspace():
             pos += 1
         start = pos
-        while not data[pos:pos + 1].isspace():
+        while pos < len(data) and not data[pos:pos + 1].isspace():
             pos += 1
+        if pos >= len(data):
+            raise ValueError(f"{path}: truncated header")
         fields.append(data[start:pos])
     pos += 1  # the single whitespace after maxval
     if fields[0] != b"P6" or fields[3] != b"255":
@@ -220,33 +226,68 @@ def compare(output, reference, mode):
     return bad, first, mask
 
 
+def expand_5bit(c):
+    return (c << 3) | (c >> 2)
+
+
+def mutate_one_pixel(output, reference, mode):
+    """A copy of the output with one pixel changed to another valid value:
+    the next grey shade (DMG) or the red channel one 5-bit step away (CGB).
+    The pixel is the first one where the reference is not white."""
+    for y, rrow in enumerate(reference):
+        for x, r in enumerate(rrow):
+            if r != (255, 255, 255):
+                break
+        else:
+            continue
+        break
+    o = output[y][x]
+    # Computed here, not with CORE_SHADES or to_5bit, so that a broken
+    # comparison cannot also break the mutation that is meant to catch it.
+    o5 = tuple(c >> 3 for c in o)
+    if mode == "shade":
+        greys = [(31, 31, 31), (20, 20, 20), (10, 10, 10), (0, 0, 0)]
+        new = tuple(expand_5bit(c) for c in greys[(greys.index(o5) + 1) % 4])
+    else:
+        r5, g5, b5 = o5
+        new = (expand_5bit(r5 ^ 1), expand_5bit(g5), expand_5bit(b5))
+    mutated = [list(row) for row in output]
+    mutated[y][x] = new
+    return mutated, (x, y)
+
+
 def diff_image(output, mask):
     """Output dimmed, mismatched pixels in red."""
     return [[tuple(c // 3 for c in px) if ok else (255, 0, 0) for px, ok in zip(orow, mrow)]
             for orow, mrow in zip(output, mask)]
 
 
-def check_sha256(rom):
+def check_sha256(name):
+    """ROMs and reference images must be the upstream files."""
     sums = {}
     with open(os.path.join(ROMS, "SHA256SUMS")) as f:
         for line in f:
-            digest, name = line.split()
-            sums[name.lstrip("*")] = digest
-    with open(os.path.join(ROMS, rom), "rb") as f:
+            digest, listed = line.split()
+            sums[listed.lstrip("*")] = digest
+    with open(os.path.join(ROMS, name), "rb") as f:
         actual = hashlib.sha256(f.read()).hexdigest()
-    if sums.get(rom) != actual:
-        raise ValueError(f"{rom}: SHA-256 does not match tests/roms/SHA256SUMS")
+    if sums.get(name) != actual:
+        raise ValueError(f"{name}: SHA-256 does not match tests/roms/SHA256SUMS")
 
 
 def run_case(case, runner, outdir, tmpdir):
     check_sha256(case["rom"])
+    check_sha256(case["reference"])
     options = dict(COMMON_OPTIONS, **case["options"])
     ppm = os.path.join(tmpdir, case["name"] + ".ppm")
     cmd = [runner, "--frames", str(FRAMES), "--dump", ppm]
     for key, value in options.items():
         cmd += ["--option", f"{key}={value}"]
     cmd.append(os.path.join(ROMS, case["rom"]))
-    proc = subprocess.run(cmd, capture_output=True, text=True)
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=RUNNER_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return False, f"runner did not finish in {RUNNER_TIMEOUT} s"
     if proc.returncode != 0:
         return False, f"runner failed ({proc.returncode}):\n{proc.stderr}"
 
@@ -258,7 +299,14 @@ def run_case(case, runner, outdir, tmpdir):
 
     if case["expect_match"]:
         if bad == 0:
-            return True, f"identical to the reference ({frame_line})"
+            mutated, (x, y) = mutate_one_pixel(output, reference, case["compare"])
+            mbad, mfirst, _ = compare(mutated, reference, case["compare"])
+            if mbad != 1 or not mfirst[0].startswith(f"({x},{y}) "):
+                return False, (f"identical to the reference, but a one-pixel change at "
+                               f"({x},{y}) gave {mbad} mismatches instead of 1: "
+                               "the comparison is not working")
+            return True, (f"identical to the reference ({frame_line}); "
+                          f"a one-pixel change at ({x},{y}) is detected")
         write_png(os.path.join(outdir, case["name"] + "-diff.png"), diff_image(output, mask))
         return False, (f"{bad} pixels differ ({frame_line}); first: " + "; ".join(first) +
                        f"\n  diff image: {os.path.join(outdir, case['name'] + '-diff.png')}")

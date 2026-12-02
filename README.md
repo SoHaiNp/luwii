@@ -50,7 +50,7 @@ Cores are built out of tree, from a copy under `build/cores/`, so the submodules
 
 ## Testing
 
-`make test` runs [dmg-acid2 and cgb-acid2](tests/roms/README.md) for 300 frames each through the headless runner and compares the last frame with the upstream reference images, pixel by pixel (5 bits per channel for CGB, shade index for DMG). Two negative controls change the colours on purpose and must fail the comparison, which shows the test can catch a difference. The emulator frames are written to `build/test-output/` as PNG files; CI uploads them as the `test-output` artifact.
+`make test` runs [dmg-acid2 and cgb-acid2](tests/roms/README.md) for 300 frames each through the headless runner and compares the last frame with the upstream reference images, pixel by pixel (5 bits per channel for CGB, shade index for DMG). Negative controls show the test can catch a difference: for each passing case, one pixel of the emulator frame is changed to another valid shade or colour and must be reported; and two runs change the colours on purpose and must not match. The ROMs and the reference images are checked against `tests/roms/SHA256SUMS` first. The emulator frames are written to `build/test-output/` as PNG files; CI uploads them as the `test-output` artifact.
 
 The runner can also be used by hand:
 
@@ -59,7 +59,7 @@ build/linux/luwii-headless-gambatte --frames 300 --hash-every 60 \
     --option gambatte_gb_hwmode=GB --dump frame.ppm tests/roms/dmg-acid2/dmg-acid2.gb
 ```
 
-It prints `frame <n> <hash> <w>x<h> <format>` for the hashed frames. The hash does not depend on byte order, so the same picture gives the same hash on a PC and on the Wii. A core option with an unknown name or value is an error, never a silent fallback to the default.
+It prints `frame <n> <hash> <w>x<h> <format>` for the hashed frames. The hash is computed from pixel values with the unused bits masked, not from memory bytes, so it does not depend on byte order: the same picture should give the same hash on a PC and on the Wii (not yet checked on a Wii). A core option with an unknown name or value is an error, never a silent fallback to the default.
 
 `LUWII_IMAGE` selects another image (default: `devkitpro/devkitppc:latest`).
 
