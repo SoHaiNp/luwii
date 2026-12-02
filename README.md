@@ -55,7 +55,7 @@ The Wii toolchain lives in the Docker image, so editors cannot see the Wii heade
 tools/setup-ide.sh          # -> ~/.local/share/luwii/devkitpro; run again after pulling a new image
 ```
 
-Open the repository in VS Code and install the recommended extensions. `.vscode/c_cpp_properties.json` has two IntelliSense profiles, **Wii (devkitPPC)** and **Linux (host GCC)**; switch between them in the status bar. Builds still run in Docker; the local copy is only for the editor.
+Open the repository in VS Code and install the recommended extensions. `.vscode/c_cpp_properties.json` has two IntelliSense profiles, **Wii (devkitPPC)** and **Linux (host GCC)**; switch between them in the status bar (or **C/C++: Select a Configuration** in the command palette). VS Code may start with the Linux profile: if the `#include` lines of Wii code are underlined in red, select **Wii (devkitPPC)**; the choice is remembered. Builds still run in Docker; the local copy is only for the editor.
 
 ## Running
 
