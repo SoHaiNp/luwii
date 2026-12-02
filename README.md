@@ -2,7 +2,7 @@
 
 A homebrew emulation hub for the Nintendo Wii with [RetroAchievements](https://retroachievements.org) support, built **without RetroArch**: our own frontend, libretro cores linked statically, and [`rcheevos`](https://github.com/RetroAchievements/rcheevos) for achievements.
 
-> **Status: pre-alpha.** Nothing here is playable yet. The first milestone (M0) is a diagnostic program that validates the build, logging and debugging loop in Dolphin and on real hardware.
+> **Status: pre-alpha.** Nothing here is playable yet. The frontend runs Gambatte without a window on Linux and passes the dmg-acid2 and cgb-acid2 picture tests; the SDL2 window (#5) and the Wii backend (M3) come next.
 
 ## Goals
 
@@ -39,11 +39,27 @@ Requirements: Docker. Everything builds in the official [devkitPro](https://devk
 ```sh
 git submodule update --init                 # third-party cores and libraries
 tools/build.sh spikes/m0-hello              # -> spikes/m0-hello/m0-hello.dol
-tools/build-core.sh gambatte wii            # -> build/lib/wii/libgambatte_libretro.a
-tools/build-core.sh gambatte linux          # -> build/lib/linux/libgambatte_libretro.a
+tools/build-core.sh gambatte wii            # -> build/lib/wii/libgambatte_libretro.a (+ _common.a)
+tools/build-core.sh gambatte linux          # -> build/lib/linux/libgambatte_libretro.a (+ _common.a)
+make                                        # -> build/linux/luwii-headless-gambatte
+make test                                   # picture tests (needs only Python 3)
+tools/build.sh . core-wii                   # compile src/core for the Wii (portability check)
 ```
 
-Cores are built out of tree, from a copy under `build/cores/`, so the submodules stay clean. The Linux build uses the host compiler; `LUWII_CFLAGS` adds flags such as sanitizers.
+Cores are built out of tree, from a copy under `build/cores/`, so the submodules stay clean. Each core also yields `lib<core>_libretro_common.a`, the core's own copy of libretro-common: statically linked cores expect the frontend to provide it. The Linux build uses the host compiler; `LUWII_CFLAGS` adds flags such as sanitizers. `make` runs `tools/build-core.sh` when the core library is missing.
+
+## Testing
+
+`make test` runs [dmg-acid2 and cgb-acid2](tests/roms/README.md) for 300 frames each through the headless runner and compares the last frame with the upstream reference images, pixel by pixel (5 bits per channel for CGB, shade index for DMG). Two negative controls change the colours on purpose and must fail the comparison, which shows the test can catch a difference. The emulator frames are written to `build/test-output/` as PNG files; CI uploads them as the `test-output` artifact.
+
+The runner can also be used by hand:
+
+```sh
+build/linux/luwii-headless-gambatte --frames 300 --hash-every 60 \
+    --option gambatte_gb_hwmode=GB --dump frame.ppm tests/roms/dmg-acid2/dmg-acid2.gb
+```
+
+It prints `frame <n> <hash> <w>x<h> <format>` for the hashed frames. The hash does not depend on byte order, so the same picture gives the same hash on a PC and on the Wii. A core option with an unknown name or value is an error, never a silent fallback to the default.
 
 `LUWII_IMAGE` selects another image (default: `devkitpro/devkitppc:latest`).
 
@@ -82,7 +98,7 @@ This is an **unofficial, unapproved** client. Until RetroAchievements approves i
 
 This project is developed with heavy assistance from AI coding agents (Claude Code). How changes are checked:
 
-- **CI** builds the Wii and Linux targets on every pull request, and `main` is protected: a pull request cannot be merged until CI passes. Automated tests and sanitizer builds are planned (#6, #8) and do not exist yet.
+- **CI** builds the Wii and Linux targets on every pull request, and `main` is protected: a pull request cannot be merged until CI passes. CI also runs the picture tests (`make test`) on Linux. Sanitizer builds are planned (#8).
 - **Independent AI review (project rule):** before a pull request is opened, a separate agent session, without the author's context, reviews the diff. Its findings and how each was handled are listed in the pull request. The reviewer is also an AI and may share the author's blind spots.
 - **Real runs:** changes that touch networking, the CPU cache, performance or other hardware-specific behavior are run in Dolphin, and are not considered done until they have also run on a real Wii. Each pull request says whether that happened; if not, a follow-up issue tracks the hardware test.
 - **The maintainer** reviews the scope, the decisions and the observed behavior described in each pull request, and merges every pull request. The maintainer is not a C/C++ expert, so line-by-line code review relies on the checks above.

@@ -19,6 +19,8 @@ jobs:
         run: make -C spikes/m0-hello
       - name: Build the Gambatte core for Wii
         run: tools/build-core.sh gambatte wii
+      - name: Compile the platform-independent frontend for Wii
+        run: make core-wii
       - uses: actions/upload-artifact@v4
         with:
           name: m0-hello
@@ -32,3 +34,13 @@ jobs:
           submodules: recursive
       - name: Build the Gambatte core for Linux
         run: tools/build-core.sh gambatte linux
+      - name: Build the headless runner
+        run: make
+      - name: Test against the acid2 reference images
+        run: make test
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: test-output
+          path: build/test-output/
+          if-no-files-found: ignore

@@ -15,6 +15,8 @@ cd tests/roms && sha256sum -c SHA256SUMS
 
 ## Using them in tests (#6)
 
+Implemented in `tests/acid2.py` (`make test`); the rules below are what it does.
+
 The acid2 ROMs test the PPU (the Game Boy's picture unit). An accurate emulator produces output identical to the reference image, so tests compare against ground truth, not only against a previous run. Neither test writes PPU registers during mode 3; cgb-acid2 does write registers on LYC interrupts during mode 2, which Gambatte handles.
 
 Facts from the Gambatte source in `cores/gambatte` (commit `b14881d`) that the test runner must account for:
