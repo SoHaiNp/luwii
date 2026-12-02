@@ -36,6 +36,7 @@ A Wii homebrew emulation frontend: our code (MIT) + libretro cores linked static
 ## Build and test
 
 - Wii build: `tools/build.sh <dir>` (Docker image `devkitpro/devkitppc:latest`).
+- Editor: `tools/setup-ide.sh` copies devkitPPC out of the image for VS Code IntelliSense (`.vscode/c_cpp_properties.json`, profiles Wii and Linux). Include paths are explicit, never recursive (a recursive path can pick up a vendored `compat/msvc/stdint.h` and shadow system headers); the Gambatte defines mirror its `Makefile.libretro` (including the odd `__wiiu__`/`__wut__` it sets for `platform=wii`). When adding source or include directories, keep both profiles in sync. The C/C++ standard comes from querying each compiler. Never build with the local copy; builds go through Docker.
 - Cores: `tools/build-core.sh <core> <wii|linux>` builds a static library out of tree into `build/lib/<platform>/`. Never build inside `cores/`: it dirties the submodule.
 - Dolphin: `tools/run-dolphin.sh <app.dol> [seconds]`; `LUWII_GDB_PORT=<port>` for gdb (switches Dolphin to the interpreter, because the JIT ignores breakpoints).
 - Real Wii: `WII_IP=<ip> tools/send-wii.sh <app.dol>` with the Homebrew Channel open.
