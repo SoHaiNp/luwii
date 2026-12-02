@@ -72,7 +72,7 @@ This is an **unofficial, unapproved** client. Until RetroAchievements approves i
 
 This project is developed with heavy assistance from AI coding agents (Claude Code). How changes are checked:
 
-- **CI** builds the Wii and Linux targets on every pull request. Automated tests and sanitizer builds are planned (#6, #8) and do not exist yet.
+- **CI** builds the Wii and Linux targets on every pull request, and `main` is protected: a pull request cannot be merged until CI passes. Automated tests and sanitizer builds are planned (#6, #8) and do not exist yet.
 - **Independent AI review (project rule):** before a pull request is opened, a separate agent session, without the author's context, reviews the diff. Its findings and how each was handled are listed in the pull request. The reviewer is also an AI and may share the author's blind spots.
 - **Real runs:** changes that touch networking, the CPU cache, performance or other hardware-specific behavior are run in Dolphin, and are not considered done until they have also run on a real Wii. Each pull request says whether that happened.
 - **The maintainer** reviews the scope, the decisions and the observed behavior described in each pull request, and merges every pull request. The maintainer is not a C/C++ expert, so line-by-line code review relies on the checks above.
