@@ -1,16 +1,16 @@
-## Resumo para o mantenedor
+## Summary for the maintainer
 
-<!-- Em português, sem jargão: o que muda e por quê, em 2 a 5 linhas. -->
+<!-- Plain language, no jargon: what changes and why, in 2 to 5 lines. -->
 
-**Decisões suas neste PR:** <!-- escopo, licença, privacidade, algo que fica público; ou "nenhuma" -->
+**Your decisions in this PR:** <!-- scope, licenses, privacy, anything made public; or "none" -->
 
-**Como ver funcionando:**
+**How to see it working:**
 
 ```sh
-# comando
+# command
 ```
 
-<!-- O que deve aparecer quando o comando roda. -->
+<!-- What should appear when the command runs. -->
 
 ---
 
@@ -32,7 +32,7 @@ Closes #
 
 - Linux: <!-- yes / no / N/A -->
 - Dolphin: <!-- yes / no / N/A -->
-- Real Wii: <!-- yes / no / N/A -->
+- Real Wii: <!-- yes / no (follow-up issue #n) / N/A -->
 
 ## Not tested
 
