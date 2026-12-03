@@ -87,6 +87,13 @@ static void test_levels(void)
 	CHECK(!lw_log_set_levels("http=loud"));
 	CHECK(!lw_log_set_levels("http=debug,HTTP=info"));
 	CHECK(!lw_log_set_levels("averyveryverylongmodule=debug"));
+	/* Spaces and punctuation: refused, not a rule that never matches. */
+	CHECK(!lw_log_set_levels("warn, http=debug"));
+	CHECK(!lw_log_set_levels("warn,http =debug"));
+	CHECK(!lw_log_set_levels("warn,http= debug"));
+	CHECK(!lw_log_set_levels(" debug"));
+	CHECK(!lw_log_set_levels("warn,ht-tp=debug"));
+	CHECK(lw_log_set_levels("my_mod2=debug"));
 	CHECK(!lw_log_set_levels("a=debug,b=debug,c=debug,d=debug,e=debug,f=debug,g=debug,h=debug,i=debug"));
 	CHECK(lw_log_set_levels("a=debug,b=debug,c=debug,d=debug,e=debug,f=debug,g=debug,h=debug"));
 	CHECK(lw_log_set_levels("warn"));
@@ -97,6 +104,11 @@ static void test_levels(void)
 	CHECK(lw_log_set_module_level("CORE", 'E') && !shown("core", 'W'));
 	CHECK(!lw_log_set_module_level("core", 'x'));
 	CHECK(!lw_log_set_module_level("", 'D'));
+	CHECK(!lw_log_set_module_level("co re", 'D'));
+	/* Level letters in either case. */
+	CHECK(lw_log_set_levels("info"));
+	CHECK(!shown("fe", 'd') && shown("fe", 'i'));
+	CHECK(lw_log_set_levels("warn"));
 	CHECK(lw_log_enabled("core", 'E') && !lw_log_enabled("core", 'D'));
 }
 
@@ -116,6 +128,12 @@ static void test_debug_is_free(void)
 	CHECK(lw_log_set_levels("fe=debug"));
 	LW_LOGD("fe", "%d", side_effect());
 	CHECK(evaluated == 1);
+	/* The module expression once, on or off. */
+	evaluated = 0;
+	LW_LOGD(side_effect() ? "fe" : "x", "on");
+	CHECK(evaluated == 1);
+	LW_LOGD(side_effect() ? "off" : "x", "off");
+	CHECK(evaluated == 2);
 }
 
 static void test_recent(void)
@@ -143,6 +161,16 @@ static void test_recent(void)
 		CHECK(strstr(lw_log_recent(i), want) != NULL);
 	}
 	CHECK(lw_log_recent(LW_LOG_RECENT_LINES) == NULL);
+
+	/* A locked copy: the newest lines, oldest first. */
+	{
+		static char copy[LW_LOG_RECENT_LINES][LW_LOG_RECENT_WIDTH];
+
+		CHECK(lw_log_recent_copy(copy, 3) == 3);
+		CHECK(strstr(copy[0], "line 66") != NULL && strstr(copy[2], "line 68") != NULL);
+		CHECK(lw_log_recent_copy(copy, LW_LOG_RECENT_LINES + 10) == LW_LOG_RECENT_LINES);
+		CHECK(strstr(copy[0], "line 5") != NULL);
+	}
 
 	/* A long line: cut in memory, whole in the sink. */
 	memset(big, 'z', sizeof big - 1);
@@ -181,8 +209,12 @@ static void sink_check_lock(void *user, const char *line)
 
 static void test_lock(void)
 {
+	static char copy[2][LW_LOG_RECENT_WIDTH];
+
 	lw_log_init(NULL, sink_check_lock, NULL);
+	CHECK(!lw_log_has_lock());
 	lw_log_set_lock(lock, unlock, NULL);
+	CHECK(lw_log_has_lock());
 	lw_log("a", 'I', "one");
 	lw_log("a", 'D', "filtered: no lock taken");
 	lw_log("a", 'W', "two");
@@ -191,7 +223,10 @@ static void test_lock(void)
 	lw_log_init(NULL, sink_check_lock, NULL);
 	lw_log("a", 'I', "three");
 	CHECK(locks == 3);
+	CHECK(lw_log_recent_copy(copy, 2) == 1 && locks == 4 && unlocks == 4);
+	locks = unlocks = 3;
 	lw_log_set_lock(NULL, NULL, NULL);
+	CHECK(!lw_log_has_lock());
 	lw_log("a", 'I', "four");
 	CHECK(locks == 3 && unlocks == 3);
 }

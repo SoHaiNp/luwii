@@ -14,8 +14,9 @@
  * The platform supplies the thread and the locking (struct lw_http_sync:
  * pthreads on Linux, LWP on the Wii) and the sockets (struct lw_net_ops).
  * Each finished request is logged by poll, on the main thread, with
- * credentials redacted. With debug on for "http", the worker logs too: the
- * platform installs a log lock (lw_log_set_lock) before starting it.
+ * credentials redacted. With debug on for "http", the worker logs too, if
+ * the platform installed a log lock (lw_log_set_lock) before starting it;
+ * without one it stays silent.
  *
  * Shutting down: stop the worker (which delivers the cancelled answers)
  * before destroying whatever the callbacks point to (rc_client).

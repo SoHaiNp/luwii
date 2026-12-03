@@ -355,6 +355,9 @@ int main(int argc, char **argv)
 	config.option_count = options.count;
 
 	SDL_LogSetOutputFunction(sdl_log, NULL);
+	/* SDL filters its own messages first (most categories: errors only). */
+	if (lw_log_enabled("SDL", 'D'))
+		SDL_LogSetAllPriority(SDL_LOG_PRIORITY_DEBUG);
 	/* Controller buttons by position, not by printed label (see input.c). */
 	SDL_SetHint(SDL_HINT_GAMECONTROLLER_USE_BUTTON_LABELS, "0");
 	/* Only video is required; audio (in lw_sdl_audio_open) and controllers

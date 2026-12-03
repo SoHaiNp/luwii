@@ -25,7 +25,8 @@ bool lw_cli_parse_count(const char *s, unsigned long max, unsigned long *out);
 
 /* Log levels from --log-level (cli_spec; NULL if not given), else from the
  * LUWII_LOG environment variable, else INFO (see lw_log_set_levels).
- * core_debug (--core-debug) adds core=debug. false, with a message on
+ * core_debug (--core-debug) adds core=debug (one rule more: refused if
+ * the text already has LW_LOG_MODULE_RULES). false, with a message on
  * stderr, if the levels are malformed. */
 bool lw_cli_set_log_levels(const char *cli_spec, bool core_debug);
 

@@ -60,7 +60,7 @@ build/linux/luwii-sdl2-gambatte --log-level debug game.gb          # everything
 LUWII_LOG=warn,http=debug build/linux/luwii-sdl2-gambatte game.gb  # quiet, but all of the HTTP traffic
 ```
 
-Modules: `fe` (frontend), `core` (the emulator core), `http`, `SDL`, `cli`. Passwords and tokens are redacted at every level. The last 64 lines are also kept in memory for crash reports. On the Wii the same setting will come from the configuration file on the SD card.
+Modules: `fe` (frontend), `core` (the emulator core), `run` (the headless runner), `sdl` (the window, and SDL's own messages), `inp` (input), `aud` (audio), `http`, `cli`; names are matched in any case, and a name with spaces or other punctuation is refused. Passwords and tokens are redacted at every level. The last 64 lines are also kept in memory for crash reports. On the Wii the same setting will come from the configuration file on the SD card.
 
 ## Testing
 

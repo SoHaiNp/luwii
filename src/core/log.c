@@ -35,12 +35,16 @@ static int rank_of(char level)
 {
 	switch (level) {
 	case 'E':
+	case 'e':
 		return RANK_ERROR;
 	case 'W':
+	case 'w':
 		return RANK_WARN;
 	case 'I':
+	case 'i':
 		return RANK_INFO;
 	case 'D':
+	case 'd':
 		return RANK_DEBUG;
 	default:
 		return RANK_UNKNOWN;
@@ -86,11 +90,28 @@ static struct rule *find_rule(struct levels *l, const char *mod, size_t len)
 	return NULL;
 }
 
+/* Letters, digits and '_': a space or a typo in punctuation is refused
+ * instead of making a rule that never matches. */
+static bool valid_name(const char *s, size_t len)
+{
+	size_t i;
+
+	if (len == 0 || len >= LW_LOG_MODULE_MAX)
+		return false;
+	for (i = 0; i < len; i++) {
+		char c = lower(s[i]);
+
+		if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_'))
+			return false;
+	}
+	return true;
+}
+
 static bool add_rule(struct levels *l, const char *mod, size_t len, int rank, bool replace)
 {
 	struct rule *r;
 
-	if (len == 0 || len >= LW_LOG_MODULE_MAX || rank == RANK_UNKNOWN)
+	if (!valid_name(mod, len) || rank == RANK_UNKNOWN)
 		return false;
 	r = find_rule(l, mod, len);
 	if (r && !replace)
@@ -168,6 +189,26 @@ void lw_log_set_lock(void (*lock)(void *user), void (*unlock)(void *user), void 
 	log_lock = lock && unlock ? lock : NULL;
 	log_unlock = lock && unlock ? unlock : NULL;
 	log_lock_user = user;
+}
+
+bool lw_log_has_lock(void)
+{
+	return log_lock != NULL;
+}
+
+size_t lw_log_recent_copy(char (*dst)[LW_LOG_RECENT_WIDTH], size_t max)
+{
+	size_t i, n;
+
+	if (log_lock)
+		log_lock(log_lock_user);
+	n = recent_count < max ? recent_count : max;
+	/* The newest n lines, oldest first. */
+	for (i = 0; i < n; i++)
+		memcpy(dst[i], lw_log_recent(recent_count - n + i), LW_LOG_RECENT_WIDTH);
+	if (log_unlock)
+		log_unlock(log_lock_user);
+	return n;
 }
 
 size_t lw_log_recent_count(void)

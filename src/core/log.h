@@ -9,11 +9,13 @@
  * a file...).
  *
  * The last LW_LOG_RECENT_LINES shown lines are also kept in memory, for a
- * crash report or the health overlay (lw_log_recent).
+ * crash report (lw_log_recent) or the health overlay (lw_log_recent_copy).
  *
  * Threads: lines are built in static buffers. Logging from more than one
  * thread needs a lock (lw_log_set_lock), installed before the second thread
- * starts. Levels are set before any thread starts, too.
+ * starts. Levels are set before any thread starts, too. The lock is held
+ * while a line is formatted and sent, so a thread may briefly wait for
+ * another's line (debug output on a slow console, mostly).
  *
  * Never log a password or a token, at any level: redact first (http.h).
  */
@@ -32,7 +34,7 @@
 #endif
 
 #define LW_LOG_RECENT_LINES 64
-#define LW_LOG_RECENT_WIDTH 200 /* longer lines are kept cut, whole in the sink */
+#define LW_LOG_RECENT_WIDTH 256 /* longer lines are kept cut, whole in the sink */
 #define LW_LOG_MODULE_RULES 8
 #define LW_LOG_MODULE_MAX 16    /* module name, with its NUL */
 
@@ -52,25 +54,35 @@ void lw_log_init(lw_clock_ms_fn clock, lw_log_sink_fn sink, void *user);
  *   "warn,http=debug"    warnings and errors, but all of http
  *   "core=debug"         INFO, plus the core's debug lines
  * NULL or "" means INFO. Replaces the previous levels. false, changing
- * nothing, for an unknown level, an empty or too long module name, a module
- * given twice, or more than LW_LOG_MODULE_RULES rules. */
+ * nothing, for an unknown level, a module name that is empty, too long or
+ * not made of letters, digits and '_' (spaces included), a module given
+ * twice, or more than LW_LOG_MODULE_RULES rules. */
 bool lw_log_set_levels(const char *spec);
 
 /* Adds a rule (or changes one): lines of mod down to level ('E', 'W', 'I'
- * or 'D'). false if the level is unknown, the name empty or too long, or
- * there is no room for another rule. */
+ * or 'D', in either case). false if the level is unknown, the name invalid
+ * (as above), or there is no room for another rule. */
 bool lw_log_set_module_level(const char *mod, char level);
 
-/* Would a line of this module and level be shown? */
+/* Would a line of this module and level be shown? A level letter that is
+ * not E, W, I or D (in either case) is always shown. */
 bool lw_log_enabled(const char *mod, char level);
 
 /* lock and unlock wrap the building and sending of each line. NULL, NULL
  * removes the lock. */
 void lw_log_set_lock(void (*lock)(void *user), void (*unlock)(void *user), void *user);
+/* true once a lock is installed: code that may run on a second thread
+ * logs only then (the HTTP worker, for one). */
+bool lw_log_has_lock(void);
 
-/* How many recent lines are kept (at most LW_LOG_RECENT_LINES), and line i,
- * oldest first (NULL past the end). Reads plain memory, without the lock:
- * usable from a crash handler, where a line being written may show cut. */
+/* Normal readers (the health overlay): copies up to max recent lines,
+ * oldest first, into dst, under the lock. Returns how many. */
+size_t lw_log_recent_copy(char (*dst)[LW_LOG_RECENT_WIDTH], size_t max);
+
+/* For a crash handler only: how many recent lines are kept and line i,
+ * oldest first (NULL past the end), read without the lock (a crashed
+ * thread may hold it), so a line being written may show cut or doubled.
+ * A crash handler must not log: the lock may never be released. */
 size_t lw_log_recent_count(void);
 const char *lw_log_recent(size_t i);
 
@@ -80,11 +92,13 @@ void lw_vlog(const char *mod, char level, const char *fmt, va_list ap) LW_PRINTF
 #define LW_LOGE(mod, ...) lw_log(mod, 'E', __VA_ARGS__)
 #define LW_LOGW(mod, ...) lw_log(mod, 'W', __VA_ARGS__)
 #define LW_LOGI(mod, ...) lw_log(mod, 'I', __VA_ARGS__)
-/* The arguments are not even evaluated when debug is off for mod. */
-#define LW_LOGD(mod, ...)                              \
-	do {                                           \
-		if (lw_log_enabled(mod, 'D'))          \
-			lw_log(mod, 'D', __VA_ARGS__); \
+/* The format arguments are not even evaluated when debug is off for mod;
+ * mod itself is evaluated once. */
+#define LW_LOGD(mod, ...)                                      \
+	do {                                                   \
+		const char *lw_logd_mod_ = (mod);              \
+		if (lw_log_enabled(lw_logd_mod_, 'D'))         \
+			lw_log(lw_logd_mod_, 'D', __VA_ARGS__); \
 	} while (0)
 
 #endif
