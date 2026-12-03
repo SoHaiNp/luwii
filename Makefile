@@ -9,6 +9,11 @@
 #                    the host: tools/build.sh . core-wii)
 #   make clean       remove build/linux and build/wii (not the core libraries)
 #
+# `make` also writes compile_commands.json (git-ignored) for editors: the
+# exact flags of every C file, Linux and Wii, so VS Code needs no profile
+# switching. It is rewritten when the Makefile, the script or a source folder
+# changes (a file added or removed); by hand: make compile_commands.json
+#
 #   CORE=<name>      core to link (default: gambatte)
 #   LUWII_CFLAGS     extra compiler and linker flags (e.g. sanitizers)
 #
@@ -46,7 +51,7 @@ SDL2_LIBS   := $(shell pkg-config --libs sdl2 2>/dev/null)
 UNIT_TESTS := build/linux/test_audio_ring
 
 .PHONY: all test core-wii clean
-all: $(LINUX_BIN) $(SDL2_BIN)
+all: $(LINUX_BIN) $(SDL2_BIN) compile_commands.json
 
 # Linked with the C++ driver: the cores are C++ (libstdc++).
 $(LINUX_BIN): $(LINUX_OBJ) $(CORE_LIBS)
@@ -79,6 +84,14 @@ $(LINUX_LIB) $(LINUX_COMMON_LIB) &:
 test: $(LINUX_BIN) $(SDL2_BIN) $(UNIT_TESTS)
 	@for t in $(UNIT_TESTS); do $$t || exit 1; done
 	python3 tests/acid2.py --runner $(LINUX_BIN) --sdl2 $(SDL2_BIN)
+
+# ---- Editor support ----------------------------------------------------------
+
+# Folders as prerequisites: their time changes when a file is added or removed.
+SRC_DIRS := $(wildcard src/ src/*/ src/platform/*/ tests/unit/ spikes/*/source/)
+
+compile_commands.json: Makefile tools/compile-commands.py $(SRC_DIRS)
+	@python3 tools/compile-commands.py --out $@ $(LINUX_BIN) $(SDL2_BIN) $(UNIT_TESTS)
 
 # ---- Wii (compile check of the platform-independent code) -----------------
 

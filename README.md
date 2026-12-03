@@ -41,7 +41,7 @@ git submodule update --init                 # third-party cores and libraries
 tools/build.sh spikes/m0-hello              # -> spikes/m0-hello/m0-hello.dol
 tools/build-core.sh gambatte wii            # -> build/lib/wii/libgambatte_libretro.a (+ _common.a)
 tools/build-core.sh gambatte linux          # -> build/lib/linux/libgambatte_libretro.a (+ _common.a)
-make                                        # -> build/linux/luwii-headless-gambatte, luwii-sdl2-gambatte
+make                                        # -> build/linux/luwii-headless-gambatte, luwii-sdl2-gambatte, compile_commands.json
 make test                                   # unit and picture tests (Python 3, no extra packages)
 tools/build.sh . core-wii                   # compile src/core for the Wii (portability check)
 ```
@@ -73,7 +73,14 @@ The Wii toolchain lives in the Docker image, so editors cannot see the Wii heade
 tools/setup-ide.sh          # -> ~/.local/share/luwii/devkitpro; run again after pulling a new image
 ```
 
-Open the repository in VS Code and install the recommended extensions. `.vscode/c_cpp_properties.json` has two IntelliSense profiles, **Wii (devkitPPC)** and **Linux (host GCC)**; switch between them in the status bar (or **C/C++: Select a Configuration** in the command palette). VS Code may start with the Linux profile: if the `#include` lines of Wii code are underlined in red, select **Wii (devkitPPC)**; the choice is remembered. Builds still run in Docker; the local copy is only for the editor.
+Then run `make` once, open the repository in VS Code and install the recommended extensions.
+
+`make` writes `compile_commands.json` (git-ignored): the exact compiler and flags of every C file, so VS Code analyses each file correctly with no profile to switch:
+- the SDL2 files with the SDL2 headers;
+- the Wii files with devkitPPC and libogc (from the copy above);
+- the platform-independent code with the host compiler.
+
+It is rewritten by `make` when the Makefile or a source folder changes; `make compile_commands.json` forces it. If it is missing, or a file is not in it (headers, mostly), VS Code falls back to the profile chosen in the status bar: **Wii (devkitPPC)** or **Linux (host GCC)**. Builds still run in Docker; the local copy is only for the editor. Other editors that read `compile_commands.json` (clangd, CLion, Neovim) use it too.
 
 ## Running
 
