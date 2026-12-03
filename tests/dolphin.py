@@ -189,8 +189,8 @@ def run_case(case, dol, runner, outdir):
         problems.append(f"only {m2.group(1)} refreshes for {FRAMES} frames")
     problems += audio_problems(log)
     # No account on the card: achievements off, the network never started.
-    if "achievements off" not in log or "network up" in log:
-        problems.append("without an account: expected 'achievements off' and no network")
+    if "achievements off" not in log or "[net " in log:
+        problems.append("without an account: expected 'achievements off' and no network at all")
 
     efb_path, tv_path = os.path.join(base, "shot.ppm"), os.path.join(base, "shot.ppm.tv.ppm")
     if not os.path.isfile(efb_path) or not os.path.isfile(tv_path):
@@ -246,9 +246,12 @@ def run_achievements(dol, outdir):
         # As the PC's --ra-login writes it (a made-up token for the fake server).
         f.write("# LuWii: RetroAchievements login.\nuser=%s\ntoken=%s\n"
                 % (cheevos_live.USER, cheevos_live.TOKEN))
+    # The dmg-acid2 case's core options: the rest of the screen is compared
+    # with its framebuffer (a still picture by frame 240 as by 300).
+    dmg = next(c for c in CASES if c["name"] == "dmg-acid2")
     with open(os.path.join(base, "args.txt"), "w") as f:
         f.write(f"# written by tests/dolphin.py\n--frames {ACH_FRAMES} --screenshot sd:/luwii/shot.ppm\n"
-                f"--ra-host {host} --log-level debug\n")
+                f"--ra-host {host} --log-level debug\n" + " ".join(option_args(dmg["options"])) + "\n")
     try:
         proc, log = run_dolphin(dol)
     finally:
@@ -368,6 +371,9 @@ def main():
         print(f"dolphin: the {APP} Flatpak is not installed")
         return 1
     os.makedirs(opts.out, exist_ok=True)
+    stale = os.path.join(opts.out, "dmg-acid2-efb.ppm")  # made again by the dmg-acid2 case
+    if os.path.exists(stale):
+        os.remove(stale)
     dol = os.path.abspath(opts.dol)
     results = [(c["name"], run_case(c, dol, opts.runner, opts.out)) for c in CASES]
     results.append(("no-game", run_no_game(dol, opts.out)))

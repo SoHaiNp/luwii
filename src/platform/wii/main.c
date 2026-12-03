@@ -511,7 +511,9 @@ int main(int argc, char **argv)
 	status = 0;
 out:
 	lw_wii_audio_close();
-	lw_wii_ra_stop(5000); /* before the core goes: rc_client reads its memory */
+	/* Before the core goes (rc_client reads its memory); waits up to 5 s for
+	 * requests in flight, an unlock just earned above all. */
+	lw_wii_ra_stop(5000);
 	lw_frontend_deinit();
 	free(data);
 	log_memory("at exit");

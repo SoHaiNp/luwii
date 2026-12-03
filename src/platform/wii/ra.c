@@ -73,13 +73,14 @@ bool lw_wii_ra_start(const char *base, const char *host)
 	memset(&hooks, 0, sizeof hooks);
 	hooks.note = on_note;
 	memset(&config, 0, sizeof config);
+	if (!lw_cheevos_init(host, &hooks))
+		goto fail;
 	if (lw_cheevos_user_agent(agent, sizeof agent, "Wii") >= sizeof agent) {
 		LW_LOGE(MOD, "User-Agent too long");
+		lw_cheevos_deinit();
 		goto fail;
 	}
 	config.user_agent = agent;
-	if (!lw_cheevos_init(host, &hooks))
-		goto fail;
 	LW_LOGI(MOD, "User-Agent: %s", agent);
 	if (!lw_http_wii_start(&http, &config)) {
 		lw_cheevos_deinit();
@@ -102,7 +103,9 @@ void lw_wii_ra_stop(unsigned flush_ms)
 
 	if (!started)
 		return;
-	/* An unlock just earned (or waiting for its retry) still gets sent. */
+	/* Requests in flight still get their answer: an unlock just earned (or
+	 * waiting for its retry), but also a login or a ping, for up to
+	 * flush_ms. */
 	start = (uint32_t)ticks_to_millisecs(gettime());
 	while (lw_cheevos_busy() &&
 	       (uint32_t)ticks_to_millisecs(gettime()) - start < flush_ms) {

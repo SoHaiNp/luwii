@@ -19,9 +19,15 @@
 #define WAIT_MS 50
 /* How often a connection attempt checks its timeout and the stop. */
 #define CONNECT_SLICE_MS 100
-/* if_config's max_retries: libogc 3.2.1 ignores it (it always tries
- * net_init up to 32 times, 50 ms apart, while the console says "not yet"). */
+/* Bringing the network up: net_init (libogc) waits up to ~3 s for the
+ * link and ~10 s for an address. libogc's if_config would retry a timeout
+ * up to 32 times (minutes, with Wi-Fi set up but out of reach) and cannot
+ * be interrupted; this does its own tries: "not yet" (EAGAIN) up to
+ * NET_UP_TRIES times, 50 ms apart, a timeout at most NET_UP_TIMEOUTS times,
+ * and watches the queue's stop every UP_SLICE_MS, aborting net_init then. */
 #define NET_UP_TRIES 32
+#define NET_UP_TIMEOUTS 2
+#define UP_SLICE_MS 50
 /* At most one IOS call per recv and send: libogc splits larger ones into
  * 32 KB blocks (NET_HEAP_SIZE / 2 in network_wii.c), and when a later block
  * answers "try again" it returns that and drops the count of what earlier
@@ -264,6 +270,67 @@ static void sync_wake(void *user)
 	LWP_CondSignal(((struct lw_http_wii *)user)->cond);
 }
 
+struct up_wait {
+	volatile bool done;
+	volatile s32 result;
+};
+
+/* Runs from libogc's IOS callbacks and alarms: only sets the flags. */
+static s32 up_done(s32 result, void *usrdata)
+{
+	struct up_wait *w = usrdata;
+
+	w->result = result;
+	w->done = true;
+	return 0;
+}
+
+/* One net_init, watching the stop. 0, a negative error, or -ECANCELED
+ * (aborted: net_deinit makes libogc end its chain and call back). */
+static s32 net_init_once(struct lw_http_wii *h)
+{
+	struct up_wait w = { false, 0 };
+	s32 ret = net_init_async(up_done, &w);
+
+	if (ret < 0)
+		return ret;
+	if (ret == 0 && !w.done && net_get_status() == 0)
+		return 0; /* already up: no callback comes */
+	while (!w.done) {
+		if (lw_http_queue_is_closed(&h->queue)) {
+			net_deinit(); /* aborts, and waits until libogc's chain ends */
+			return -ECANCELED;
+		}
+		usleep(UP_SLICE_MS * 1000u);
+	}
+	return w.result;
+}
+
+/* The network up, with its address in ip: 0, or a negative error. */
+static s32 bring_up(struct lw_http_wii *h, char *ip)
+{
+	int tries, timeouts = 0;
+	s32 ret = -1;
+
+	for (tries = 0; tries < NET_UP_TRIES; tries++) {
+		if (lw_http_queue_is_closed(&h->queue))
+			return -ECANCELED;
+		ret = net_init_once(h);
+		if (ret == -ETIMEDOUT && ++timeouts < NET_UP_TIMEOUTS) {
+			LW_LOGD(MOD, "no address yet, trying again");
+			continue;
+		}
+		if (ret != -EAGAIN)
+			break;
+		usleep(50 * 1000);
+	}
+	if (ret < 0)
+		return ret;
+	/* Up: if_config only reads the address now (its net_init returns at
+	 * once). */
+	return if_config(ip, NULL, NULL, true, 1);
+}
+
 static void *worker(void *arg)
 {
 	struct lw_http_wii *h = arg;
@@ -271,7 +338,7 @@ static void *worker(void *arg)
 	uint32_t start = clock_ms();
 	s32 ret;
 
-	ret = if_config(ip, NULL, NULL, true, NET_UP_TRIES);
+	ret = bring_up(h, ip);
 	net_up = ret >= 0;
 	if (net_up)
 		LW_LOGI(MOD, "network up: %s, after %lu ms", ip, (unsigned long)(clock_ms() - start));

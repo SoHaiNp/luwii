@@ -53,6 +53,7 @@ static uint32_t *osd_pixels;
 static void *osd_tex;
 static size_t osd_bytes;
 static unsigned osd_tex_w, osd_tex_h;
+static int osd_max_w, osd_max_h; /* osd_pixels' size */
 static GXTexObj osd_obj;
 static struct lw_osd_box osd_box;
 static bool osd_ready;
@@ -204,6 +205,8 @@ bool lw_wii_video_start(const struct lw_av_info *av, enum lw_pixel_format format
 		osd_pixels = malloc(sizeof *osd_pixels * (size_t)w * (size_t)h);
 		osd_tex = memalign(32, osd_bytes);
 		if (osd_pixels && osd_tex) {
+			osd_max_w = w;
+			osd_max_h = h;
 			memset(osd_tex, 0, osd_bytes);
 			DCFlushRange(osd_tex, osd_bytes);
 			GX_InitTexObj(&osd_obj, osd_tex, (u16)osd_tex_w, (u16)osd_tex_h, GX_TF_RGBA8,
@@ -254,7 +257,7 @@ void lw_wii_video_osd(uint32_t now_ms)
 		return;
 	osd_ready = false; /* never the previous note's picture */
 	if (!lw_osd_layout(rmode->fbWidth, rmode->efbHeight, &osd_box) ||
-	    (unsigned)osd_box.w > osd_tex_w || (unsigned)osd_box.h > osd_tex_h)
+	    osd_box.w > osd_max_w || osd_box.h > osd_max_h)
 		return;
 	/* The GPU is done with the texture: lw_wii_video_draw waited for it. */
 	lw_osd_draw(osd_pixels, (size_t)osd_box.w, &osd_box);
