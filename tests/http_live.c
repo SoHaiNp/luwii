@@ -87,7 +87,7 @@ static void on_done(void *user, const struct lw_http_response *res)
 int main(int argc, char **argv)
 {
 	static struct lw_http_posix http;
-	struct lw_http_config config = { "LuWii/test (Linux) http-live/1", 3000, 1024 * 1024 };
+	struct lw_http_config config = { "LuWii/test (Linux) http-live/1", 3000, 10000, 1024 * 1024 };
 	int count = argc - 2, next = 0, submitted = 0, held = 0, i;
 	uint32_t start;
 
@@ -118,7 +118,8 @@ int main(int argc, char **argv)
 				return 2;
 			}
 			if (!lw_http_queue_submit(&http.queue, colon + 1, post ? POST_BODY : NULL,
-			                          post ? strlen(POST_BODY) : 0, on_done, (void *)(size_t)next)) {
+			                          post ? strlen(POST_BODY) : 0, NULL, on_done,
+			                          (void *)(size_t)next)) {
 				snprintf(results[next].error, sizeof results[next].error, "not submitted");
 				results[next].done = 1;
 				completed++;

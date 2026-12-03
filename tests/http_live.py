@@ -5,8 +5,9 @@ checks every answer, what the server received and the client's log.
 
 The server answers in each way the client must handle: Content-Length,
 chunked, until the connection closes, slowly, a 404, cut short, never. The
-cut-short, refused and never-answered requests are the negative controls:
-the client must report them as failures.
+cut-short, refused and never-answered requests must be reported as
+failures. Negative controls also show that the body comparison catches one
+wrong byte and that the log scan catches a password logged in the clear.
 
 Run by `make test`; by hand:
 
@@ -119,6 +120,18 @@ class Handler(BaseHTTPRequestHandler):
         self.send_body(200, json.dumps(answer).encode(), "application/json")
 
 
+def body_problem(name, got, expected):
+    """None if got is the expected body, else what is wrong."""
+    if got != expected:
+        return "%s: body differs (%d bytes, expected %d)" % (name, len(got), len(expected))
+    return None
+
+
+def secrets_in(log):
+    """The secrets a log shows."""
+    return [s for s in SECRETS if s in log]
+
+
 def free_port():
     """A port with nothing listening (bound, then released)."""
     s = socket.socket()
@@ -196,18 +209,23 @@ def main():
         if got_body is None or len(got_body) != got_len:
             problems.append("%s: body missing or of the wrong length" % name)
             continue
-        if body is not None and got_body != body:
-            problems.append("%s: body differs (%d bytes, expected %d)" % (name, len(got_body), len(body)))
+        if body is not None:
+            problem = body_problem(name, got_body, body)
+            if problem:
+                problems.append(problem)
+            elif arg.endswith("/length"):
+                # Negative control: one wrong byte in what the client
+                # delivered must be caught by the same comparison.
+                corrupt = bytearray(got_body)
+                corrupt[len(corrupt) // 2] ^= 1
+                if not body_problem(name, bytes(corrupt), body):
+                    problems.append("negative control: a corrupted body compared equal")
         if arg.startswith("POST:"):
             echo = json.loads(got_body)
             if echo["body"].encode("latin-1") != POST_BODY:
                 problems.append("POST: the server received %r" % echo["body"])
             if echo["content_type"] != "application/x-www-form-urlencoded":
                 problems.append("POST: Content-Type %r" % echo["content_type"])
-
-    # Negative control for the body comparison: other bytes must not match.
-    if pattern(len(LENGTH_BODY), 9) == LENGTH_BODY:
-        problems.append("negative control: two different patterns compare equal")
 
     # What the server received: our User-Agent and Connection: close, always.
     with seen_lock:
@@ -226,9 +244,11 @@ def main():
 
     # The log: one line per request, and no secret, from the request or the answer.
     log = proc.stderr
-    for secret in SECRETS:
-        if secret in log:
-            problems.append("the log shows a secret: %s" % secret)
+    for secret in secrets_in(log):
+        problems.append("the log shows a secret: %s" % secret)
+    # Negative control: the scan catches a password logged in the clear.
+    if not secrets_in(log + "\n[http] I POST /x r=login2&u=tester&p=fake-password-123\n"):
+        problems.append("negative control: the secret scan missed an unredacted line")
     if "p=[redacted]&t=[redacted]" not in log:
         problems.append("the POST line is not in the log, redacted")
     if log.count("[http]") < len(cases):

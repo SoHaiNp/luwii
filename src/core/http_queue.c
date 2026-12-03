@@ -7,7 +7,9 @@
 #define MOD "http"
 #define LOG_BODY_MAX 160 /* request body shown in the log, redacted and cut */
 
-enum { SLOT_FREE, SLOT_PENDING, SLOT_RUNNING, SLOT_DONE };
+/* FREE and PENDING slots belong to the main thread, RUNNING to the worker,
+ * DONE and DELIVERING (its callback is running) to the main thread again. */
+enum { SLOT_FREE, SLOT_PENDING, SLOT_RUNNING, SLOT_DONE, SLOT_DELIVERING };
 
 static void lock(struct lw_http_queue *q)
 {
@@ -55,15 +57,17 @@ bool lw_http_queue_init(struct lw_http_queue *q, const struct lw_http_sync *sync
 	q->sync = *sync;
 	memcpy(q->user_agent, config->user_agent, n + 1);
 	q->idle_timeout_ms = config->idle_timeout_ms;
+	q->total_timeout_ms = config->total_timeout_ms;
 	q->max_response = config->max_response;
 	return true;
 }
 
 bool lw_http_queue_submit(struct lw_http_queue *q, const char *url, const char *body,
-                          size_t body_len, lw_http_done_fn done, void *done_user)
+                          size_t body_len, const char *content_type, lw_http_done_fn done,
+                          void *done_user)
 {
 	struct lw_http_slot *s = NULL;
-	size_t url_len, i;
+	size_t url_len, type_len = 0, i;
 
 	if (!url) {
 		LW_LOGE(MOD, "request without a URL");
@@ -74,6 +78,16 @@ bool lw_http_queue_submit(struct lw_http_queue *q, const char *url, const char *
 		LW_LOGE(MOD, "URL too long (%lu bytes, at most %u)", (unsigned long)url_len,
 		        LW_HTTP_QUEUE_URL_MAX - 1);
 		return false;
+	}
+	if (content_type) {
+		type_len = strlen(content_type);
+		for (i = 0; i < type_len; i++)
+			if ((unsigned char)content_type[i] < 0x20 || content_type[i] == 0x7f)
+				break;
+		if (type_len >= LW_HTTP_QUEUE_TYPE_MAX || i < type_len) {
+			LW_LOGE(MOD, "invalid Content-Type");
+			return false;
+		}
 	}
 	if (body && body_len > LW_HTTP_QUEUE_BODY_MAX) {
 		LW_LOGE(MOD, "request body too long (%lu bytes, at most %u)", (unsigned long)body_len,
@@ -96,6 +110,10 @@ bool lw_http_queue_submit(struct lw_http_queue *q, const char *url, const char *
 		return false;
 	}
 	memcpy(s->url, url, url_len + 1);
+	if (content_type)
+		memcpy(s->content_type, content_type, type_len + 1);
+	else
+		s->content_type[0] = '\0';
 	s->is_post = body != NULL;
 	s->body_len = body ? body_len : 0;
 	if (body_len && body)
@@ -137,11 +155,11 @@ size_t lw_http_queue_poll(struct lw_http_queue *q)
 	for (;;) {
 		lock(q);
 		s = oldest(q, SLOT_DONE);
+		if (s)
+			s->state = SLOT_DELIVERING; /* a nested poll skips it */
 		unlock(q);
 		if (!s)
 			break;
-		/* A finished slot belongs to the main thread until it is freed:
-		 * the worker never touches it. */
 		log_result(s);
 		if (s->done)
 			s->done(s->done_user, &s->res);
@@ -208,8 +226,10 @@ void lw_http_queue_run(struct lw_http_queue *q, const struct lw_net_ops *net)
 		req.url = s->url;
 		req.body = s->is_post ? s->body : NULL;
 		req.body_len = s->body_len;
+		req.content_type = s->content_type[0] ? s->content_type : NULL;
 		req.user_agent = q->user_agent;
 		req.idle_timeout_ms = q->idle_timeout_ms;
+		req.total_timeout_ms = q->total_timeout_ms;
 		req.max_response = q->max_response;
 		req.should_stop = queue_closed;
 		req.stop_user = q;

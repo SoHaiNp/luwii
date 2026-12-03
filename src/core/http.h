@@ -3,8 +3,10 @@
  * for logs. http_client.h sends and receives through the platform's sockets;
  * http_queue.h runs the requests outside the frame path.
  *
- * No TLS: the Wii has no practical TLS stack, and the RetroAchievements
- * server accepts plain HTTP. Only "http://" URLs are accepted.
+ * No TLS: the Wii has no practical TLS stack. The RetroAchievements server
+ * answered plain HTTP when tried by hand in 2026-11 (RetroArch's Wii build
+ * uses http:// too); nothing in this repository tests that yet. Only
+ * "http://" URLs are accepted.
  */
 #ifndef LUWII_CORE_HTTP_H
 #define LUWII_CORE_HTTP_H

@@ -3,11 +3,13 @@
  * never from the frame path.
  *
  * The platform supplies the sockets through struct lw_net_ops (Linux: POSIX
- * sockets; Wii: libogc's net_* calls). Everything above them, the socket
- * rules included, is shared:
+ * sockets; Wii: libogc's net_* calls, with its own DNS retries). The rules
+ * of reading and waiting are shared:
  *   - never asks recv for more than LW_HTTP_RECV_CHUNK (48 KB);
  *   - "try again" (EAGAIN) from send or recv is retried, not an error;
- *   - gives up after idle_timeout_ms without progress.
+ *   - gives up after idle_timeout_ms without progress, and after
+ *     total_timeout_ms in all (a server that sends a byte now and then
+ *     must not hold the queue forever).
  */
 #ifndef LUWII_CORE_HTTP_CLIENT_H
 #define LUWII_CORE_HTTP_CLIENT_H
@@ -22,13 +24,18 @@
 #define LW_NET_AGAIN (-2L) /* nothing could be sent or received yet: retry */
 
 #define LW_HTTP_DEFAULT_IDLE_TIMEOUT_MS 15000u
+#define LW_HTTP_DEFAULT_TOTAL_TIMEOUT_MS 60000u
 #define LW_HTTP_DEFAULT_MAX_RESPONSE (4u * 1024u * 1024u)
 
 struct lw_net_ops {
 	void *user;
-	/* Resolves host and opens a TCP connection, within about timeout_ms.
-	 * Returns a handle >= 0, or LW_NET_ERROR. */
-	long (*connect)(void *user, const char *host, unsigned port, unsigned timeout_ms);
+	/* Resolves host (IPv4) and opens a TCP connection. The connection
+	 * attempt, over all the addresses the name resolves to, ends after
+	 * timeout_ms, or soon after stop(stop_user) returns true (stop may be
+	 * NULL); name resolution itself may not be interruptible. Returns a
+	 * handle >= 0, or LW_NET_ERROR. */
+	long (*connect)(void *user, const char *host, unsigned port, unsigned timeout_ms,
+	                bool (*stop)(void *stop_user), void *stop_user);
 	/* Bytes sent (> 0), LW_NET_AGAIN or LW_NET_ERROR. */
 	long (*send)(void *user, long handle, const void *data, size_t len);
 	/* Bytes received (> 0), 0 when the peer closed the connection,
@@ -46,16 +53,18 @@ struct lw_http_request {
 	size_t body_len;
 	const char *content_type; /* NULL: application/x-www-form-urlencoded */
 	const char *user_agent;   /* required */
-	unsigned idle_timeout_ms; /* 0: LW_HTTP_DEFAULT_IDLE_TIMEOUT_MS */
-	size_t max_response;      /* largest body accepted; 0: LW_HTTP_DEFAULT_MAX_RESPONSE */
-	/* Checked between socket calls; true abandons the request with the
-	 * error "cancelled". May be NULL. */
+	unsigned idle_timeout_ms;  /* 0: LW_HTTP_DEFAULT_IDLE_TIMEOUT_MS */
+	unsigned total_timeout_ms; /* 0: LW_HTTP_DEFAULT_TOTAL_TIMEOUT_MS */
+	size_t max_response;       /* largest body accepted; 0: LW_HTTP_DEFAULT_MAX_RESPONSE */
+	/* Checked between socket calls and while connecting; true abandons
+	 * the request with the error "cancelled". May be NULL. */
 	bool (*should_stop)(void *user);
 	void *stop_user;
 };
 
 struct lw_http_response {
-	int status;         /* HTTP status (200, 404...); 0 if none arrived */
+	int status;         /* HTTP status (200, 404...); always 0 on error,
+	                     * even if a status line arrived before it */
 	char *body;         /* malloc'd, NUL-terminated; NULL on error */
 	size_t body_len;
 	const char *error;  /* NULL on success; static text otherwise */

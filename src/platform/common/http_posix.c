@@ -1,6 +1,7 @@
 /* getaddrinfo, poll, clock_gettime, nanosleep and pthreads are POSIX, not
- * C99. */
+ * C99; SOCK_CLOEXEC and SOCK_NONBLOCK need _DEFAULT_SOURCE on glibc. */
 #define _POSIX_C_SOURCE 200809L
+#define _DEFAULT_SOURCE
 
 #include "platform/common/http_posix.h"
 
@@ -19,11 +20,16 @@
 #define MOD "http"
 /* How long recv waits for data before answering "try again". */
 #define RECV_WAIT_MS 50
+/* How often a connection attempt checks whether to give up. */
+#define CONNECT_SLICE_MS 100
 
 /* Without it, writing to a connection the server closed kills the program
- * with SIGPIPE (Linux has it; elsewhere SIGPIPE would need ignoring). */
+ * with SIGPIPE. Linux has MSG_NOSIGNAL; BSDs and macOS have SO_NOSIGPIPE. */
 #ifndef MSG_NOSIGNAL
 #define MSG_NOSIGNAL 0
+#if !defined(SO_NOSIGPIPE)
+#error "no way to keep send() from raising SIGPIPE on this system"
+#endif
 #endif
 
 /* ---- sockets ------------------------------------------------------------- */
@@ -68,47 +74,87 @@ static bool would_block(void)
 	return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR;
 }
 
-/* Tries each address the name resolves to, each within timeout_ms. The
- * socket stays non-blocking: send and recv wait with poll. */
-static long posix_connect(void *user, const char *host, unsigned port, unsigned timeout_ms)
+/* A non-blocking TCP socket that does not leak into child processes. */
+static int open_socket(const struct addrinfo *ai)
+{
+	int fd;
+#if defined(SOCK_CLOEXEC) && defined(SOCK_NONBLOCK)
+	fd = socket(ai->ai_family, ai->ai_socktype | SOCK_CLOEXEC | SOCK_NONBLOCK, ai->ai_protocol);
+#else
+	int flags;
+
+	fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+	if (fd >= 0 && (fcntl(fd, F_SETFD, FD_CLOEXEC) < 0 || (flags = fcntl(fd, F_GETFL, 0)) < 0 ||
+	                fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0)) {
+		close(fd);
+		fd = -1;
+	}
+#endif
+#ifdef SO_NOSIGPIPE
+	if (fd >= 0) {
+		int on = 1;
+
+		setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on);
+	}
+#endif
+	return fd;
+}
+
+/* Tries the addresses the name resolves to, in turn, all within one
+ * timeout_ms, checking stop every CONNECT_SLICE_MS. IPv4 only, like the
+ * Wii (the URL parser refuses IPv6 literals): a machine with broken IPv6
+ * does not wait on addresses it cannot reach. */
+static long posix_connect(void *user, const char *host, unsigned port, unsigned timeout_ms,
+                          bool (*stop)(void *stop_user), void *stop_user)
 {
 	struct addrinfo hints, *list = NULL, *ai;
 	char service[8];
-	int fd = -1, flags, so_error;
+	int fd = -1, so_error, r;
 	socklen_t so_len;
+	uint32_t start = posix_clock_ms(NULL), spent;
+	bool connected = false;
 
 	(void)user;
 	memset(&hints, 0, sizeof hints);
-	hints.ai_family = AF_UNSPEC;
+	hints.ai_family = AF_INET;
 	hints.ai_socktype = SOCK_STREAM;
 	snprintf(service, sizeof service, "%u", port);
 	if (getaddrinfo(host, service, &hints, &list) != 0)
 		return LW_NET_ERROR;
 
-	for (ai = list; ai; ai = ai->ai_next) {
-		fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+	for (ai = list; ai && !connected; ai = ai->ai_next) {
+		fd = open_socket(ai);
 		if (fd < 0)
 			continue;
-		flags = fcntl(fd, F_GETFL, 0);
-		if (fcntl(fd, F_SETFD, FD_CLOEXEC) < 0 || flags < 0 ||
-		    fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0) {
+		if (connect(fd, ai->ai_addr, ai->ai_addrlen) == 0) {
+			connected = true;
+			break;
+		}
+		if (errno == EINPROGRESS) {
+			for (;;) {
+				spent = posix_clock_ms(NULL) - start;
+				if (spent >= timeout_ms || (stop && stop(stop_user)))
+					break;
+				r = wait_fd(fd, POLLOUT, (int)(timeout_ms - spent < CONNECT_SLICE_MS
+				                                ? timeout_ms - spent : CONNECT_SLICE_MS));
+				if (r < 0)
+					break;
+				if (r > 0) {
+					so_error = 0;
+					so_len = sizeof so_error;
+					connected = getsockopt(fd, SOL_SOCKET, SO_ERROR, &so_error, &so_len) == 0 &&
+					            so_error == 0;
+					break;
+				}
+			}
+		}
+		if (!connected) {
 			close(fd);
 			fd = -1;
-			continue;
 		}
-		if (connect(fd, ai->ai_addr, ai->ai_addrlen) == 0)
-			break;
-		if (errno == EINPROGRESS && wait_fd(fd, POLLOUT, (int)timeout_ms) > 0) {
-			so_error = 0;
-			so_len = sizeof so_error;
-			if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &so_error, &so_len) == 0 && so_error == 0)
-				break;
-		}
-		close(fd);
-		fd = -1;
 	}
 	freeaddrinfo(list);
-	return fd >= 0 ? fd : LW_NET_ERROR;
+	return connected ? fd : LW_NET_ERROR;
 }
 
 static long posix_send(void *user, long handle, const void *data, size_t len)

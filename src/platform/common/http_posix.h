@@ -22,9 +22,11 @@ const struct lw_net_ops *lw_net_posix(void);
 
 /* Starts the worker thread. false (and a log line) on failure. */
 bool lw_http_posix_start(struct lw_http_posix *h, const struct lw_http_config *config);
-/* Closes the queue, waits for the worker (a request in progress stops at
- * its next socket call; name resolution cannot be interrupted) and
- * delivers the remaining answers, cancelled, through their callbacks. */
+/* Closes the queue, waits for the worker (a request in progress stops
+ * within ~100 ms; name resolution cannot be interrupted) and delivers the
+ * remaining answers, cancelled, through their callbacks. Never call it from
+ * one of those callbacks. Afterwards the queue must not be used until
+ * lw_http_posix_start runs again. */
 void lw_http_posix_stop(struct lw_http_posix *h);
 
 #endif

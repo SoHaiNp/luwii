@@ -36,6 +36,7 @@ struct fake {
 	int recv_error;      /* answer LW_NET_ERROR instead of 0 at the end */
 	int never_data;      /* recv always answers "try again" */
 	int connect_fails;
+	int connect_hangs;   /* connect waits until should_stop */
 	size_t send_max;     /* bytes accepted per send (0: all) */
 	int send_again;      /* every other send answers "try again" */
 	unsigned stop_after; /* should_stop is true from this call on (0: never) */
@@ -47,13 +48,20 @@ struct fake {
 	uint32_t clock;
 };
 
-static long fake_connect(void *user, const char *host, unsigned port, unsigned timeout_ms)
+static long fake_connect(void *user, const char *host, unsigned port, unsigned timeout_ms,
+                         bool (*stop)(void *stop_user), void *stop_user)
 {
 	struct fake *f = user;
 
 	(void)host;
 	(void)port;
 	(void)timeout_ms;
+	/* A connection that never completes: only stop ends it. */
+	if (f->connect_hangs) {
+		while (!stop(stop_user))
+			f->clock += 100;
+		return LW_NET_ERROR;
+	}
 	if (f->connect_fails)
 		return LW_NET_ERROR;
 	f->connects++;
@@ -290,6 +298,17 @@ static void test_timeouts(void)
 	CHECK(res.error && strcmp(res.error, "timed out") == 0 && res.body == NULL);
 	CHECK(res.elapsed_ms >= 1000 && res.elapsed_ms < 1100);
 	CHECK(f.closes == 1);
+
+	/* Progress now and then, but too slow in all: the total timeout ends
+	 * it, so one server cannot hold the queue. */
+	fake_serve(&f, slow, strlen(slow));
+	f.pattern = pattern;
+	f.pattern_len = 101;
+	ops = fake_ops(&f);
+	req.total_timeout_ms = 3000;
+	CHECK(!lw_http_perform(&ops, &req, &res));
+	CHECK(res.error && strcmp(res.error, "timed out") == 0 && res.status == 0);
+	CHECK(res.elapsed_ms >= 3000 && res.elapsed_ms < 3300);
 }
 
 static void test_failures(void)
@@ -311,7 +330,8 @@ static void test_failures(void)
 	ops = fake_ops(&f);
 	CHECK(!lw_http_perform(&ops, &req, &res));
 	CHECK(res.error && strcmp(res.error, "connection closed before the response ended") == 0);
-	CHECK(res.status == 200 && res.body == NULL && f.closes == 1);
+	/* A status line arrived, but an error must not look like a 200. */
+	CHECK(res.status == 0 && res.body == NULL && f.closes == 1);
 
 	fake_serve(&f, short_body, strlen(short_body));
 	f.recv_error = 1;
@@ -355,6 +375,14 @@ static void test_failures(void)
 	req.stop_user = &f;
 	CHECK(!lw_http_perform(&ops, &req, &res));
 	CHECK(res.error && strcmp(res.error, "cancelled") == 0 && f.closes == 1);
+
+	/* Cancelled while connecting. */
+	fake_serve(&f, OK_11, strlen(OK_11));
+	f.connect_hangs = 1;
+	f.stop_after = 3;
+	ops = fake_ops(&f);
+	CHECK(!lw_http_perform(&ops, &req, &res));
+	CHECK(res.error && strcmp(res.error, "cancelled") == 0 && f.closes == 0);
 }
 
 /* ---- the queue (single thread: the fake sync never really waits) ---------- */
@@ -446,8 +474,8 @@ static void test_queue(void)
 	static struct lw_http_queue q;
 	struct fake_sync fs;
 	struct lw_http_sync sync = make_sync(&fs, &q);
-	struct lw_http_config config = { "LuWii/0 (test)", 0, 0 };
-	struct lw_http_config bad = { "", 0, 0 };
+	struct lw_http_config config = { "LuWii/0 (test)", 0, 0, 0 };
+	struct lw_http_config bad = { "", 0, 0, 0 };
 	struct fake f;
 	struct lw_net_ops ops;
 	static const char login[] = "r=login2&u=Luiz&p=hunter2";
@@ -465,9 +493,9 @@ static void test_queue(void)
 	answer_count = 0;
 	/* Sequence numbers about to wrap: the order must survive it. */
 	q.next_seq = 0xFFFFFFFFu - 1;
-	CHECK(lw_http_queue_submit(&q, "http://h/a", NULL, 0, on_done, (void *)0));
-	CHECK(lw_http_queue_submit(&q, "http://h/dorequest.php", login, strlen(login), on_done, (void *)1));
-	CHECK(lw_http_queue_submit(&q, "https://h/c", NULL, 0, on_done, (void *)2));
+	CHECK(lw_http_queue_submit(&q, "http://h/a", NULL, 0, NULL, on_done, (void *)0));
+	CHECK(lw_http_queue_submit(&q, "http://h/dorequest.php", login, strlen(login), NULL, on_done, (void *)1));
+	CHECK(lw_http_queue_submit(&q, "https://h/c", NULL, 0, NULL, on_done, (void *)2));
 	CHECK(fs.wakes == 3);
 	CHECK(lw_http_queue_poll(&q) == 0); /* nothing has run yet */
 
@@ -491,13 +519,13 @@ static void test_queue(void)
 	CHECK(strstr(log_text, "POST http://h/dorequest.php r=login2&u=Luiz&p=[redacted] -> 200") != NULL);
 	CHECK(strstr(log_text, "hunter2") == NULL);
 	/* The queue is closed now. */
-	CHECK(!lw_http_queue_submit(&q, "http://h/", NULL, 0, on_done, NULL));
+	CHECK(!lw_http_queue_submit(&q, "http://h/", NULL, 0, NULL, on_done, NULL));
 
 	/* Full queue, and requests too long for a slot. */
 	CHECK(lw_http_queue_init(&q, &sync, &config));
 	for (i = 0; i < LW_HTTP_QUEUE_SLOTS; i++)
-		CHECK(lw_http_queue_submit(&q, "http://h/", NULL, 0, NULL, NULL));
-	CHECK(!lw_http_queue_submit(&q, "http://h/", NULL, 0, NULL, NULL));
+		CHECK(lw_http_queue_submit(&q, "http://h/", NULL, 0, NULL, NULL, NULL));
+	CHECK(!lw_http_queue_submit(&q, "http://h/", NULL, 0, NULL, NULL, NULL));
 	memset(long_url, 'a', sizeof long_url);
 	memcpy(long_url, "http://h/", 9);
 	long_url[sizeof long_url - 1] = '\0';
@@ -506,10 +534,10 @@ static void test_queue(void)
 	/* Closing cancels what waits; the worker then runs nothing. */
 	answer_count = 0;
 	CHECK(lw_http_queue_init(&q, &sync, &config));
-	CHECK(!lw_http_queue_submit(&q, long_url, NULL, 0, on_done, NULL));
-	CHECK(!lw_http_queue_submit(&q, "http://h/", long_body, sizeof long_body, on_done, NULL));
-	CHECK(lw_http_queue_submit(&q, "http://h/1", NULL, 0, on_done, (void *)0));
-	CHECK(lw_http_queue_submit(&q, "http://h/2", NULL, 0, on_done, (void *)1));
+	CHECK(!lw_http_queue_submit(&q, long_url, NULL, 0, NULL, on_done, NULL));
+	CHECK(!lw_http_queue_submit(&q, "http://h/", long_body, sizeof long_body, NULL, on_done, NULL));
+	CHECK(lw_http_queue_submit(&q, "http://h/1", NULL, 0, NULL, on_done, (void *)0));
+	CHECK(lw_http_queue_submit(&q, "http://h/2", NULL, 0, NULL, on_done, (void *)1));
 	lw_http_queue_close(&q);
 	fake_serve(&f, OK_11, strlen(OK_11));
 	ops = fake_ops(&f);
@@ -522,6 +550,45 @@ static void test_queue(void)
 	lw_log_init(NULL, NULL, NULL);
 }
 
+/* A callback that polls again (as a shutdown path might) must not get the
+ * same answer twice; Content-Type reaches the request. */
+static struct lw_http_queue nested_q;
+static int nested_calls[4];
+
+static void on_done_nested(void *user, const struct lw_http_response *res)
+{
+	int i = (int)(size_t)user;
+
+	(void)res;
+	nested_calls[i]++;
+	lw_http_queue_poll(&nested_q); /* delivers the others, never this one */
+}
+
+static void test_queue_nested(void)
+{
+	struct fake_sync fs;
+	struct lw_http_sync sync = make_sync(&fs, &nested_q);
+	struct lw_http_config config = { "LuWii/0 (test)", 0, 0, 0 };
+	struct fake f;
+	struct lw_net_ops ops;
+
+	CHECK(lw_http_queue_init(&nested_q, &sync, &config));
+	CHECK(lw_http_queue_submit(&nested_q, "http://h/0", NULL, 0, NULL, on_done_nested, (void *)0));
+	CHECK(lw_http_queue_submit(&nested_q, "http://h/1", NULL, 0, NULL, on_done_nested, (void *)1));
+	CHECK(lw_http_queue_submit(&nested_q, "http://h/2", "{}", 2, "application/json", on_done_nested,
+	                           (void *)2));
+	CHECK(!lw_http_queue_submit(&nested_q, "http://h/3", "x", 1, "text/plain\r\nX-Evil: 1",
+	                            on_done_nested, (void *)3));
+
+	fake_serve(&f, OK_11, strlen(OK_11));
+	ops = fake_ops(&f);
+	lw_http_queue_run(&nested_q, &ops);
+	CHECK(strstr(f.sent, "Content-Type: application/json\r\nContent-Length: 2\r\n") != NULL);
+	CHECK(lw_http_queue_poll(&nested_q) >= 1);
+	CHECK(nested_calls[0] == 1 && nested_calls[1] == 1 && nested_calls[2] == 1 && nested_calls[3] == 0);
+	CHECK(lw_http_queue_poll(&nested_q) == 0);
+}
+
 int main(void)
 {
 	test_get();
@@ -530,6 +597,7 @@ int main(void)
 	test_timeouts();
 	test_failures();
 	test_queue();
+	test_queue_nested();
 	if (failures) {
 		fprintf(stderr, "test_http_client: %d check(s) failed\n", failures);
 		return 1;

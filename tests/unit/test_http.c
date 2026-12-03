@@ -203,6 +203,9 @@ static void test_parser_ok(void)
 	CHECK(parses_to("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n", 100, 0, 200, ""));
 	/* Bare LF line ends; status line without a reason. */
 	CHECK(parses_to("HTTP/1.1 200\nContent-Length: 2\n\nok", 100, 0, 200, "ok"));
+	/* Transfer-Encoding wins over Content-Length (RFC 7230, 3.3.3). */
+	CHECK(parses_to("HTTP/1.1 200 OK\r\nContent-Length: 99\r\nTransfer-Encoding: chunked\r\n\r\n"
+	                "2\r\nok\r\n0\r\n\r\n", 100, 0, 200, "ok"));
 	/* Exactly at the size limit. */
 	CHECK(parses_to("HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nabcd", 4, 0, 200, "abcd"));
 
@@ -251,6 +254,15 @@ static void test_parser_errors(void)
 
 	{
 		struct lw_http_parser p;
+		static const char huge_chunk[] =
+			"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n10000000000000005\r\nhello\r\n0\r\n\r\n";
+
+		/* A chunk size that would wrap around 64 bits must not pass for 5,
+		 * even with no practical size limit. */
+		lw_http_parser_init(&p, (size_t)-1);
+		CHECK(lw_http_parser_feed(&p, huge_chunk, strlen(huge_chunk)) == LW_HTTP_PARSE_ERROR);
+		CHECK(p.error && strcmp(p.error, "response too large") == 0);
+		lw_http_parser_free(&p);
 
 		lw_http_parser_init(&p, 100);
 		CHECK(lw_http_parser_end(&p) == LW_HTTP_PARSE_ERROR);
@@ -314,8 +326,11 @@ static void test_redact(void)
 		CHECK(n == strlen(out) && n < cap);
 		CHECK(strstr(out, "super") == NULL && strstr(out, "secret") == NULL);
 	}
-	/* Negative control: without redaction the secret is there. */
-	CHECK(strstr(long_secret, "supersecretvalue") != NULL);
+	/* Negative controls: the checker itself reports a secret left in the
+	 * output, and a wrong expectation. */
+	fprintf(stderr, "  (two expected reports follow: negative controls)\n");
+	CHECK(!redacts_to("x=hunter2", "x=hunter2", "hunter2"));
+	CHECK(!redacts_to("p=hunter2", "p=hunter2", NULL));
 }
 
 int main(void)

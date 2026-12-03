@@ -290,7 +290,9 @@ static enum lw_http_parse end_of_headers(struct lw_http_parser *p)
 			return fail(p, "response too large");
 		if (p->length == 0)
 			return finish(p);
-		if (!reserve(p, (size_t)p->length + 1))
+		/* Grow as the body arrives: a header alone must not reserve
+		 * megabytes. */
+		if (!reserve(p, (size_t)(p->length < 65536 ? p->length + 1 : 65536)))
 			return LW_HTTP_PARSE_ERROR;
 		p->state = ST_BODY_LENGTH;
 		return LW_HTTP_PARSE_MORE;
@@ -362,7 +364,7 @@ static enum lw_http_parse chunk_size_line(struct lw_http_parser *p)
 	int h;
 
 	while ((h = hex_value((unsigned char)*l)) >= 0) {
-		if (n > p->max_body) /* also keeps n * 16 from overflowing */
+		if (n > p->max_body / 16) /* n * 16 would exceed the limit (or overflow) */
 			return fail(p, "response too large");
 		n = n * 16 + (unsigned long long)h;
 		digits++;

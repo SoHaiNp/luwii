@@ -10,8 +10,8 @@
 struct transfer {
 	const struct lw_net_ops *net;
 	const struct lw_http_request *req;
-	unsigned timeout_ms;
-	uint32_t last_progress;
+	unsigned timeout_ms, total_ms;
+	uint32_t start, last_progress;
 };
 
 static bool stopped(const struct lw_http_request *req)
@@ -19,23 +19,40 @@ static bool stopped(const struct lw_http_request *req)
 	return req->should_stop && req->should_stop(req->stop_user);
 }
 
+static bool never_stop(void *user)
+{
+	(void)user;
+	return false;
+}
+
 static uint32_t now(const struct transfer *t)
 {
 	return t->net->clock_ms(t->net->user);
 }
 
-/* After LW_NET_AGAIN: false, with *error set, when the request must end. */
-static bool wait_more(struct transfer *t, const char **error)
+/* false, with *error set, when the request must end now. Unsigned
+ * subtraction: right across the clock's wrap-around. */
+static bool may_go_on(const struct transfer *t, const char **error)
 {
+	uint32_t at = now(t);
+
 	if (stopped(t->req)) {
 		*error = "cancelled";
 		return false;
 	}
-	/* Unsigned subtraction: right across the clock's wrap-around. */
-	if ((uint32_t)(now(t) - t->last_progress) >= t->timeout_ms) {
+	if ((uint32_t)(at - t->last_progress) >= t->timeout_ms ||
+	    (uint32_t)(at - t->start) >= t->total_ms) {
 		*error = "timed out";
 		return false;
 	}
+	return true;
+}
+
+/* After LW_NET_AGAIN. */
+static bool wait_more(struct transfer *t, const char **error)
+{
+	if (!may_go_on(t, error))
+		return false;
 	t->net->sleep_ms(t->net->user, AGAIN_SLEEP_MS);
 	return true;
 }
@@ -58,7 +75,8 @@ bool lw_http_perform(const struct lw_net_ops *net, const struct lw_http_request 
 	t.net = net;
 	t.req = req;
 	t.timeout_ms = req->idle_timeout_ms ? req->idle_timeout_ms : LW_HTTP_DEFAULT_IDLE_TIMEOUT_MS;
-	start = t.last_progress = now(&t);
+	t.total_ms = req->total_timeout_ms ? req->total_timeout_ms : LW_HTTP_DEFAULT_TOTAL_TIMEOUT_MS;
+	start = t.start = t.last_progress = now(&t);
 	lw_http_parser_init(&parser, req->max_response ? req->max_response : LW_HTTP_DEFAULT_MAX_RESPONSE);
 
 	if (!req->url || !lw_http_parse_url(req->url, &url)) {
@@ -84,10 +102,12 @@ bool lw_http_perform(const struct lw_net_ops *net, const struct lw_http_request 
 		error = "cancelled";
 		goto out;
 	}
-	handle = net->connect(net->user, url.host, url.port, t.timeout_ms);
+	handle = net->connect(net->user, url.host, url.port,
+	                      t.timeout_ms < t.total_ms ? t.timeout_ms : t.total_ms,
+	                      req->should_stop ? req->should_stop : never_stop, req->stop_user);
 	if (handle < 0) {
 		handle = LW_NET_ERROR;
-		error = "could not connect";
+		error = stopped(req) ? "cancelled" : "could not connect";
 		goto out;
 	}
 	t.last_progress = now(&t);
@@ -107,10 +127,8 @@ bool lw_http_perform(const struct lw_net_ops *net, const struct lw_http_request 
 	}
 
 	while (state == LW_HTTP_PARSE_MORE) {
-		if (stopped(req)) {
-			error = "cancelled";
+		if (!may_go_on(&t, &error))
 			goto out;
-		}
 		n = net->recv(net->user, handle, chunk, LW_HTTP_RECV_CHUNK);
 		if (n > 0 && (size_t)n <= LW_HTTP_RECV_CHUNK) {
 			state = lw_http_parser_feed(&parser, chunk, (size_t)n);
@@ -138,7 +156,7 @@ out:
 		net->close(net->user, handle);
 	free(request);
 	free(chunk);
-	res->status = parser.status;
+	res->status = error ? 0 : parser.status;
 	lw_http_parser_free(&parser);
 	res->error = error;
 	res->elapsed_ms = now(&t) - start;

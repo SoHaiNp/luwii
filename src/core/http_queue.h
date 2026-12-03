@@ -15,6 +15,9 @@
  * pthreads on Linux, LWP on the Wii) and the sockets (struct lw_net_ops).
  * Each finished request is logged by poll, on the main thread (the log is
  * not thread-safe), with credentials redacted.
+ *
+ * Shutting down: stop the worker (which delivers the cancelled answers)
+ * before destroying whatever the callbacks point to (rc_client).
  */
 #ifndef LUWII_CORE_HTTP_QUEUE_H
 #define LUWII_CORE_HTTP_QUEUE_H
@@ -29,6 +32,7 @@
 #define LW_HTTP_QUEUE_URL_MAX 512
 #define LW_HTTP_QUEUE_BODY_MAX 4096
 #define LW_HTTP_QUEUE_AGENT_MAX 160
+#define LW_HTTP_QUEUE_TYPE_MAX 64
 
 /* res is valid during the call only (copy what is needed). On failure
  * res->error says why: "cancelled" when the queue closed first. */
@@ -48,8 +52,9 @@ struct lw_http_sync {
 
 struct lw_http_config {
 	const char *user_agent;   /* "LuWii/<version> (<platform>) ..." */
-	unsigned idle_timeout_ms; /* 0: LW_HTTP_DEFAULT_IDLE_TIMEOUT_MS */
-	size_t max_response;      /* 0: LW_HTTP_DEFAULT_MAX_RESPONSE */
+	unsigned idle_timeout_ms;  /* 0: LW_HTTP_DEFAULT_IDLE_TIMEOUT_MS */
+	unsigned total_timeout_ms; /* 0: LW_HTTP_DEFAULT_TOTAL_TIMEOUT_MS */
+	size_t max_response;       /* 0: LW_HTTP_DEFAULT_MAX_RESPONSE */
 };
 
 struct lw_http_slot {
@@ -60,6 +65,7 @@ struct lw_http_slot {
 	lw_http_done_fn done;
 	void *done_user;
 	struct lw_http_response res;
+	char content_type[LW_HTTP_QUEUE_TYPE_MAX]; /* "" = form */
 	char url[LW_HTTP_QUEUE_URL_MAX];
 	char body[LW_HTTP_QUEUE_BODY_MAX];
 };
@@ -67,7 +73,7 @@ struct lw_http_slot {
 struct lw_http_queue {
 	struct lw_http_sync sync;
 	char user_agent[LW_HTTP_QUEUE_AGENT_MAX];
-	unsigned idle_timeout_ms;
+	unsigned idle_timeout_ms, total_timeout_ms;
 	size_t max_response;
 	uint32_t next_seq;
 	bool closed;
@@ -79,19 +85,28 @@ struct lw_http_queue {
 bool lw_http_queue_init(struct lw_http_queue *q, const struct lw_http_sync *sync,
                         const struct lw_http_config *config);
 
-/* Main thread. body NULL: GET; otherwise POST of body_len bytes
- * (application/x-www-form-urlencoded). false, with a log line and no
- * callback, if the queue is closed or full, or the URL or body is too long. */
+/* Main thread. body NULL: GET; otherwise POST of body_len bytes, of
+ * content_type (NULL: application/x-www-form-urlencoded).
+ *
+ * true: done will be called exactly once, from a later lw_http_queue_poll.
+ * false, with a log line: the request was refused (queue closed or full, a
+ * part too long, a control character in content_type) and done will NOT be
+ * called: the caller reports the failure itself. */
 bool lw_http_queue_submit(struct lw_http_queue *q, const char *url, const char *body,
-                          size_t body_len, lw_http_done_fn done, void *done_user);
+                          size_t body_len, const char *content_type, lw_http_done_fn done,
+                          void *done_user);
 
 /* Main thread: calls the callbacks of finished requests, oldest first, and
- * logs each one. Never waits for the network. Returns how many it
- * delivered. Call it every frame, or as often as convenient. */
+ * logs each one. Never waits for the network, but the callbacks may do real
+ * work (rc_client parses the answer): call it between frames, outside
+ * retro_run. Returns how many it delivered. A callback may submit new
+ * requests and may call lw_http_queue_close; a nested poll from a callback
+ * skips the answer being delivered. */
 size_t lw_http_queue_poll(struct lw_http_queue *q);
 
 /* Main thread: refuses new requests and ends the waiting ones with
- * "cancelled"; a request in progress stops at its next socket call. The
+ * "cancelled"; a request in progress stops within ~100 ms (or when name
+ * resolution, which cannot be interrupted, returns). The
  * worker's lw_http_queue_run then returns. Deliver the cancelled answers
  * with lw_http_queue_poll (after joining the worker, so none is missed). */
 void lw_http_queue_close(struct lw_http_queue *q);
