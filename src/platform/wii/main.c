@@ -495,10 +495,12 @@ out:
 out_log:
 	if (power_pressed)
 		LW_LOGI(MOD, "power button: turning the Wii off");
-	log_flush();
+	lw_log_lock();
+	log_flush_locked();
 	if (log_file)
 		fclose(log_file);
 	log_file = NULL;
+	lw_log_unlock();
 	if (power_pressed)
 		SYS_ResetSystem(SYS_POWEROFF, 0, 0);
 	return status;

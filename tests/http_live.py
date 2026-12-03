@@ -177,9 +177,6 @@ def run_wii(dol, out, requests):
     proc = subprocess.run([os.path.join(REPO, "tools", "run-dolphin.sh"), dol, str(DOLPHIN_SECONDS)],
                           capture_output=True, text=True, timeout=DOLPHIN_SECONDS + 60,
                           env=dict(os.environ, LUWII_DOLPHIN_PROFILE=DOLPHIN_PROFILE))
-    status = proc.returncode
-    if "timed out" in proc.stderr:
-        status = "timed out (the program did not end)"
     for name in os.listdir(card):
         if name.endswith(".body"):
             shutil.copy(os.path.join(card, name), out)
@@ -187,6 +184,14 @@ def run_wii(dol, out, requests):
     def read(name):
         path = os.path.join(card, name)
         return open(path, errors="replace").read() if os.path.exists(path) else ""
+    # The program's own exit status (Dolphin's says nothing about it).
+    status = read("status.txt").strip() or "unknown (no status.txt: the program did not end)"
+    if "timed out" in proc.stderr:
+        status = "timed out (the program did not end)"
+    elif proc.returncode != 0:
+        status = "Dolphin exited with %d" % proc.returncode
+    elif status == "0":
+        status = 0
     return status, read("results.txt"), read("client.log")
 
 
@@ -330,10 +335,13 @@ def main():
             problems.append("the log does not trace the connections")
         if not re.search(r"\] D connect localhost \(127\.0\.0\.1:%d\): connected" % port, log):
             problems.append("the log does not trace the connection to a name")
-        if not re.search(r"\] D localhost resolved \(\d+ ms\)", log):
+        if not re.search(r"\] D localhost resolved \(\d+ ms, \d+ address(es)?\)", log):
             problems.append("the log does not trace the name lookup")
         if not re.search(r"\] D connect 127\.0\.0\.1 \(127\.0\.0\.1:\d+\): failed", log):
             problems.append("the log does not trace the refused connection")
+        # "in progress", wait, "already connected": the non-blocking path.
+        if not re.search(r": connected \(0\) after \d+ ms, ([2-9]|\d\d+) calls", log):
+            problems.append("no connection took the non-blocking path (more than one connect call)")
 
     if problems:
         print("http_live: FAILED")

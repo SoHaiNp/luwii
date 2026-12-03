@@ -7,7 +7,8 @@
  *         answers on stdout, the log on stderr.
  * Wii:    test_http_live.dol reads its requests from sd:/luwii-http/
  *         requests.txt (one per line) and writes everything to
- *         sd:/luwii-http/: results.txt, client.log, <n>.body.
+ *         sd:/luwii-http/: results.txt, client.log, <n>.body and
+ *         status.txt (the exit status, written last).
  *
  * request is "GET:<url>", "POST:<url>" (a login-like body with fake
  * secrets) or "HOLD:<url>" (a GET that is not waited for: the program stops
@@ -280,6 +281,12 @@ int main(void)
 	rename(WII_DIR "/results.tmp", WII_DIR "/results.txt");
 	if (log_file)
 		fclose(log_file);
+	/* Dolphin's exit code is not the program's: write it for the script. */
+	f = fopen(WII_DIR "/status.txt", "w");
+	if (f) {
+		fprintf(f, "%d\n", status);
+		fclose(f);
+	}
 	printf("done (%d)\n", status);
 	return status;
 }

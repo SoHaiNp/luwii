@@ -10,7 +10,6 @@
 #include <network.h>
 #include <ogc/lwp_watchdog.h>
 
-#include "core/http.h"
 #include "core/http_client.h"
 #include "core/log.h"
 #include "core/net_resolve.h"
@@ -20,8 +19,14 @@
 #define WAIT_MS 50
 /* How often a connection attempt checks its timeout and the stop. */
 #define CONNECT_SLICE_MS 100
-/* if_config's tries of net_init while the console answers "not yet". */
-#define NET_UP_TRIES 20
+/* if_config's max_retries: libogc 3.2.1 ignores it (it always tries
+ * net_init up to 32 times, 50 ms apart, while the console says "not yet"). */
+#define NET_UP_TRIES 32
+/* At most one IOS call per recv and send: libogc splits larger ones into
+ * 32 KB blocks (NET_HEAP_SIZE / 2 in network_wii.c), and when a later block
+ * answers "try again" it returns that and drops the count of what earlier
+ * blocks moved (data lost on recv, sent twice on send). */
+#define IO_BLOCK (32u * 1024u)
 /* Below the main thread (64 in LWP terms): the worker runs only while the
  * main thread waits. 0x80: do not turn on time slicing (libogc's
  * LWP_CreateThread would otherwise, for all threads). */
@@ -54,16 +59,17 @@ static void log_unlock(void *user)
 	LWP_MutexUnlock(log_mutex);
 }
 
-void lw_wii_log_lock_install(void)
+bool lw_wii_log_lock_install(void)
 {
 	if (log_mutex_ready)
-		return;
+		return true;
 	if (LWP_MutexInit(&log_mutex, false) < 0) {
 		LW_LOGE(MOD, "could not create the log lock");
-		return;
+		return false;
 	}
 	log_mutex_ready = true;
 	lw_log_set_lock(log_lock, log_unlock, NULL);
+	return true;
 }
 
 /* ---- sockets --------------------------------------------------------------- */
@@ -91,42 +97,36 @@ static s32 wait_socket(s32 s, u32 events, s32 timeout_ms)
 	return net_poll(&sd, 1, timeout_ms);
 }
 
-static int lookup(void *user, const char *host, uint32_t *addr)
+/* net_gethostbyname answers in a static buffer: only the worker calls it. */
+static int lookup(void *user, const char *host, uint32_t *addrs, int max)
 {
 	struct hostent *he;
 	uint32_t a;
+	int n = 0;
 
 	(void)user;
 	he = net_gethostbyname(host);
-	if (!he || !he->h_addr_list || !he->h_addr_list[0] || he->h_length != 4)
+	if (!he || !he->h_addr_list || he->h_length != 4)
 		return errno < 0 ? errno : errno > 0 ? -errno : -1;
-	memcpy(&a, he->h_addr_list[0], 4);
-	*addr = ntohl(a);
-	return 0;
+	for (; n < max && he->h_addr_list[n]; n++) {
+		memcpy(&a, he->h_addr_list[n], 4);
+		addrs[n] = ntohl(a);
+	}
+	return n;
 }
 
-static long wii_connect(void *user, const char *host, unsigned port, unsigned timeout_ms,
-                        bool (*stop)(void *stop_user), void *stop_user)
+/* One address: 0 and *s, or a negative error code. calls counts the
+ * net_connect calls (more than one: the non-blocking path was taken). */
+static s32 connect_one(uint32_t addr, unsigned port, uint32_t start, unsigned timeout_ms,
+                       bool (*stop)(void *stop_user), void *stop_user, s32 *s_out, int *calls)
 {
-	const struct lw_resolver resolver = { NULL, lookup, net_sleep_ms, net_clock_ms };
 	struct sockaddr_in sa;
-	uint32_t addr, start = clock_ms(), spent;
+	uint32_t spent;
 	s32 s, ret;
-	int err;
 
-	(void)user;
-	if (!net_up)
-		return LW_NET_ERROR;
-	err = lw_resolve(&resolver, host, &addr, stop, stop_user);
-	if (err != 0) {
-		LW_LOGD(MOD, "%s: no address (%d)", host, err);
-		return LW_NET_ERROR;
-	}
 	s = net_socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, IPPROTO_IP);
-	if (s < 0) {
-		LW_LOGD(MOD, "socket: %d", (int)s);
-		return LW_NET_ERROR;
-	}
+	if (s < 0)
+		return s;
 	memset(&sa, 0, sizeof sa);
 	sa.sin_len = sizeof sa;
 	sa.sin_family = AF_INET;
@@ -135,11 +135,11 @@ static long wii_connect(void *user, const char *host, unsigned port, unsigned ti
 	/* Non-blocking: connect answers "in progress"; wait until the socket
 	 * is writable, then connect again, which says "already connected" or
 	 * gives the real error (no SO_ERROR on the Wii). */
-	for (;;) {
+	for (*calls = 1;; ++*calls) {
 		ret = net_connect(s, (struct sockaddr *)&sa, sizeof sa);
 		if (ret == 0 || ret == -EISCONN) {
-			ret = 0;
-			break;
+			*s_out = s;
+			return 0;
 		}
 		if (ret != -EINPROGRESS && ret != -EALREADY && ret != -EAGAIN)
 			break;
@@ -152,19 +152,47 @@ static long wii_connect(void *user, const char *host, unsigned port, unsigned ti
 			ret = -ECANCELED;
 			break;
 		}
-		wait_socket(s, POLLOUT,
-		            (s32)(timeout_ms - spent < CONNECT_SLICE_MS ? timeout_ms - spent
-		                                                        : CONNECT_SLICE_MS));
+		ret = wait_socket(s, POLLOUT,
+		                  (s32)(timeout_ms - spent < CONNECT_SLICE_MS ? timeout_ms - spent
+		                                                              : CONNECT_SLICE_MS));
+		if (ret < 0)
+			break; /* poll itself failed: no busy loop */
 	}
-	LW_LOGD(MOD, "connect %s (%u.%u.%u.%u:%u): %s (%d) after %lu ms", host, (unsigned)(addr >> 24),
-	        (unsigned)(addr >> 16 & 255), (unsigned)(addr >> 8 & 255), (unsigned)(addr & 255),
-	        port, ret == 0 ? "connected" : "failed", (int)ret,
-	        (unsigned long)(clock_ms() - start));
-	if (ret != 0) {
-		net_close(s);
+	net_close(s);
+	return ret;
+}
+
+static long wii_connect(void *user, const char *host, unsigned port, unsigned timeout_ms,
+                        bool (*stop)(void *stop_user), void *stop_user)
+{
+	const struct lw_resolver resolver = { NULL, lookup, net_sleep_ms, net_clock_ms };
+	uint32_t addrs[LW_RESOLVE_MAX_ADDRS], addr, start = clock_ms();
+	s32 s = -1, ret = -1;
+	int n, i, calls;
+
+	(void)user;
+	if (!net_up)
+		return LW_NET_ERROR;
+	/* timeout_ms covers the lookup and the connection, as on Linux. */
+	n = lw_resolve(&resolver, host, addrs, LW_RESOLVE_MAX_ADDRS, timeout_ms, stop, stop_user);
+	if (n < 1) {
+		LW_LOGD(MOD, "%s: no address (%d)", host, n);
 		return LW_NET_ERROR;
 	}
-	return s;
+	for (i = 0; i < n; i++) {
+		addr = addrs[i];
+		calls = 0;
+		ret = connect_one(addr, port, start, timeout_ms, stop, stop_user, &s, &calls);
+		LW_LOGD(MOD, "connect %s (%u.%u.%u.%u:%u): %s (%d) after %lu ms, %d call%s", host,
+		        (unsigned)(addr >> 24), (unsigned)(addr >> 16 & 255), (unsigned)(addr >> 8 & 255),
+		        (unsigned)(addr & 255), port, ret == 0 ? "connected" : "failed", (int)ret,
+		        (unsigned long)(clock_ms() - start), calls, calls == 1 ? "" : "s");
+		if (ret == 0)
+			return s;
+		if (ret == -ETIMEDOUT || ret == -ECANCELED)
+			break;
+	}
+	return LW_NET_ERROR;
 }
 
 static long wii_send(void *user, long handle, const void *data, size_t len)
@@ -172,8 +200,8 @@ static long wii_send(void *user, long handle, const void *data, size_t len)
 	s32 n;
 
 	(void)user;
-	if (len > LW_HTTP_RECV_CHUNK)
-		len = LW_HTTP_RECV_CHUNK;
+	if (len > IO_BLOCK)
+		len = IO_BLOCK;
 	n = net_send((s32)handle, data, (s32)len, 0);
 	if (n > 0)
 		return (long)n;
@@ -189,8 +217,13 @@ static long wii_recv(void *user, long handle, void *buf, size_t len)
 	s32 n;
 
 	(void)user;
-	if (wait_socket((s32)handle, POLLIN, WAIT_MS) == 0)
+	n = wait_socket((s32)handle, POLLIN, WAIT_MS);
+	if (n == 0)
 		return LW_NET_AGAIN;
+	if (n < 0)
+		return LW_NET_ERROR; /* poll itself failed */
+	if (len > IO_BLOCK)
+		len = IO_BLOCK;
 	n = net_recv((s32)handle, buf, (s32)len, 0);
 	if (n >= 0)
 		return (long)n;
@@ -272,7 +305,11 @@ bool lw_http_wii_start(struct lw_http_wii *h, const struct lw_http_config *confi
 		LW_LOGE(MOD, "could not create the HTTP lock");
 		return false;
 	}
-	lw_wii_log_lock_install();
+	if (!lw_wii_log_lock_install()) {
+		LWP_CondDestroy(h->cond);
+		LWP_MutexDestroy(h->mutex);
+		return false;
+	}
 	if (LWP_CreateThread(&h->thread, worker, h, NULL, WORKER_STACK,
 	                     WORKER_PRIORITY | WORKER_NO_TIMESLICE) < 0) {
 		LWP_CondDestroy(h->cond);

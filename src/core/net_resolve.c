@@ -30,33 +30,39 @@ bool lw_parse_ipv4(const char *s, uint32_t *addr)
 	return true;
 }
 
-int lw_resolve(const struct lw_resolver *r, const char *host, uint32_t *addr,
-               bool (*stop)(void *stop_user), void *stop_user)
+int lw_resolve(const struct lw_resolver *r, const char *host, uint32_t *addrs, int max,
+               unsigned timeout_ms, bool (*stop)(void *stop_user), void *stop_user)
 {
-	uint32_t start;
-	int tries, err = -1;
+	uint32_t start, spent;
+	int tries, n = -1;
 
-	if (!host || !*host)
+	if (!host || !*host || max < 1)
 		return -1;
-	if (lw_parse_ipv4(host, addr))
-		return 0;
+	if (lw_parse_ipv4(host, &addrs[0]))
+		return 1;
 	start = r->clock_ms(r->user);
 	for (tries = 1; tries <= LW_RESOLVE_TRIES; tries++) {
-		err = r->lookup(r->user, host, addr);
-		if (err == 0) {
-			unsigned long ms = (unsigned long)(r->clock_ms(r->user) - start);
-
+		n = r->lookup(r->user, host, addrs, max);
+		spent = r->clock_ms(r->user) - start;
+		if (n > 0) {
+			if (n > max)
+				n = max;
 			if (tries > 1)
-				LW_LOGI(MOD, "%s resolved on try %d, %lu ms after the first", host, tries, ms);
+				LW_LOGI(MOD, "%s resolved on try %d, %lu ms after the first (%d address%s)", host,
+				        tries, (unsigned long)spent, n, n == 1 ? "" : "es");
 			else
-				LW_LOGD(MOD, "%s resolved (%lu ms)", host, ms);
-			return 0;
+				LW_LOGD(MOD, "%s resolved (%lu ms, %d address%s)", host, (unsigned long)spent, n,
+				        n == 1 ? "" : "es");
+			return n;
 		}
-		LW_LOGD(MOD, "%s: lookup %d failed (%d), %lu ms after the first", host, tries, err,
-		        (unsigned long)(r->clock_ms(r->user) - start));
-		if (tries == LW_RESOLVE_TRIES || (stop && stop(stop_user)))
+		if (n == 0)
+			n = -1;
+		LW_LOGD(MOD, "%s: lookup %d failed (%d), %lu ms after the first", host, tries, n,
+		        (unsigned long)spent);
+		if (tries == LW_RESOLVE_TRIES || spent + LW_RESOLVE_WAIT_MS > timeout_ms ||
+		    (stop && stop(stop_user)))
 			break;
 		r->sleep_ms(r->user, LW_RESOLVE_WAIT_MS);
 	}
-	return err;
+	return n;
 }

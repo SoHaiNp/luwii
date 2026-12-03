@@ -9,12 +9,15 @@
  * more and is logged with its time), then runs the queue's requests:
  *
  *   - names through core/net_resolve.h (IPv4 literals without DNS, failed
- *     lookups retried: the console's first ones fail);
+ *     lookups retried within the connect timeout: the console's first ones
+ *     fail);
  *   - non-blocking sockets: connect polled in 100 ms steps (checking the
- *     timeout and the queue's stop), each recv and send waits at most
- *     50 ms; recv never asks for more than 48 KB (core/http_client.c);
+ *     timeout and the queue's stop) over each address of the name, each
+ *     recv and send waits at most 50 ms and moves at most 32 KB (one IOS
+ *     call: libogc loses data when it splits a larger one);
  *   - every step traced at debug level (module "net"): the network's
- *     address and time to come up, each lookup, each connect's result.
+ *     address and time to come up, each lookup, each connect's result
+ *     with its time and number of net_connect calls.
  *
  * If the network does not come up, requests fail with "could not connect"
  * (and the reason is logged once). The log lock is installed by start
@@ -48,9 +51,10 @@ bool lw_http_wii_start(struct lw_http_wii *h, const struct lw_http_config *confi
  * Nothing if not running. */
 void lw_http_wii_stop(struct lw_http_wii *h);
 
-/* The installed log lock (an LWP mutex), for code that writes the log's
- * buffered lines itself (main.c). Installed on first use; safe to call
- * before any thread starts. */
-void lw_wii_log_lock_install(void);
+/* Installs the log lock (an LWP mutex; lw_log_lock takes it, for code
+ * that writes the log's buffered lines itself, as main.c does). Safe to
+ * call again; call it before a second thread starts. false (logged) if the
+ * mutex could not be made: then no thread may log, and start fails. */
+bool lw_wii_log_lock_install(void);
 
 #endif
