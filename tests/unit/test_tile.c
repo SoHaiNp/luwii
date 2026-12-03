@@ -101,12 +101,37 @@ static void test_32bit(void)
 	CHECK(tex[68] == 0x5A && tex[100] == 0x5A);
 }
 
+/* The notes' pixels: alpha kept (opaque, transparent, in between). */
+static void test_argb(void)
+{
+	uint32_t src[H][PITCH32 / 4];
+	unsigned char tex[256];
+	unsigned x, y;
+
+	for (y = 0; y < H; y++)
+		for (x = 0; x < PITCH32 / 4; x++)
+			src[y][x] = (0x11u * (x + y)) << 24 | (0x10u * y << 16) | (0x20u + x) << 8 |
+			            (0x30u + x + y);
+	memset(tex, 0x5A, sizeof tex);
+	lw_tile_argb(tex, 8, &src[0][0], W, H, PITCH32 / 4);
+
+	/* (0,0): alpha 0 (transparent) kept, not forced opaque. */
+	CHECK(tex[0] == 0x00 && tex[1] == 0x00 && tex[32] == 0x20 && tex[33] == 0x30);
+	/* (1,1): texel 5, alpha 0x22. */
+	CHECK(tex[10] == 0x22 && tex[11] == 0x10 && tex[42] == 0x21 && tex[43] == 0x32);
+	/* (5,4): block 3, texel 1, alpha 0x99. */
+	CHECK(tex[194] == 0x99 && tex[195] == 0x40 && tex[226] == 0x25 && tex[227] == 0x39);
+	/* Past the width: untouched. */
+	CHECK(tex[68] == 0x5A && tex[100] == 0x5A);
+}
+
 int main(void)
 {
 	test_size();
 	test_16bit(LW_PIXEL_RGB565);
 	test_16bit(LW_PIXEL_0RGB1555);
 	test_32bit();
+	test_argb();
 	if (failures) {
 		printf("FAIL tile: %d checks failed\n", failures);
 		return 1;

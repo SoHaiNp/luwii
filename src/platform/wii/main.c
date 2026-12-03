@@ -10,6 +10,10 @@
  *   saves/        the core's save directory (battery saves are #30)
  *   luwii.log     this run's log (also sent to the debug UART: OSREPORT in
  *                 Dolphin, a USB Gecko on the console)
+ *   retroachievements.cfg
+ *                 the RetroAchievements login (user and token, never the
+ *                 password), copied from the PC after --ra-login there:
+ *                 achievements are on when it is present (casual only)
  *
  * Arguments come from the loader first (the Homebrew Channel's meta.xml,
  * wiiload), then from args.txt; a ROM given twice is an error.
@@ -33,6 +37,7 @@
 #include <ogc/lwp_watchdog.h>
 #include <wiiuse/wpad.h>
 
+#include "core/cheevos.h"
 #include "core/frame_hash.h"
 #include "core/frontend.h"
 #include "core/log.h"
@@ -272,6 +277,9 @@ static const char usage_text[] =
 	"  --option KEY=VAL    set a core option (repeatable)\n"
 	"  --log-level SPEC    log detail, e.g. debug or warn,gx=debug\n"
 	"  --core-debug        the core's debug lines too\n"
+	"  --no-achievements   do not use luwii/retroachievements.cfg\n"
+	"  --ra-host URL       RetroAchievements server, http:// only\n"
+	"                      (default http://retroachievements.org)\n"
 	"for tests:\n"
 	"  --frames N          quit after N frames, logging the last frame's hash\n"
 	"  --screenshot FILE   save the GPU framebuffer after the last frame (PPM),\n"
@@ -289,10 +297,10 @@ int main(int argc, char **argv)
 	struct lw_core_info info;
 	struct lw_av_info av;
 	struct lw_pace pace;
-	const char *base, *rom = NULL, *shot = NULL, *log_spec = NULL;
+	const char *base, *rom = NULL, *shot = NULL, *log_spec = NULL, *ra_host = NULL;
 	unsigned long max_frames = 0, frame = 0, late = 0, refreshes = 0, skipped = 0;
 	unsigned passed = 1;
-	bool core_debug = false, wait = true, audio_ok;
+	bool core_debug = false, wait = true, audio_ok, use_ra = true, ra_on = false;
 	char *args_text;
 	void *data = NULL;
 	size_t size = 0;
@@ -344,6 +352,9 @@ int main(int argc, char **argv)
 		if (strcmp(arg, "--core-debug") == 0) {
 			core_debug = true;
 			continue;
+		} else if (strcmp(arg, "--no-achievements") == 0) {
+			use_ra = false;
+			continue;
 		} else if (arg[0] != '-') {
 			if (rom) {
 				show_error(wait, "More than one ROM given (in args.txt and by the loader?).");
@@ -372,6 +383,8 @@ int main(int argc, char **argv)
 			log_spec = val;
 		} else if (strcmp(arg, "--screenshot") == 0) {
 			shot = val;
+		} else if (strcmp(arg, "--ra-host") == 0) {
+			ra_host = val;
 		} else {
 			LW_LOGE(MOD, "unknown argument %s", arg);
 			LW_LOGI(MOD, "%s", usage_text);
@@ -421,6 +434,10 @@ int main(int argc, char **argv)
 	lw_frontend_core_info(&info);
 	LW_LOGI(MOD, "%s %s: %s, %ux%u, %.4f fps, %.0f Hz", info.name, info.version, rom,
 	        av.base_width, av.base_height, av.fps, av.sample_rate);
+	/* Logging in and identifying the game happen on the network thread
+	 * while the game runs; data stays loaded until the end. */
+	if (use_ra && (ra_on = lw_wii_ra_start(base, ra_host)))
+		lw_cheevos_load_game(rom, data, size);
 	if (!video_ok || !lw_wii_video_start(&av, lw_frontend_pixel_format()) ||
 	    !lw_pace_init(&pace, av.fps, lw_wii_video_refresh_hz())) {
 		show_error(wait, "The video could not start (see the log).");
@@ -438,6 +455,8 @@ int main(int argc, char **argv)
 
 		for (k = 0; k < n && !(max_frames && frame == max_frames); k++) {
 			lw_frontend_run_frame();
+			if (ra_on)
+				lw_cheevos_do_frame();
 			frame++;
 		}
 		skipped += n > 1 ? n - 1 : 0;
@@ -445,6 +464,7 @@ int main(int argc, char **argv)
 			break;
 		if (audio_ok)
 			lw_wii_audio_update(&pace);
+		lw_wii_video_osd(clock_ms());
 		lw_wii_video_draw();
 		if (max_frames && frame == max_frames) {
 			end = gettime(); /* the run, without the screenshots */
@@ -476,6 +496,8 @@ int main(int argc, char **argv)
 			break;
 		}
 		passed = lw_wii_video_show();
+		if (ra_on)
+			lw_cheevos_poll(); /* between frames: answers from the server */
 		refreshes += passed;
 		late += passed > 1 ? passed - 1 : 0;
 	}
@@ -489,6 +511,9 @@ int main(int argc, char **argv)
 	status = 0;
 out:
 	lw_wii_audio_close();
+	/* Before the core goes (rc_client reads its memory); waits up to 5 s for
+	 * requests in flight, an unlock just earned above all. */
+	lw_wii_ra_stop(5000);
 	lw_frontend_deinit();
 	free(data);
 	log_memory("at exit");

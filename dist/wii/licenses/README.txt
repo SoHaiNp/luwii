@@ -13,12 +13,16 @@ If you pass this program on, pass on this folder whole.
 It is built from these parts, each under its own license:
 
   LuWii (our frontend)             MIT            LuWii-MIT.txt
+    its font, Spleen 8x16          BSD-2-Clause   spleen-BSD-2-Clause.txt
+  rcheevos (RetroAchievements; version in SOURCE.txt)
+                                   MIT            rcheevos-MIT.txt
+    its md5.c (L. Peter Deutsch)   zlib-style     rcheevos-md5-zlib.txt
   Gambatte (Game Boy core)         GPL-2.0-only   Gambatte-GPL-2.0.txt
     its audio resampler blipper    MIT            blipper-MIT.txt
     its copy of libretro-common    MIT            libretro-common.txt
     (its GPL-3.0 cc_resampler.c and .h are replaced by LuWii's own, MIT, at
     build time: cores/overrides/gambatte in the source)
-  libogc (video, the AESND audio mixer, GameCube controllers, system;
+  libogc (video, the AESND audio mixer, GameCube controllers, network, system;
     version in SOURCE.txt)         zlib, BSD for RTEMS parts   libogc.txt
     video.c, wiisd.c, gcsd.c       BSD-3-Clause   libogc-bsd-files.txt
     wiiuse (Wii Remote, Classic Controller)
@@ -36,7 +40,8 @@ It is built from these parts, each under its own license:
 Upstream sources: https://github.com/devkitPro/libogc (tag v3.2.1),
 https://github.com/devkitPro/libdvm (v2.1.0),
 https://github.com/devkitPro/fatfs-mod, https://github.com/devkitPro/newlib,
-https://github.com/libretro/gambatte-libretro (commit in SOURCE.txt).
+https://github.com/libretro/gambatte-libretro (commit in SOURCE.txt),
+https://github.com/RetroAchievements/rcheevos (tag in SOURCE.txt).
 
 The wiiuse files carry GPL-3.0-or-later notices. libogc's license for
 them (libogc-wiiuse-GPL-3.0-with-exception.txt, "valid ONLY for libogc")

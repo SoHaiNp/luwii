@@ -12,10 +12,22 @@ and the acid2 references:
     framebuffer is in place too;
   - the log: no warning or error from LuWii, the log file on the SD card
     written, a refresh for every frame;
-  - with no game on the card, the program says so and exits.
+  - with no game on the card, the program says so and exits;
+  - achievements (#57): with an account file on the card and the fake
+    RetroAchievements server of tests/cheevos_live.py (invented
+    achievements for dmg-acid2), the program logs in over the network,
+    identifies the game, earns the two achievements whose conditions hold
+    (one reads 16- and 32-bit values in the Game Boy's little-endian order:
+    a byte-order bug on the big-endian Wii would lose it, and its swapped
+    twin would fire) and sends them with our Wii User-Agent; the unlock's
+    popup is in the framebuffer, pixel for pixel as test_osd draws it
+    (tests/osd/unlock-test-640x480.ppm), and no secret is in the logs.
+    Without an account (the acid2 cases), the network never starts and no
+    popup shows.
 
 Negative controls show the picture checks can fail: one changed pixel in
-the framebuffer, and the TV picture compared one block off.
+the framebuffer, the TV picture compared one block off, and a changed
+popup reference.
 
 Dolphin runs with a profile of its own, inside the Flatpak's folder
 (~/.var/app/org.DolphinEmu.dolphin-emu/data/luwii-test): its virtual SD card
@@ -34,10 +46,13 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(REPO, "tests"))
 import acid2  # noqa: E402  (read_ppm, read_png, find_picture, downscale, compare)
+import cheevos_live  # noqa: E402  (the fake RetroAchievements server)
+from http.server import ThreadingHTTPServer  # noqa: E402
 
 APP = "org.DolphinEmu.dolphin-emu"
 PROFILE = os.path.expanduser(f"~/.var/app/{APP}/data/luwii-test")
@@ -45,7 +60,11 @@ FRAMES = 300
 DOLPHIN_SECONDS = 120
 TV_TOLERANCE = 12  # per channel: YUV 4:2:2 and back loses a little
 FILL_RANGE = (0.5, 1.5)  # of the target, at the end (measured: 1.19 and 1.23); gross errors only
-OUR_MODULES = ("wii", "gx", "aud", "pad", "fe")
+OUR_MODULES = ("wii", "gx", "aud", "pad", "fe", "ra", "net", "http")
+ACH_FRAMES = 240  # 4 s: the unlock (after 60 frames) shows from ~1 s for 4 s
+WII_UA_RE = re.compile(r"^LuWii/\d+\.\d+\.\d+ \(Wii\) gambatte_libretro/[A-Za-z0-9._-]+ "
+                       r"rcheevos/\d+\.\d+(\.\d+)?$")
+POPUP_LEFT, POPUP_BOTTOM, POPUP_H = 40, 32, 66  # core/osd.h on 640x480
 
 # tests/acid2.py's two matching cases, with its core options. The TV check
 # is for the grey one only: 4:2:2 shares colour between pixel pairs.
@@ -169,12 +188,16 @@ def run_case(case, dol, runner, outdir):
     elif int(m2.group(1)) < FRAMES - 2:
         problems.append(f"only {m2.group(1)} refreshes for {FRAMES} frames")
     problems += audio_problems(log)
+    # No account on the card: achievements off, the network never started.
+    if "achievements off" not in log or "[net " in log:
+        problems.append("without an account: expected 'achievements off' and no network at all")
 
     efb_path, tv_path = os.path.join(base, "shot.ppm"), os.path.join(base, "shot.ppm.tv.ppm")
     if not os.path.isfile(efb_path) or not os.path.isfile(tv_path):
         return problems + ["the screenshots were not written"]
     efb, tv = acid2.read_ppm(efb_path), acid2.read_ppm(tv_path)
     acid2.write_png(os.path.join(outdir, case["name"] + "-efb.png"), efb)
+    shutil.copy(efb_path, os.path.join(outdir, case["name"] + "-efb.ppm"))  # for the achievements case
     acid2.write_png(os.path.join(outdir, case["name"] + "-tv.png"), tv)
     reference = acid2.read_png(os.path.join(acid2.ROMS, case["reference"]))
     game_w, game_h = len(reference[0]), len(reference)
@@ -191,6 +214,8 @@ def run_case(case, dol, runner, outdir):
         mbad, _, _ = acid2.compare(mutated, reference, case["compare"])
         if mbad != 1:
             problems.append(f"negative control: a one-pixel change gave {mbad} mismatches, not 1")
+    if cheevos_live.popup_pixels(efb_path)[0]:
+        problems.append("a popup's gold pixels in the framebuffer, without achievements")
     x0, y0 = (len(efb[0]) - game_w * scale) // 2, (len(efb) - game_h * scale) // 2
     if case["tv"]:
         if len(tv) != len(efb) or len(tv[0]) != len(efb[0]):
@@ -206,6 +231,117 @@ def run_case(case, dol, runner, outdir):
     summary = (f"frame hash as on Linux, sound played at the game's speed, framebuffer {len(efb[0])}x{len(efb)} with a {scale}x "
                f"picture equal to the reference" + (", TV picture in place" if case["tv"] else ""))
     return problems or summary
+
+
+def run_achievements(dol, outdir):
+    rom = cheevos_live.ROM
+    state = cheevos_live.FakeRA(cheevos_live.rom_hash(rom))
+    server = ThreadingHTTPServer(("127.0.0.1", 0), cheevos_live.make_handler(state))
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    host = "http://127.0.0.1:%d" % server.server_address[1]
+    base = fresh_card()
+    shutil.copy(rom, os.path.join(base, "roms"))
+    with open(os.path.join(base, "retroachievements.cfg"), "w") as f:
+        # As the PC's --ra-login writes it (a made-up token for the fake server).
+        f.write("# LuWii: RetroAchievements login.\nuser=%s\ntoken=%s\n"
+                % (cheevos_live.USER, cheevos_live.TOKEN))
+    # The dmg-acid2 case's core options: the rest of the screen is compared
+    # with its framebuffer (a still picture by frame 240 as by 300).
+    dmg = next(c for c in CASES if c["name"] == "dmg-acid2")
+    with open(os.path.join(base, "args.txt"), "w") as f:
+        f.write(f"# written by tests/dolphin.py\n--frames {ACH_FRAMES} --screenshot sd:/luwii/shot.ppm\n"
+                f"--ra-host {host} --log-level debug\n" + " ".join(option_args(dmg["options"])) + "\n")
+    try:
+        proc, log = run_dolphin(dol)
+    finally:
+        server.shutdown()
+    with open(os.path.join(outdir, "achievements.log"), "w") as f:
+        f.write(log)
+    if proc.returncode != 0:
+        return [f"run-dolphin.sh failed ({proc.returncode}):\n{proc.stdout}\n{proc.stderr}"]
+    problems = []
+    if "timed out" in proc.stderr:
+        problems.append("the program did not exit by itself")
+    with state.lock:
+        granted = sorted(state.granted)
+        everything = list(state.everything)
+    want = sorted([cheevos_live.ACH_OK, cheevos_live.ACH_WIDE])
+    if granted != want:
+        problems.append(f"unlocks sent: {granted}, expected {want} (the 'never' and byte-swapped "
+                        "ones must not fire)")
+    kinds = [form.get("r") for form, _ in everything]
+    for r in ("login2", "achievementsets", "startsession", "awardachievement"):
+        if r not in kinds:
+            problems.append(f"the server never got r={r} (got {kinds})")
+    for form, headers in everything:
+        ua = headers.get("User-Agent", "")
+        if not WII_UA_RE.match(ua):
+            problems.append(f"User-Agent {ua!r} on r={form.get('r')}")
+            break
+    if form_bad := [f for f, _ in everything if f.get("r") == "awardachievement" and f.get("h") != "0"]:
+        problems.append(f"an unlock not in casual mode (h != 0): {form_bad[0]}")
+    if "Unlocked: Test unlock (5 points)" not in log:
+        problems.append("no 'Unlocked: Test unlock' line in the log")
+    if "network up" not in log:
+        problems.append("the log does not show the network coming up")
+    noisy = ours_noisy(log)
+    if noisy:
+        problems.append("warnings or errors from LuWii:\n" + "\n".join(noisy))
+    card_log_path = os.path.join(base, "luwii.log")
+    card_log = open(card_log_path, errors="replace").read() if os.path.isfile(card_log_path) else ""
+    for name, text in (("the program's log", log), ("luwii.log", card_log)):
+        for secret in cheevos_live.secrets_in(text):
+            problems.append(f"{name} shows a secret: {secret}")
+    if "t=[redacted]" not in log:
+        problems.append("no redacted request in the debug log")
+
+    efb_path = os.path.join(base, "shot.ppm")
+    if not os.path.isfile(efb_path):
+        return problems + ["the screenshot was not written"]
+    efb = acid2.read_ppm(efb_path)
+    acid2.write_png(os.path.join(outdir, "achievements-efb.png"), efb)
+    w, h = len(efb[0]), len(efb)
+    ref = os.path.join(REPO, "tests", "osd", "unlock-test-640x480.ppm")
+    y0 = h - POPUP_BOTTOM - POPUP_H
+    bad = cheevos_live.popup_matches(efb_path, ref, POPUP_LEFT, y0)
+    if bad:
+        problems.append(f"the unlock popup is not in the framebuffer ({bad} pixels differ)")
+    gold = cheevos_live.popup_pixels(efb_path)[0]
+    if not gold or not all(POPUP_LEFT <= x < POPUP_LEFT + 300 and y0 <= y < y0 + POPUP_H
+                           for x, y in gold):
+        problems.append("gold pixels missing or outside the popup's box")
+    # Around the popup, and in its transparent corners, the game as without
+    # achievements: the same ROM's framebuffer from the dmg-acid2 case (a
+    # still picture by then). Catches a lost alpha (black corners) or a
+    # popup drawn elsewhere.
+    plain_path = os.path.join(outdir, "dmg-acid2-efb.ppm")
+    if os.path.isfile(plain_path):
+        plain = acid2.read_ppm(plain_path)
+        rw, rh, rpx = cheevos_live.read_ppm(ref)
+        standin = bytes((0x20, 0x30, 0x40))
+
+        def in_popup(x, y):
+            if not (POPUP_LEFT <= x < POPUP_LEFT + rw and y0 <= y < y0 + rh):
+                return False
+            i = ((y - y0) * rw + x - POPUP_LEFT) * 3
+            return rpx[i:i + 3] != standin
+        off = [(x, y) for y in range(h) for x in range(w)
+               if efb[y][x] != plain[y][x] and not in_popup(x, y)]
+        if off:
+            problems.append(f"{len(off)} pixels outside the popup (or in its transparent corners) "
+                            f"differ from the game without it; first {off[0]}")
+    else:
+        problems.append("no dmg-acid2 framebuffer to compare the rest of the screen with")
+    # Negative control: a changed reference does not compare equal.
+    changed = os.path.join(outdir, "changed-popup.ppm")
+    rw, rh, rpx = cheevos_live.read_ppm(ref)
+    with open(changed, "wb") as f:
+        f.write(b"P6\n%d %d\n255\n" % (rw, rh) + rpx[:len(rpx) // 2] + bytes(len(rpx) - len(rpx) // 2))
+    if cheevos_live.popup_matches(efb_path, changed, POPUP_LEFT, y0) == 0:
+        problems.append("negative control: a changed popup compared equal")
+    return problems or (f"logged in over the network, game identified, {len(granted)} unlocks sent "
+                        f"(byte order right), popup on screen as on the PC, no secret in the logs")
 
 
 def run_no_game(dol, outdir):
@@ -235,9 +371,13 @@ def main():
         print(f"dolphin: the {APP} Flatpak is not installed")
         return 1
     os.makedirs(opts.out, exist_ok=True)
+    stale = os.path.join(opts.out, "dmg-acid2-efb.ppm")  # made again by the dmg-acid2 case
+    if os.path.exists(stale):
+        os.remove(stale)
     dol = os.path.abspath(opts.dol)
     results = [(c["name"], run_case(c, dol, opts.runner, opts.out)) for c in CASES]
     results.append(("no-game", run_no_game(dol, opts.out)))
+    results.append(("achievements", run_achievements(dol, opts.out)))
     failed = 0
     for name, result in results:
         if isinstance(result, str):

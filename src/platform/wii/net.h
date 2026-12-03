@@ -5,8 +5,9 @@
  * lw_http_wii_start starts a worker thread (LWP, at a lower priority than
  * the main thread, so it only runs while the main thread waits, e.g. for
  * the next vertical blank). The worker first brings the network up
- * (if_config: DHCP, as the console's settings say; this takes a second or
- * more and is logged with its time), then runs the queue's requests:
+ * (net_init: DHCP, as the console's settings say; this takes a second or
+ * more, is logged with its time, gives up after two ~13 s waits with no
+ * address, and is aborted at once by stop), then runs the queue's requests:
  *
  *   - names through core/net_resolve.h (IPv4 literals without DNS, failed
  *     lookups retried within the connect timeout: the console's first ones
@@ -46,8 +47,9 @@ struct lw_http_wii {
  * not start. */
 bool lw_http_wii_start(struct lw_http_wii *h, const struct lw_http_config *config);
 /* Cancels the waiting requests, waits for the worker (a request in progress
- * stops within ~100 ms; bringing the network up or a DNS lookup cannot be
- * interrupted), delivers the cancelled answers and shuts the network down.
+ * stops within ~100 ms, bringing the network up is aborted within ~100 ms;
+ * a DNS lookup in progress cannot be interrupted), delivers the cancelled
+ * answers and shuts the network down.
  * Nothing if not running. */
 void lw_http_wii_stop(struct lw_http_wii *h);
 

@@ -24,8 +24,12 @@ bool lw_wii_video_start(const struct lw_av_info *av, enum lw_pixel_format format
 /* lw_platform.video: converts the frame into the texture (4x4 tiles). */
 void lw_wii_video_frame(void *user, const void *pixels, unsigned width, unsigned height,
                         size_t pitch, enum lw_pixel_format format);
+/* Before lw_wii_video_draw, every refresh: moves core/osd's clock and, when
+ * the note changed, draws it into its texture. */
+void lw_wii_video_osd(uint32_t now_ms);
 /* Draws the last frame (whole multiples of its size, centred, black bars)
- * into the GPU's framebuffer and waits for the GPU. */
+ * and the note on screen, if any, into the GPU's framebuffer, and waits for
+ * the GPU. */
 void lw_wii_video_draw(void);
 /* Writes what lw_wii_video_draw left in the GPU's framebuffer (EFB) as a
  * PPM (for tests); call between draw and show. */
@@ -68,5 +72,16 @@ int16_t lw_wii_input_state(void *user, unsigned port, unsigned device, unsigned 
 /* HOME on the Wii Remote or the Classic, or Start + Z held for a second on
  * the GameCube controller (seen by the last poll). */
 bool lw_wii_input_quit(void);
+
+/* ---- ra.c ------------------------------------------------------------- */
+
+/* RetroAchievements with the account file base/retroachievements.cfg
+ * (copied from the PC; see main.c): starts the network worker and logs in.
+ * host: NULL for retroachievements.org. false (logged) without the file or
+ * if anything fails: the game runs without achievements. */
+bool lw_wii_ra_start(const char *base, const char *host);
+/* Waits up to flush_ms for requests in flight (an unlock just earned),
+ * then stops the worker and the achievements. Nothing if not started. */
+void lw_wii_ra_stop(unsigned flush_ms);
 
 #endif
