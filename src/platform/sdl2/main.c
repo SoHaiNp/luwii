@@ -21,9 +21,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "core/cheevos.h"
 #include "core/frontend.h"
 #include "core/log.h"
-#include "core/cheevos.h"
+#include "core/osd.h"
 #include "platform/common/cli.h"
 #include "platform/common/ra_account.h"
 
@@ -40,6 +41,13 @@ struct video {
 	unsigned tex_w, tex_h; /* texture size = the core's maximum geometry */
 	unsigned w, h;         /* size of the last frame */
 	bool bad_frame_logged;
+	/* The on-screen note (core/osd.h). */
+	SDL_Texture *osd;
+	int osd_tex_w, osd_tex_h, osd_screen_w, osd_screen_h;
+	struct lw_osd_box osd_box;
+	uint32_t *osd_pixels;
+	size_t osd_cap;
+	bool osd_ready;
 };
 
 static Uint64 t0;
@@ -117,6 +125,15 @@ static void draw(struct video *v)
 	SDL_RenderClear(v->renderer);
 	if (v->w)
 		SDL_RenderCopy(v->renderer, v->texture, &src, NULL);
+	if (v->osd_ready && lw_osd_showing()) {
+		SDL_Rect dst = { v->osd_box.x, v->osd_box.y, v->osd_box.w, v->osd_box.h };
+
+		/* In window pixels: drop the game's logical size for this copy. */
+		SDL_RenderSetLogicalSize(v->renderer, 0, 0);
+		SDL_RenderCopy(v->renderer, v->osd, NULL, &dst);
+		SDL_RenderSetLogicalSize(v->renderer, (int)v->w, (int)v->h);
+		SDL_RenderSetIntegerScale(v->renderer, SDL_TRUE);
+	}
 }
 
 /* Reads back the whole window, black bars included (call between draw and
@@ -158,40 +175,58 @@ static bool screenshot(struct video *v, const char *path)
 	return ok;
 }
 
-/* The last message from the achievements (an unlock, the login result),
- * shown in the window's title for a few seconds. The drawn popup is #42. */
-#define NOTE_MS 6000
-
-static struct {
-	char text[200];
-	bool fresh;   /* not shown yet */
-	Uint32 until; /* when to put the plain title back; 0: shown none */
-} note_shown;
-
-static void on_note(void *user, enum lw_cheevos_note kind, const char *text)
+/* Messages for the player (achievements): the popup of core/osd.h, drawn
+ * into its own texture and put over the window, black bars included, in
+ * window pixels (not the game's). */
+static void on_note(void *user, const struct lw_cheevos_message *msg)
 {
 	(void)user;
-	(void)kind;
-	snprintf(note_shown.text, sizeof note_shown.text, "%s", text);
-	note_shown.fresh = true;
+	lw_osd_push_cheevos(msg);
 }
 
-static void update_title(SDL_Window *window, const char *title)
+/* Before draw, every frame: lays the note out and draws it again when it
+ * changed or the window was resized. Allocates only then, if the box grew. */
+static void update_osd(struct video *v)
 {
-	char full[512];
-	Uint32 now = SDL_GetTicks();
+	bool changed = lw_osd_update(SDL_GetTicks());
+	int ow, oh;
 
-	if (note_shown.fresh) {
-		note_shown.fresh = false;
-		snprintf(full, sizeof full, "%s - %s", title, note_shown.text);
-		SDL_SetWindowTitle(window, full);
-		note_shown.until = now + NOTE_MS;
-		if (!note_shown.until)
-			note_shown.until = 1;
-	} else if (note_shown.until && (Sint32)(now - note_shown.until) >= 0) {
-		note_shown.until = 0;
-		SDL_SetWindowTitle(window, title);
+	if (SDL_GetRendererOutputSize(v->renderer, &ow, &oh) != 0)
+		return;
+	if (ow != v->osd_screen_w || oh != v->osd_screen_h) {
+		v->osd_screen_w = ow;
+		v->osd_screen_h = oh;
+		changed = true;
 	}
+	if (!changed)
+		return;
+	v->osd_ready = false;
+	if (!lw_osd_layout(ow, oh, &v->osd_box))
+		return;
+	if ((size_t)v->osd_box.w * (size_t)v->osd_box.h > v->osd_cap) {
+		uint32_t *p = realloc(v->osd_pixels, sizeof *p * (size_t)v->osd_box.w * (size_t)v->osd_box.h);
+
+		if (!p)
+			return;
+		v->osd_pixels = p;
+		v->osd_cap = (size_t)v->osd_box.w * (size_t)v->osd_box.h;
+	}
+	if (!v->osd || v->osd_tex_w != v->osd_box.w || v->osd_tex_h != v->osd_box.h) {
+		if (v->osd)
+			SDL_DestroyTexture(v->osd);
+		v->osd = SDL_CreateTexture(v->renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC,
+		                           v->osd_box.w, v->osd_box.h);
+		if (!v->osd) {
+			LW_LOGW(MOD, "no texture for on-screen notes: %s", SDL_GetError());
+			return;
+		}
+		SDL_SetTextureBlendMode(v->osd, SDL_BLENDMODE_BLEND);
+		v->osd_tex_w = v->osd_box.w;
+		v->osd_tex_h = v->osd_box.h;
+	}
+	lw_osd_draw(v->osd_pixels, (size_t)v->osd_box.w, &v->osd_box);
+	SDL_UpdateTexture(v->osd, NULL, v->osd_pixels, v->osd_box.w * (int)sizeof *v->osd_pixels);
+	v->osd_ready = true;
 }
 
 static bool open_video(struct video *v, const char *title, const struct lw_av_info *av,
@@ -237,6 +272,9 @@ static bool open_video(struct video *v, const char *title, const struct lw_av_in
 
 static void close_video(struct video *v)
 {
+	if (v->osd)
+		SDL_DestroyTexture(v->osd);
+	free(v->osd_pixels);
 	if (v->texture)
 		SDL_DestroyTexture(v->texture);
 	if (v->renderer)
@@ -475,6 +513,7 @@ int main(int argc, char **argv)
 		lw_frontend_run_frame();
 		lw_cheevos_do_frame();
 		frame++;
+		update_osd(&video);
 		draw(&video);
 		if (max_frames && frame == max_frames) {
 			if (shot && !screenshot(&video, shot))
@@ -483,7 +522,6 @@ int main(int argc, char **argv)
 		}
 		SDL_RenderPresent(video.renderer);
 		lw_cheevos_poll(); /* between frames: answers from the server */
-		update_title(video.window, title);
 
 		if (fast)
 			continue;

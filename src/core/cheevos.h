@@ -53,12 +53,19 @@ enum lw_cheevos_state {
 	LW_CHEEVOS_FAILED      /* login or loading failed: achievements unavailable */
 };
 
+struct lw_cheevos_message {
+	enum lw_cheevos_note kind;
+	const char *text;  /* the whole message, as logged: "Unlocked: X (5 points)" */
+	const char *screen; /* a short form for the screen (fits the popup), or NULL */
+	const char *title;  /* an unlock: the achievement's title; otherwise NULL */
+	unsigned points;    /* an unlock: its points */
+};
+
 struct lw_cheevos_hooks {
 	void *user;
-	/* A short message for the player, also logged (on Linux: the SDL2
-	 * window's title for a few seconds; a drawn popup is issue #42). May
-	 * be NULL. */
-	void (*note)(void *user, enum lw_cheevos_note kind, const char *text);
+	/* A short message for the player, also logged; lw_osd_push_cheevos
+	 * shows it on screen. May be NULL. */
+	void (*note)(void *user, const struct lw_cheevos_message *msg);
 	/* After a password login: the token to keep for the next logins. May
 	 * be NULL. Never log it. */
 	void (*save_token)(void *user, const char *username, const char *token);

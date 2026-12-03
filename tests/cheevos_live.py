@@ -25,7 +25,8 @@ Cases:
   - every unlock request fails: the program still exits cleanly after its
     5 s wait (under `make SANITIZE=1 test`, also without a leak);
   - the SDL2 program (SDL's dummy drivers): achievements on by default
-    with an account, the unlock shown in the window title;
+    with an account, the unlock popup on screen (in its screenshot), and
+    none with --no-achievements;
   - an unknown game, a refused token and an unreachable server: the game
     still runs, achievements off.
 Every request must carry our User-Agent; no log shows the password or the
@@ -192,6 +193,18 @@ def free_port():
     port = s.getsockname()[1]
     s.close()
     return port
+
+
+def popup_pixels(path):
+    """Pixels of the popup's gold (the border and heading) in a PPM
+    screenshot, and the screenshot's size."""
+    data = open(path, "rb").read()
+    head = data.split(b"\n", 3)
+    w, h = map(int, head[1].split())
+    px = head[3]
+    gold = bytes((0xFC, 0xA0, 0x44))
+    where = [i // 3 for i in range(0, len(px), 3) if px[i:i + 3] == gold]
+    return [(i % w, i // w) for i in where], w, h
 
 
 def secrets_in(text):
@@ -376,26 +389,38 @@ def main():
         # the window's title (and the log).
         if opts.sdl2:
             state.reset()
+            shot = os.path.join(opts.out, "sdl2.ppm")
             p = run(opts.sdl2, home=home,
-                    args=["--fast", "--no-audio", "--frames", "300", "--ra-host", host,
-                          "--ra-account", account] + debug + [ROM],
+                    args=["--fast", "--no-audio", "--frames", "300", "--screenshot", shot,
+                          "--ra-host", host, "--ra-account", account] + debug + [ROM],
                     extra_env={"SDL_VIDEODRIVER": "dummy", "SDL_AUDIODRIVER": "dummy"})
             keep_log("sdl2", p)
             check(p.returncode == 0, "sdl2: exit %d:\n%s" % (p.returncode, p.stderr[-3000:]))
             check(granted() == [ACH_OK, ACH_WIDE], "sdl2: granted %r" % granted())
             check("Unlocked: Test unlock (5 points)" in p.stderr, "sdl2: no 'Unlocked' line")
+            # The popup on screen: the prototype's gold box, bottom left
+            # (640x576 window: 40 px from the left, 32 from the bottom).
+            gold, w, h = popup_pixels(shot) if os.path.exists(shot) else ([], 0, 0)
+            check(len(gold) > 500, "sdl2: no popup in the screenshot (%d gold pixels)" % len(gold))
+            check(all(40 <= x < 340 and h - 32 - 66 <= y < h - 32 for x, y in gold),
+                  "sdl2: gold pixels outside the popup's box (%dx%d window)" % (w, h))
 
             # --no-achievements: no request at all.
             state.reset()
+            shot_off = os.path.join(opts.out, "sdl2-off.ppm")
             p = run(opts.sdl2, home=home,
-                    args=["--fast", "--no-audio", "--frames", "60", "--no-achievements", "--ra-host", host,
-                          "--ra-account", account, ROM],
+                    args=["--fast", "--no-audio", "--frames", "300", "--screenshot", shot_off,
+                          "--no-achievements", "--ra-host", host, "--ra-account", account, ROM],
                     extra_env={"SDL_VIDEODRIVER": "dummy", "SDL_AUDIODRIVER": "dummy"})
             keep_log("sdl2-off", p)
             with state.lock:
                 n = len(state.requests)
             check(p.returncode == 0 and n == 0, "sdl2 --no-achievements: exit %d, %d requests"
                   % (p.returncode, n))
+            # Negative control: the same scan finds no popup without one.
+            gold_off = popup_pixels(shot_off)[0] if os.path.exists(shot_off) else None
+            check(gold_off == [], "sdl2 --no-achievements: popup pixels found: %r"
+                  % (None if gold_off is None else len(gold_off)))
     finally:
         server.shutdown()
 

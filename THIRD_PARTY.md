@@ -16,9 +16,39 @@ Components used or planned, with their licenses. A component is listed under **I
 | dmg-acid2 v1.0 | Test ROM and reference image, `tests/roms/dmg-acid2/` (not linked into any binary) | MIT | https://github.com/mattcurrie/dmg-acid2 |
 | cgb-acid2 v1.1 | Test ROM and reference image, `tests/roms/cgb-acid2/` (not linked into any binary) | MIT | https://github.com/mattcurrie/cgb-acid2 |
 | rcheevos v12.5.0 | RetroAchievements client logic (`rc_client`, hashing, the libretro memory helpers), `third_party/rcheevos` submodule; built without the disc, encrypted-ROM and zip hashers | MIT | https://github.com/RetroAchievements/rcheevos |
+| Spleen 8x16 2.3.0 | the on-screen font (`src/core/font_8x16.c`, converted from `spleen-8x16.bdf` by `tools/bdf2c.py`: Basic Latin and Latin-1 only) | BSD-2-Clause (copyright notice and license reproduced in the generated file and below) | https://github.com/fcambus/spleen |
 
 ## Combining licenses
 
 - MIT and zlib components can be linked with any core.
 - Each core is linked into its own `.dol`, which is then covered by that core's license.
 - Cores with non-commercial licenses (for example Snes9x and Genesis Plus GX) are incompatible with the GPL and are never linked into the same binary as GPL code.
+
+## Spleen license
+
+```
+Copyright (c) 2018-2026, Frederic Cambus
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+  * Redistributions of source code must retain the above copyright
+    notice, this list of conditions and the following disclaimer.
+
+  * Redistributions in binary form must reproduce the above copyright
+    notice, this list of conditions and the following disclaimer in the
+    documentation and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS
+BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+POSSIBILITY OF SUCH DAMAGE.
+```

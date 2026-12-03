@@ -144,6 +144,9 @@ $(OUT)/test_audio_ring: $(OUT)/obj/tests/unit/test_audio_ring.o $(OUT)/obj/src/c
 $(OUT)/test_log: $(OUT)/obj/tests/unit/test_log.o $(OUT)/obj/src/core/log.o
 	$(CC) $(LINK_FLAGS) -o $@ $^
 
+$(OUT)/test_osd: $(OUT)/obj/tests/unit/test_osd.o $(OUT)/obj/src/core/osd.o $(OUT)/obj/src/core/font_8x16.o
+	$(CC) $(LINK_FLAGS) -o $@ $^
+
 $(OUT)/test_http: $(OUT)/obj/tests/unit/test_http.o $(OUT)/obj/src/core/http.o
 	$(CC) $(LINK_FLAGS) -o $@ $^
 
@@ -169,8 +172,9 @@ $(LINUX_LIB) $(LINUX_COMMON_LIB) &: $(FLAGS_STAMP)
 # opens and no sound plays; the picture goes through SDL's software renderer
 # and is read back from the window. Images go to build/test-output (or
 # build/test-output-san), so the two kinds of run do not overwrite each other.
-test: $(LINUX_BIN) $(SDL2_BIN) $(UNIT_TESTS) $(HTTP_LIVE)
+test: $(LINUX_BIN) $(SDL2_BIN) $(UNIT_TESTS) $(OUT)/test_osd $(HTTP_LIVE)
 	@for t in $(UNIT_TESTS); do $$t || exit 1; done
+	@mkdir -p $(TEST_OUT)/osd && $(OUT)/test_osd tests/osd $(TEST_OUT)/osd
 	python3 tests/http_live.py --bin $(HTTP_LIVE) --out $(TEST_OUT)/http
 	python3 tests/cheevos_live.py --runner $(LINUX_BIN) --sdl2 $(SDL2_BIN) --out $(TEST_OUT)/cheevos
 	python3 tests/acid2.py --runner $(LINUX_BIN) --sdl2 $(SDL2_BIN) --out $(TEST_OUT)
