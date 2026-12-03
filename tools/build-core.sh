@@ -9,11 +9,24 @@
 #   LUWII_IMAGE   devkitPPC image (default: devkitpro/devkitppc:latest)
 #   LUWII_CFLAGS  extra C/C++ flags for the linux build (e.g. sanitizers)
 #
-# Assumes the core's Makefile.libretro uses TARGET_NAME == <core>.
+# Assumes the core's Makefile.libretro uses TARGET_NAME == <core> and keeps
+# its copy of libretro-common in LIBRETRO_COMM_DIR (the libretro convention).
 # The core's own Makefile builds in its source tree, so the submodule is
 # copied to build/cores/<core>/<platform>/ and built there; the submodule
-# stays clean. Output: build/lib/<platform>/lib<core>_libretro.a
+# stays clean.
+#
+# Output, in build/lib/<platform>/:
+#   lib<core>_libretro.a         the core
+#   lib<core>_libretro_common.a  the core's own libretro-common (file, path
+#                                and string helpers). Static cores leave it
+#                                out because RetroArch provides its own copy;
+#                                we build the core's copy with the core's
+#                                flags, so each binary gets the version its
+#                                core was written against.
 set -euo pipefail
+# When called from make, MAKEFLAGS would carry the caller's variables (e.g.
+# CFLAGS=...) into the core's make and override its own "+=" assignments.
+unset MAKEFLAGS MFLAGS MAKELEVEL
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 CORE=${1:?usage: build-core.sh <core> <platform>}
 PLATFORM=${2:?usage: build-core.sh <core> <platform>}
@@ -32,24 +45,38 @@ mkdir -p "$WORK" "$OUT"
 (cd "$SRC" && git ls-files -z) | rsync -a --from0 --files-from=- "$SRC/" "$WORK/"
 VERSION=$(git -C "$SRC" rev-parse --short HEAD)
 
+# Second pass over the core's Makefile, with STATIC_LINKING=0 so that its
+# object list includes libretro-common: build only those objects (with the
+# core's flags) and archive them. Never links the shared library.
+COMMON_LIB=libretro_common_luwii.a
+# --eval text is read before the Makefile, hence the second expansion ($$).
+COMMON_RULE='.SECONDEXPANSION:
+luwii-common: $$(filter $$(LIBRETRO_COMM_DIR)/%,$$(OBJECTS)) ; rm -f '$COMMON_LIB' && $(AR) rcs '$COMMON_LIB' $^'
+
 case "$PLATFORM" in
 wii)
 	MAKE_WII=(make -f Makefile.libretro platform=wii GIT_VERSION="\" $VERSION\"" -j"$(nproc)")
 	if [ -n "${DEVKITPPC:-}" ]; then
 		# Already inside a devkitPPC environment (e.g. the CI container).
-		(cd "$WORK" && "${MAKE_WII[@]}")
+		run_wii() { (cd "$WORK" && "$@"); }
 	else
-		docker run --rm -v "$REPO":/work -w "/work/build/cores/$CORE/$PLATFORM" \
-			-u "$(id -u):$(id -g)" "$IMAGE" "${MAKE_WII[@]}"
+		run_wii() {
+			docker run --rm -v "$REPO":/work -w "/work/build/cores/$CORE/$PLATFORM" \
+				-u "$(id -u):$(id -g)" "$IMAGE" "$@"
+		}
 	fi
+	run_wii "${MAKE_WII[@]}"
+	run_wii "${MAKE_WII[@]}" STATIC_LINKING=0 --eval="$COMMON_RULE" luwii-common
 	LIB=$WORK/${CORE}_libretro_wii.a
 	;;
 linux)
 	# Extra flags go through the environment: on the make command line they
 	# would override the Makefile's own "+=" assignments.
-	CFLAGS="${LUWII_CFLAGS:-}" CXXFLAGS="${LUWII_CFLAGS:-}" \
-		make -C "$WORK" -f Makefile.libretro platform=unix STATIC_LINKING=1 \
-		TARGET="${CORE}_libretro_linux.a" GIT_VERSION="\" $VERSION\"" -j"$(nproc)"
+	MAKE_LINUX=(make -C "$WORK" -f Makefile.libretro platform=unix
+		GIT_VERSION="\" $VERSION\"" -j"$(nproc)")
+	export CFLAGS="${LUWII_CFLAGS:-}" CXXFLAGS="${LUWII_CFLAGS:-}"
+	"${MAKE_LINUX[@]}" STATIC_LINKING=1 TARGET="${CORE}_libretro_linux.a"
+	"${MAKE_LINUX[@]}" STATIC_LINKING=0 --eval="$COMMON_RULE" luwii-common
 	LIB=$WORK/${CORE}_libretro_linux.a
 	;;
 *)
@@ -58,5 +85,10 @@ linux)
 	;;
 esac
 
+[ -n "$(ar t "$WORK/$COMMON_LIB")" ] || {
+	echo "no libretro-common objects found for $CORE (LIBRETRO_COMM_DIR?)" >&2
+	exit 1
+}
 cp "$LIB" "$OUT/lib${CORE}_libretro.a"
-echo "built $OUT/lib${CORE}_libretro.a ($CORE $VERSION, $PLATFORM)"
+cp "$WORK/$COMMON_LIB" "$OUT/lib${CORE}_libretro_common.a"
+echo "built $OUT/lib${CORE}_libretro.a and lib${CORE}_libretro_common.a ($CORE $VERSION, $PLATFORM)"

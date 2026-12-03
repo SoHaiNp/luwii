@@ -1,0 +1,340 @@
+#!/usr/bin/env python3
+"""Runs dmg-acid2 and cgb-acid2 through the headless runner and compares the
+last frame with the upstream reference images.
+
+Comparison rules (see tests/roms/README.md):
+  - cgb-acid2: every pixel equal in 5 bits per channel;
+  - dmg-acid2: every pixel equal in shade index (0 = lightest .. 3 = darkest),
+    because Gambatte's grey palette differs from upstream's.
+
+Negative controls prove the comparison can fail:
+  - for every passing case, the emulator frame is changed in exactly one
+    pixel, to another valid value (another grey shade, or a 5-bit colour one
+    step away), and the comparison must report exactly that pixel;
+  - two runs with a setting that changes the colours (a coloured palette for
+    DMG, colour correction for CGB) must not match the reference.
+
+Python standard library only (no Pillow). Writes each emulator frame as a PNG
+to the output folder, plus a diff image when a test fails.
+Exit status: 0 if everything passed, 1 otherwise.
+"""
+import argparse
+import hashlib
+import os
+import struct
+import subprocess
+import sys
+import tempfile
+import zlib
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ROMS = os.path.join(REPO, "tests", "roms")
+FRAMES = 300  # the picture is stable from frame ~30 on; leave a margin
+RUNNER_TIMEOUT = 120  # seconds; 300 frames take well under 1 s
+
+# Fixed so the output does not depend on the core's defaults.
+COMMON_OPTIONS = {
+    "gambatte_gbc_color_correction": "disabled",
+    "gambatte_gb_colorization": "disabled",
+    "gambatte_dark_filter_level": "0",
+    "gambatte_mix_frames": "disabled",
+    "gambatte_gb_bootloader": "disabled",
+}
+
+CASES = [
+    {
+        "name": "dmg-acid2",
+        "rom": "dmg-acid2/dmg-acid2.gb",
+        "reference": "dmg-acid2/reference-dmg.png",
+        "compare": "shade",
+        "options": {"gambatte_gb_hwmode": "GB"},
+        "expect_match": True,
+    },
+    {
+        "name": "dmg-acid2-control",
+        "rom": "dmg-acid2/dmg-acid2.gb",
+        "reference": "dmg-acid2/reference-dmg.png",
+        "compare": "shade",
+        "options": {"gambatte_gb_hwmode": "GB", "gambatte_gb_colorization": "internal"},
+        "expect_match": False,
+    },
+    {
+        "name": "cgb-acid2",
+        "rom": "cgb-acid2/cgb-acid2.gbc",
+        "reference": "cgb-acid2/reference.png",
+        "compare": "rgb555",
+        "options": {"gambatte_gb_hwmode": "Auto"},
+        "expect_match": True,
+    },
+    {
+        "name": "cgb-acid2-control",
+        "rom": "cgb-acid2/cgb-acid2.gbc",
+        "reference": "cgb-acid2/reference.png",
+        "compare": "rgb555",
+        "options": {"gambatte_gb_hwmode": "Auto", "gambatte_gbc_color_correction": "always"},
+        "expect_match": False,
+    },
+]
+
+# Shade index of each grey in upstream's 2-bit reference.
+REFERENCE_SHADES = {0xFF: 0, 0xAA: 1, 0x55: 2, 0x00: 3}
+# Shade index of Gambatte's "GBC - Grayscale" palette (FF/A5/52/00), in 5 bits.
+CORE_SHADES = {(31, 31, 31): 0, (20, 20, 20): 1, (10, 10, 10): 2, (0, 0, 0): 3}
+
+
+def read_png(path):
+    """Decodes a non-interlaced greyscale or palette PNG (1, 2, 4 or 8 bits)
+    into rows of (r, g, b) tuples. Greys are scaled to 8 bits by the PNG rule
+    (2-bit 0..3 -> 0x00, 0x55, 0xAA, 0xFF)."""
+    with open(path, "rb") as f:
+        data = f.read()
+    if data[:8] != b"\x89PNG\r\n\x1a\n":
+        raise ValueError(f"{path}: not a PNG")
+    pos, idat, palette, header = 8, b"", None, None
+    while pos < len(data):
+        length, kind = struct.unpack(">I4s", data[pos:pos + 8])
+        chunk = data[pos + 8:pos + 8 + length]
+        pos += 12 + length
+        if kind == b"IHDR":
+            header = struct.unpack(">IIBBBBB", chunk)
+        elif kind == b"PLTE":
+            palette = [tuple(chunk[i:i + 3]) for i in range(0, length, 3)]
+        elif kind == b"IDAT":
+            idat += chunk
+        elif kind == b"IEND":
+            break
+    width, height, depth, color_type, _, _, interlace = header
+    if color_type not in (0, 3) or depth not in (1, 2, 4, 8) or interlace:
+        raise ValueError(f"{path}: unsupported PNG (type {color_type}, depth {depth})")
+    if color_type == 3 and palette is None:
+        raise ValueError(f"{path}: palette PNG without PLTE")
+
+    raw = zlib.decompress(idat)
+    stride = (width * depth + 7) // 8
+    bpp = 1  # filter unit for single-channel images of 8 bits or less
+    rows, prev, i = [], bytearray(stride), 0
+    maxval = (1 << depth) - 1
+    for _ in range(height):
+        ftype, line = raw[i], bytearray(raw[i + 1:i + 1 + stride])
+        i += 1 + stride
+        for x in range(stride):
+            a = line[x - bpp] if x >= bpp else 0
+            b = prev[x]
+            c = prev[x - bpp] if x >= bpp else 0
+            if ftype == 1:
+                line[x] = (line[x] + a) & 0xFF
+            elif ftype == 2:
+                line[x] = (line[x] + b) & 0xFF
+            elif ftype == 3:
+                line[x] = (line[x] + ((a + b) >> 1)) & 0xFF
+            elif ftype == 4:
+                p = a + b - c
+                pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                pred = a if pa <= pb and pa <= pc else (b if pb <= pc else c)
+                line[x] = (line[x] + pred) & 0xFF
+            elif ftype != 0:
+                raise ValueError(f"{path}: bad filter type {ftype}")
+        row = []
+        for x in range(width):
+            bit = x * depth
+            v = (line[bit // 8] >> (8 - depth - bit % 8)) & maxval
+            if color_type == 3:
+                row.append(palette[v])
+            else:
+                g = v * 255 // maxval
+                row.append((g, g, g))
+        rows.append(row)
+        prev = line
+    return rows
+
+
+def read_ppm(path):
+    """Reads the runner's binary PPM (P6, maxval 255) into rows of (r, g, b)."""
+    with open(path, "rb") as f:
+        data = f.read()
+    fields, pos = [], 0
+    while len(fields) < 4:
+        while pos < len(data) and data[pos:pos + 1].isspace():
+            pos += 1
+        start = pos
+        while pos < len(data) and not data[pos:pos + 1].isspace():
+            pos += 1
+        if pos >= len(data):
+            raise ValueError(f"{path}: truncated header")
+        fields.append(data[start:pos])
+    pos += 1  # the single whitespace after maxval
+    if fields[0] != b"P6" or fields[3] != b"255":
+        raise ValueError(f"{path}: not an 8-bit P6 PPM")
+    width, height = int(fields[1]), int(fields[2])
+    px = data[pos:pos + width * height * 3]
+    if len(px) != width * height * 3:
+        raise ValueError(f"{path}: truncated")
+    return [[tuple(px[(y * width + x) * 3:(y * width + x) * 3 + 3]) for x in range(width)]
+            for y in range(height)]
+
+
+def write_png(path, rows):
+    """Writes rows of (r, g, b) as an 8-bit RGB PNG."""
+    height, width = len(rows), len(rows[0])
+    raw = b"".join(b"\x00" + bytes(c for px in row for c in px) for row in rows)
+
+    def chunk(kind, body):
+        return (struct.pack(">I", len(body)) + kind + body +
+                struct.pack(">I", zlib.crc32(kind + body) & 0xFFFFFFFF))
+
+    with open(path, "wb") as f:
+        f.write(b"\x89PNG\r\n\x1a\n")
+        f.write(chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)))
+        f.write(chunk(b"IDAT", zlib.compress(raw, 9)))
+        f.write(chunk(b"IEND", b""))
+
+
+def to_5bit(px):
+    """8-bit channel -> 5-bit. Exact for values made by 5-bit replication,
+    which is how both the reference images and the runner expand them."""
+    return tuple(c >> 3 for c in px)
+
+
+def canonical(px, mode, is_reference):
+    """The value two pixels must share to count as equal (None = invalid)."""
+    if mode == "rgb555":
+        return to_5bit(px)
+    if is_reference:
+        return REFERENCE_SHADES.get(px[0]) if px[0] == px[1] == px[2] else None
+    return CORE_SHADES.get(to_5bit(px))
+
+
+def compare(output, reference, mode):
+    """Returns (number of mismatched pixels, list of the first few, mask)."""
+    if len(output) != len(reference) or len(output[0]) != len(reference[0]):
+        size = f"{len(output[0])}x{len(output)} vs {len(reference[0])}x{len(reference)}"
+        raise ValueError("size differs: " + size)
+    bad, first, mask = 0, [], []
+    for y, (orow, rrow) in enumerate(zip(output, reference)):
+        mrow = []
+        for x, (o, r) in enumerate(zip(orow, rrow)):
+            co, cr = canonical(o, mode, False), canonical(r, mode, True)
+            if cr is None:
+                raise ValueError(f"reference pixel ({x},{y}) {r} is not a known value")
+            ok = co is not None and co == cr
+            mrow.append(ok)
+            if not ok:
+                bad += 1
+                if len(first) < 5:
+                    first.append(f"({x},{y}) got {o} want {r}")
+        mask.append(mrow)
+    return bad, first, mask
+
+
+def expand_5bit(c):
+    return (c << 3) | (c >> 2)
+
+
+def mutate_one_pixel(output, reference, mode):
+    """A copy of the output with one pixel changed to another valid value:
+    the next grey shade (DMG) or the red channel one 5-bit step away (CGB).
+    The pixel is the first one where the reference is not white."""
+    for y, rrow in enumerate(reference):
+        for x, r in enumerate(rrow):
+            if r != (255, 255, 255):
+                break
+        else:
+            continue
+        break
+    o = output[y][x]
+    # Computed here, not with CORE_SHADES or to_5bit, so that a broken
+    # comparison cannot also break the mutation that is meant to catch it.
+    o5 = tuple(c >> 3 for c in o)
+    if mode == "shade":
+        greys = [(31, 31, 31), (20, 20, 20), (10, 10, 10), (0, 0, 0)]
+        new = tuple(expand_5bit(c) for c in greys[(greys.index(o5) + 1) % 4])
+    else:
+        r5, g5, b5 = o5
+        new = (expand_5bit(r5 ^ 1), expand_5bit(g5), expand_5bit(b5))
+    mutated = [list(row) for row in output]
+    mutated[y][x] = new
+    return mutated, (x, y)
+
+
+def diff_image(output, mask):
+    """Output dimmed, mismatched pixels in red."""
+    return [[tuple(c // 3 for c in px) if ok else (255, 0, 0) for px, ok in zip(orow, mrow)]
+            for orow, mrow in zip(output, mask)]
+
+
+def check_sha256(name):
+    """ROMs and reference images must be the upstream files."""
+    sums = {}
+    with open(os.path.join(ROMS, "SHA256SUMS")) as f:
+        for line in f:
+            digest, listed = line.split()
+            sums[listed.lstrip("*")] = digest
+    with open(os.path.join(ROMS, name), "rb") as f:
+        actual = hashlib.sha256(f.read()).hexdigest()
+    if sums.get(name) != actual:
+        raise ValueError(f"{name}: SHA-256 does not match tests/roms/SHA256SUMS")
+
+
+def run_case(case, runner, outdir, tmpdir):
+    check_sha256(case["rom"])
+    check_sha256(case["reference"])
+    options = dict(COMMON_OPTIONS, **case["options"])
+    ppm = os.path.join(tmpdir, case["name"] + ".ppm")
+    cmd = [runner, "--frames", str(FRAMES), "--dump", ppm]
+    for key, value in options.items():
+        cmd += ["--option", f"{key}={value}"]
+    cmd.append(os.path.join(ROMS, case["rom"]))
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=RUNNER_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return False, f"runner did not finish in {RUNNER_TIMEOUT} s"
+    if proc.returncode != 0:
+        return False, f"runner failed ({proc.returncode}):\n{proc.stderr}"
+
+    output = read_ppm(ppm)
+    reference = read_png(os.path.join(ROMS, case["reference"]))
+    bad, first, mask = compare(output, reference, case["compare"])
+    write_png(os.path.join(outdir, case["name"] + ".png"), output)
+    frame_line = proc.stdout.strip().splitlines()[-1]
+
+    if case["expect_match"]:
+        if bad == 0:
+            mutated, (x, y) = mutate_one_pixel(output, reference, case["compare"])
+            mbad, mfirst, _ = compare(mutated, reference, case["compare"])
+            if mbad != 1 or not mfirst[0].startswith(f"({x},{y}) "):
+                return False, (f"identical to the reference, but a one-pixel change at "
+                               f"({x},{y}) gave {mbad} mismatches instead of 1: "
+                               "the comparison is not working")
+            return True, (f"identical to the reference ({frame_line}); "
+                          f"a one-pixel change at ({x},{y}) is detected")
+        write_png(os.path.join(outdir, case["name"] + "-diff.png"), diff_image(output, mask))
+        return False, (f"{bad} pixels differ ({frame_line}); first: " + "; ".join(first) +
+                       f"\n  diff image: {os.path.join(outdir, case['name'] + '-diff.png')}")
+    if bad > 0:
+        return True, f"differs as expected ({bad} pixels): the comparison can fail"
+    return False, "matched the reference although it should not: the comparison is not working"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("--runner", required=True, help="path to luwii-headless-gambatte")
+    parser.add_argument("--out", default=os.path.join(REPO, "build", "test-output"),
+                        help="folder for the output images (default: build/test-output)")
+    args = parser.parse_args()
+    os.makedirs(args.out, exist_ok=True)
+
+    failed = 0
+    with tempfile.TemporaryDirectory() as tmpdir:
+        for case in CASES:
+            try:
+                ok, detail = run_case(case, args.runner, args.out, tmpdir)
+            except (OSError, ValueError) as e:
+                ok, detail = False, str(e)
+            print(f"{'PASS' if ok else 'FAIL'} {case['name']}: {detail}")
+            failed += not ok
+    print(f"{len(CASES) - failed}/{len(CASES)} passed; images in {args.out}")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

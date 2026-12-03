@@ -10,6 +10,8 @@ Components used or planned, with their licenses. A component is listed under **I
 | libfat | FAT filesystem on SD/USB | BSD-3-Clause | https://github.com/devkitPro/libfat |
 | devkitPPC / newlib | toolchain and C library | GPL (toolchain, does not apply to output); newlib: BSD-style | https://devkitpro.org |
 | Gambatte (libretro) | Game Boy / Game Boy Color core, `cores/gambatte` submodule | GPL-2.0-only | https://github.com/libretro/gambatte-libretro |
+| libretro-common (Gambatte's copy) | file, path and string helpers the core calls; built from `cores/gambatte/libgambatte/libretro-common` into `libgambatte_libretro_common.a` | MIT (per-file headers) | https://github.com/libretro/libretro-common |
+| libretro.h | frontend/core API, `third_party/libretro/libretro.h`, copied unmodified from libretro-common commit `ae22deb` (2026-11-21) | MIT (this header only) | https://github.com/libretro/libretro-common/blob/ae22debd425c33fe355ac2e51d9a140d7e8b3fa6/include/libretro.h |
 | dmg-acid2 v1.0 | Test ROM and reference image, `tests/roms/dmg-acid2/` (not linked into any binary) | MIT | https://github.com/mattcurrie/dmg-acid2 |
 | cgb-acid2 v1.1 | Test ROM and reference image, `tests/roms/cgb-acid2/` (not linked into any binary) | MIT | https://github.com/mattcurrie/cgb-acid2 |
 
@@ -18,7 +20,6 @@ Components used or planned, with their licenses. A component is listed under **I
 | Component | Used for | License | Source |
 |---|---|---|---|
 | rcheevos | RetroAchievements client logic | MIT | https://github.com/RetroAchievements/rcheevos |
-| libretro.h | frontend/core API | MIT (this header only) | https://github.com/libretro/RetroArch/blob/master/libretro-common/include/libretro.h |
 | SDL2 | Linux backend for testing | zlib | https://github.com/libsdl-org/SDL |
 
 ## Combining licenses

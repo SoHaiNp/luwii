@@ -1,0 +1,100 @@
+/* Minimal libretro frontend: drives one core that is linked statically into
+ * the same binary (one core per .dol, see README).
+ *
+ * Platform independent: no libogc or SDL here. A platform backend fills in
+ * struct lw_platform and receives video, audio and input requests through it.
+ *
+ * libretro callbacks carry no user pointer and a binary holds a single core,
+ * so the frontend is a singleton.
+ *
+ * Lifecycle (main thread only):
+ *
+ *   lw_frontend_init(platform, config)    declare options, apply overrides,
+ *                                         retro_init
+ *   lw_frontend_load(path, data, size)    retro_load_game
+ *   lw_frontend_run_frame()               one retro_run, repeatedly
+ *   lw_frontend_unload()                  retro_unload_game
+ *   lw_frontend_deinit()                  retro_deinit
+ *
+ * init and load may allocate and log; run_frame does neither on its own
+ * (whatever the core and the platform callbacks do is up to them).
+ */
+#ifndef LUWII_CORE_FRONTEND_H
+#define LUWII_CORE_FRONTEND_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+enum lw_pixel_format {
+	LW_PIXEL_0RGB1555, /* libretro's default until the core asks otherwise */
+	LW_PIXEL_XRGB8888,
+	LW_PIXEL_RGB565
+};
+
+struct lw_platform {
+	void *user;
+	/* One frame. pixels == NULL means "same frame as last time" (the core
+	 * duplicates it). pitch is in bytes. */
+	void (*video)(void *user, const void *pixels, unsigned width, unsigned height,
+	              size_t pitch, enum lw_pixel_format format);
+	/* Interleaved stereo frames (L, R, L, R...). Returns frames consumed. */
+	size_t (*audio)(void *user, const int16_t *frames, size_t count);
+	void (*input_poll)(void *user);
+	int16_t (*input_state)(void *user, unsigned port, unsigned device,
+	                       unsigned index, unsigned id);
+};
+
+/* A core option set by the frontend instead of its default. */
+struct lw_option_setting {
+	const char *key;
+	const char *value;
+};
+
+/* The frontend keeps the pointers in this struct (not copies): the strings
+ * must stay valid until lw_frontend_deinit. */
+struct lw_frontend_config {
+	const char *system_dir; /* BIOS and similar files; NULL = none */
+	const char *save_dir;   /* NULL = none */
+	/* Applied before retro_init. An unknown key, or a value the core does
+	 * not list for that key, makes lw_frontend_init fail: a typo must not
+	 * silently fall back to the default. */
+	const struct lw_option_setting *options;
+	size_t option_count;
+	bool log_core_debug; /* forward the core's RETRO_LOG_DEBUG lines */
+};
+
+struct lw_av_info {
+	unsigned base_width, base_height;
+	unsigned max_width, max_height;
+	float aspect_ratio;
+	double fps;
+	double sample_rate;
+};
+
+struct lw_core_info {
+	const char *name;       /* e.g. "Gambatte" */
+	const char *version;    /* e.g. "v0.5.0 b14881d" */
+	const char *extensions; /* e.g. "gb|gbc|dmg" */
+	bool need_fullpath;     /* true: load() needs a path, data may be NULL */
+};
+
+/* All functions log the reason when they return false. */
+bool lw_frontend_init(const struct lw_platform *platform,
+                      const struct lw_frontend_config *config);
+void lw_frontend_core_info(struct lw_core_info *out);
+/* path may be NULL if the core does not need it; data is copied by the core
+ * or must stay valid until unload, as the core requires. */
+bool lw_frontend_load(const char *path, const void *data, size_t size);
+/* Valid after a successful load; the core may change it while running. */
+void lw_frontend_av_info(struct lw_av_info *out);
+void lw_frontend_run_frame(void);
+/* Core memory (RETRO_MEMORY_SAVE_RAM, RETRO_MEMORY_SYSTEM_RAM, ...), for
+ * rcheevos. NULL with *size 0 if the core does not expose it. */
+void *lw_frontend_memory(unsigned id, size_t *size);
+/* true if the core said it supports achievements (SET_SUPPORT_ACHIEVEMENTS). */
+bool lw_frontend_core_supports_achievements(void);
+void lw_frontend_unload(void);
+void lw_frontend_deinit(void);
+
+#endif
