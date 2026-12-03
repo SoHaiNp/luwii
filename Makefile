@@ -4,7 +4,8 @@
 #   make             Linux programs -> build/linux/luwii-headless-gambatte (no
 #                    window, for tests) and build/linux/luwii-sdl2-gambatte
 #                    (window, sound, keyboard and controller; needs libsdl2-dev)
-#   make test        build them and run the automated tests
+#   make test        build them and run the automated tests (no network: the
+#                    HTTP test talks to a server it starts on 127.0.0.1)
 #   make core-wii    compile src/core with devkitPPC (needs DEVKITPPC; from
 #                    the host: tools/build.sh . core-wii)
 #   make SANITIZE=1  the same programs (and `make SANITIZE=1 test`) with
@@ -94,7 +95,10 @@ CORE_LIBS := $(LINUX_LIB) $(LINUX_COMMON_LIB)
 SDL2_CFLAGS := $(patsubst -I%,-isystem %,$(shell pkg-config --cflags sdl2 2>/dev/null))
 SDL2_LIBS   := $(shell pkg-config --libs sdl2 2>/dev/null)
 
-UNIT_TESTS := $(OUT)/test_audio_ring
+UNIT_TESTS := $(OUT)/test_audio_ring $(OUT)/test_http $(OUT)/test_http_client
+HTTP_LIVE  := $(OUT)/test_http_live
+HTTP_CORE_OBJ := $(patsubst %.c,$(OUT)/obj/%.o,src/core/http.c src/core/http_client.c \
+                   src/core/http_queue.c src/core/log.c)
 
 .PHONY: all test core-wii clean compile-commands
 # The editor database describes the normal build only.
@@ -117,6 +121,18 @@ sdl2-check:
 $(OUT)/test_audio_ring: $(OUT)/obj/tests/unit/test_audio_ring.o $(OUT)/obj/src/core/audio_ring.o
 	$(CC) $(LINK_FLAGS) -o $@ $^
 
+$(OUT)/test_http: $(OUT)/obj/tests/unit/test_http.o $(OUT)/obj/src/core/http.o
+	$(CC) $(LINK_FLAGS) -o $@ $^
+
+$(OUT)/test_http_client: $(OUT)/obj/tests/unit/test_http_client.o $(HTTP_CORE_OBJ)
+	$(CC) $(LINK_FLAGS) -o $@ $^
+
+# Real sockets and a worker thread (POSIX), driven by tests/http_live.py.
+$(HTTP_LIVE): $(OUT)/obj/tests/http_live.o $(OUT)/obj/src/platform/common/http_posix.o $(HTTP_CORE_OBJ)
+	$(CC) $(LINK_FLAGS) -pthread -o $@ $^
+
+$(OUT)/obj/src/platform/common/http_posix.o $(OUT)/obj/tests/http_live.o: CFLAGS += -pthread
+
 $(OUT)/obj/%.o: %.c $(FLAGS_STAMP)
 	@mkdir -p $(dir $@)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
@@ -129,8 +145,9 @@ $(LINUX_LIB) $(LINUX_COMMON_LIB) &: $(FLAGS_STAMP)
 # opens and no sound plays; the picture goes through SDL's software renderer
 # and is read back from the window. Images go to build/test-output (or
 # build/test-output-san), so the two kinds of run do not overwrite each other.
-test: $(LINUX_BIN) $(SDL2_BIN) $(UNIT_TESTS)
+test: $(LINUX_BIN) $(SDL2_BIN) $(UNIT_TESTS) $(HTTP_LIVE)
 	@for t in $(UNIT_TESTS); do $$t || exit 1; done
+	python3 tests/http_live.py --bin $(HTTP_LIVE) --out $(TEST_OUT)/http
 	python3 tests/acid2.py --runner $(LINUX_BIN) --sdl2 $(SDL2_BIN) --out $(TEST_OUT)
 
 # ---- Editor support ----------------------------------------------------------
@@ -140,7 +157,7 @@ SRC_DIRS := $(shell find src tests/unit spikes -type d -not -path '*/build*' 2>/
 # The devkitPro copy's stamp: the Wii entries appear (or change) with it.
 IDE_STAMP := $(wildcard $(or $(LUWII_DEVKITPRO),$(HOME)/.local/share/luwii/devkitpro)/.image-id)
 COMPILE_DB_CMD = python3 tools/compile-commands.py --out compile_commands.json \
-                 $(LINUX_BIN) $(SDL2_BIN) $(UNIT_TESTS) \
+                 $(LINUX_BIN) $(SDL2_BIN) $(UNIT_TESTS) $(HTTP_LIVE) \
                  || echo "warning: compile_commands.json not written (needs Python 3)" >&2
 
 # It describes the normal build only.
@@ -168,5 +185,6 @@ build/wii/obj/%.o: %.c
 clean:
 	rm -rf build/linux build/linux-san build/wii
 
--include $(sort $(LINUX_OBJ:.o=.d) $(SDL2_OBJ:.o=.d) $(WII_OBJ:.o=.d)) \
-         $(OUT)/obj/tests/unit/test_audio_ring.d
+-include $(sort $(LINUX_OBJ:.o=.d) $(SDL2_OBJ:.o=.d) $(WII_OBJ:.o=.d) $(HTTP_CORE_OBJ:.o=.d)) \
+         $(wildcard $(OUT)/obj/tests/*.d $(OUT)/obj/tests/unit/*.d \
+                    $(OUT)/obj/src/platform/common/http_posix.d)
