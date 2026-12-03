@@ -15,12 +15,13 @@
 #include <unistd.h>
 
 #include "core/cheevos.h"
+#include "core/cheevos_account.h"
 #include "core/log.h"
 #include "platform/common/http_posix.h"
 
 #define MOD "ra"
-#define USER_MAX 64
-#define TOKEN_MAX 128
+#define USER_MAX LW_CHEEVOS_USER_MAX
+#define TOKEN_MAX LW_CHEEVOS_TOKEN_MAX
 #define SECRET_MAX 256
 
 static struct lw_http_posix http;
@@ -45,14 +46,10 @@ static uint32_t now_ms(void)
 	return (uint32_t)(t.tv_sec * 1000 + t.tv_nsec / 1000000);
 }
 
-/* Wipes a secret so it does not linger in memory (volatile: the compiler
- * must not drop the writes). */
+/* Wipes a secret so it does not linger in memory. */
 static void wipe(char *s, size_t n)
 {
-	volatile char *p = s;
-
-	while (n--)
-		*p++ = 0;
+	lw_cheevos_wipe(s, n);
 }
 
 bool lw_ra_default_account_path(char *buf, size_t cap)
@@ -61,9 +58,9 @@ bool lw_ra_default_account_path(char *buf, size_t cap)
 	int n;
 
 	if (xdg && *xdg)
-		n = snprintf(buf, cap, "%s/luwii/retroachievements.cfg", xdg);
+		n = snprintf(buf, cap, "%s/luwii/" LW_CHEEVOS_ACCOUNT_FILE, xdg);
 	else if (home && *home)
-		n = snprintf(buf, cap, "%s/.config/luwii/retroachievements.cfg", home);
+		n = snprintf(buf, cap, "%s/.config/luwii/" LW_CHEEVOS_ACCOUNT_FILE, home);
 	else
 		return false;
 	return n > 0 && (size_t)n < cap;
@@ -76,30 +73,6 @@ static const char *path_or_default(const char *path)
 	if (!lw_ra_default_account_path(account_path, sizeof account_path))
 		return NULL;
 	return account_path;
-}
-
-/* Copies the value of "key=value" lines; the line ends at '\n' or '\r'. */
-static bool value_of(const char *text, const char *key, char *out, size_t cap)
-{
-	size_t klen = strlen(key), n;
-	const char *line = text;
-
-	while (line && *line) {
-		if (strncmp(line, key, klen) == 0 && line[klen] == '=') {
-			const char *v = line + klen + 1;
-
-			n = strcspn(v, "\r\n");
-			if (n == 0 || n >= cap)
-				return false;
-			memcpy(out, v, n);
-			out[n] = '\0';
-			return true;
-		}
-		line = strchr(line, '\n');
-		if (line)
-			line++;
-	}
-	return false;
 }
 
 bool lw_ra_read_account(const char *path, char *user, size_t user_cap, char *token,
@@ -124,7 +97,7 @@ bool lw_ra_read_account(const char *path, char *user, size_t user_cap, char *tok
 	len = fread(text, 1, sizeof text - 1, f);
 	fclose(f);
 	text[len] = '\0';
-	ok = value_of(text, "user", user, user_cap) && value_of(text, "token", token, token_cap);
+	ok = lw_cheevos_parse_account(text, user, user_cap, token, token_cap);
 	wipe(text, sizeof text);
 	if (!ok)
 		LW_LOGW(MOD, "%s: expected user= and token= lines", path);

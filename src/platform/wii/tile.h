@@ -35,4 +35,10 @@ void lw_tile_size(unsigned width, unsigned height, enum lw_pixel_format format,
 void lw_tile_frame(void *dst, unsigned tex_w, const void *src, unsigned width,
                    unsigned height, size_t pitch, enum lw_pixel_format format);
 
+/* ARGB8888 with its alpha kept (the on-screen notes of core/osd.h) into
+ * GX_TF_RGBA8 blocks, as lw_tile_frame does for XRGB8888. pitch counts
+ * pixels, not bytes. */
+void lw_tile_argb(void *dst, unsigned tex_w, const uint32_t *src, unsigned width,
+                  unsigned height, size_t pitch);
+
 #endif

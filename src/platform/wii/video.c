@@ -9,6 +9,11 @@
  * "deflicker", which softens one-line details that would flicker on a CRT.
  * Output modes are the console's own setting (VIDEO_GetPreferredMode): 480i,
  * 480p with a component cable, PAL 576i, or EURGB60.
+ *
+ * On-screen notes (core/osd.h: the achievement popup, as in the prototype)
+ * are drawn by core/osd into an ARGB buffer when the note changes, turned
+ * into an RGBA8 texture and blended over the picture, in screen pixels (the
+ * EFB's), never into the core's frame.
  */
 #include "platform/wii/wii.h"
 
@@ -20,6 +25,7 @@
 #include <gccore.h>
 
 #include "core/log.h"
+#include "core/osd.h"
 #include "platform/wii/tile.h"
 
 #define MOD "gx"
@@ -40,6 +46,16 @@ static unsigned frame_w, frame_h, scale;
 static bool bad_frame_logged;
 static volatile u32 retraces; /* counted by the VI interrupt */
 static u32 last_retrace;
+
+/* The note: drawn by core/osd into osd_pixels (the largest box), tiled
+ * into osd_tex. */
+static uint32_t *osd_pixels;
+static void *osd_tex;
+static size_t osd_bytes;
+static unsigned osd_tex_w, osd_tex_h;
+static GXTexObj osd_obj;
+static struct lw_osd_box osd_box;
+static bool osd_ready;
 
 static void on_retrace(u32 count)
 {
@@ -177,6 +193,33 @@ bool lw_wii_video_start(const struct lw_av_info *av, enum lw_pixel_format format
 	              GX_CLAMP, GX_FALSE);
 	GX_InitTexObjLOD(&tex_obj, GX_NEAR, GX_NEAR, 0, 0, 0, GX_FALSE, GX_FALSE, GX_ANISO_1);
 
+	/* The notes' buffer and texture, once, for the largest note on this
+	 * screen. Without them the game still runs, without notes. */
+	{
+		int w, h;
+
+		lw_osd_max_box(rmode->fbWidth, rmode->efbHeight, &w, &h);
+		lw_tile_size((unsigned)w, (unsigned)h, LW_PIXEL_XRGB8888, &osd_tex_w, &osd_tex_h,
+		             &osd_bytes);
+		osd_pixels = malloc(sizeof *osd_pixels * (size_t)w * (size_t)h);
+		osd_tex = memalign(32, osd_bytes);
+		if (osd_pixels && osd_tex) {
+			memset(osd_tex, 0, osd_bytes);
+			DCFlushRange(osd_tex, osd_bytes);
+			GX_InitTexObj(&osd_obj, osd_tex, (u16)osd_tex_w, (u16)osd_tex_h, GX_TF_RGBA8,
+			              GX_CLAMP, GX_CLAMP, GX_FALSE);
+			GX_InitTexObjLOD(&osd_obj, GX_NEAR, GX_NEAR, 0, 0, 0, GX_FALSE, GX_FALSE,
+			                 GX_ANISO_1);
+		} else {
+			LW_LOGW(MOD, "no memory for on-screen notes (%lu bytes): none will show",
+			        (unsigned long)osd_bytes);
+			free(osd_pixels);
+			free(osd_tex);
+			osd_pixels = NULL;
+			osd_tex = NULL;
+		}
+	}
+
 	GX_CopyDisp(xfb[current_xfb], GX_TRUE);
 	GX_DrawDone();
 	last_retrace = retraces;
@@ -205,6 +248,45 @@ void lw_wii_video_frame(void *user, const void *pixels, unsigned width, unsigned
 	frame_h = height;
 }
 
+void lw_wii_video_osd(uint32_t now_ms)
+{
+	if (!lw_osd_update(now_ms) || !osd_tex)
+		return;
+	osd_ready = false; /* never the previous note's picture */
+	if (!lw_osd_layout(rmode->fbWidth, rmode->efbHeight, &osd_box) ||
+	    (unsigned)osd_box.w > osd_tex_w || (unsigned)osd_box.h > osd_tex_h)
+		return;
+	/* The GPU is done with the texture: lw_wii_video_draw waited for it. */
+	lw_osd_draw(osd_pixels, (size_t)osd_box.w, &osd_box);
+	lw_tile_argb(osd_tex, osd_tex_w, osd_pixels, (unsigned)osd_box.w, (unsigned)osd_box.h,
+	             (size_t)osd_box.w);
+	DCFlushRange(osd_tex, osd_bytes);
+	osd_ready = true;
+}
+
+/* The note over the picture: its texels' alpha (0 or 255) chooses between
+ * the note and what is under it. */
+static void draw_osd(void)
+{
+	s16 x0 = (s16)osd_box.x, y0 = (s16)osd_box.y;
+	s16 x1 = (s16)(osd_box.x + osd_box.w), y1 = (s16)(osd_box.y + osd_box.h);
+	f32 u = (f32)osd_box.w / (f32)osd_tex_w, v = (f32)osd_box.h / (f32)osd_tex_h;
+
+	GX_SetBlendMode(GX_BM_BLEND, GX_BL_SRCALPHA, GX_BL_INVSRCALPHA, GX_LO_CLEAR);
+	GX_LoadTexObj(&osd_obj, GX_TEXMAP0);
+	GX_Begin(GX_QUADS, GX_VTXFMT0, 4);
+	GX_Position2s16(x0, y0);
+	GX_TexCoord2f32(0, 0);
+	GX_Position2s16(x1, y0);
+	GX_TexCoord2f32(u, 0);
+	GX_Position2s16(x1, y1);
+	GX_TexCoord2f32(u, v);
+	GX_Position2s16(x0, y1);
+	GX_TexCoord2f32(0, v);
+	GX_End();
+	GX_SetBlendMode(GX_BM_NONE, GX_BL_ONE, GX_BL_ZERO, GX_LO_CLEAR);
+}
+
 void lw_wii_video_draw(void)
 {
 	unsigned sx, sy;
@@ -212,6 +294,10 @@ void lw_wii_video_draw(void)
 	f32 u, v;
 
 	if (!frame_w) {
+		if (osd_ready && lw_osd_showing()) {
+			GX_InvalidateTexAll();
+			draw_osd();
+		}
 		GX_DrawDone();
 		return;
 	}
@@ -239,6 +325,8 @@ void lw_wii_video_draw(void)
 	GX_Position2s16(x0, y1);
 	GX_TexCoord2f32(0, v);
 	GX_End();
+	if (osd_ready && lw_osd_showing())
+		draw_osd();
 	GX_DrawDone();
 }
 

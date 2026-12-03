@@ -397,6 +397,8 @@ int main(int argc, char **argv)
 	/* What the SDL2 program shows in tests/cheevos_live.py (640x576). */
 	show(LW_OSD_UNLOCK, "Achievement unlocked", "Test unlock", "(5 pts)");
 	reference(argv[1], argv[2], update, "unlock-test-640x576.ppm", 640, 576);
+	/* And the Wii program in tests/dolphin.py (its 640x480 framebuffer). */
+	reference(argv[1], argv[2], update, "unlock-test-640x480.ppm", 640, 480);
 
 	if (failures) {
 		fprintf(stderr, "test_osd: %d check(s) failed\n", failures);

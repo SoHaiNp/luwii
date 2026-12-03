@@ -118,7 +118,7 @@ SDL2_LIBS   := $(shell pkg-config --libs sdl2 2>/dev/null)
 
 UNIT_TESTS := $(OUT)/test_audio_ring $(OUT)/test_log $(OUT)/test_http $(OUT)/test_http_client \
               $(OUT)/test_pace $(OUT)/test_tile $(OUT)/test_args $(OUT)/test_cc_resampler \
-              $(OUT)/test_net_resolve
+              $(OUT)/test_net_resolve $(OUT)/test_cheevos_account
 
 # Files of ours that tools/build-core.sh copies over the core's own (see
 # cores/overrides/), and the submodule's checked-out commit: the core is
@@ -165,6 +165,10 @@ $(OUT)/test_osd: $(OUT)/obj/tests/unit/test_osd.o $(OUT)/obj/src/core/osd.o $(OU
 
 $(OUT)/test_pace: $(OUT)/obj/tests/unit/test_pace.o $(OUT)/obj/src/core/pace.o
 	$(CC) $(LINK_FLAGS) -o $@ $^ -lm
+
+$(OUT)/test_cheevos_account: $(OUT)/obj/tests/unit/test_cheevos_account.o \
+  $(OUT)/obj/src/core/cheevos_account.o
+	$(CC) $(LINK_FLAGS) -o $@ $^
 
 $(OUT)/test_net_resolve: $(OUT)/obj/tests/unit/test_net_resolve.o $(OUT)/obj/src/core/net_resolve.o \
   $(OUT)/obj/src/core/log.o
@@ -243,11 +247,10 @@ WII_AR    := $(DEVKITPPC)/bin/powerpc-eabi-ar
 WII_FLAGS := -DGEKKO -mrvl -mcpu=750 -meabi -mhard-float
 WII_OBJ   := $(patsubst %.c,build/wii/obj/%.o,$(CORE_SRC))
 WII_RC_OBJ := $(patsubst %.c,build/wii/obj/%.o,$(RC_SRC))
-# The platform: src/platform/wii and the argument helpers (cli.c). The
-# network (net.c) is not in the hub yet (achievements on the Wii will bring
-# it): only the live HTTP test links it for now.
+# The platform: src/platform/wii (the network, net.c, included) and the
+# argument helpers (cli.c).
 WII_NET_SRC  := src/platform/wii/net.c
-WII_PLAT_SRC := $(filter-out $(WII_NET_SRC),$(wildcard src/platform/wii/*.c)) src/platform/common/cli.c
+WII_PLAT_SRC := $(wildcard src/platform/wii/*.c) src/platform/common/cli.c
 WII_PLAT_OBJ := $(patsubst %.c,build/wii/obj/%.o,$(WII_PLAT_SRC))
 WII_NET_OBJ  := $(patsubst %.c,build/wii/obj/%.o,$(WII_NET_SRC))
 # tests/http_live.c for the Wii, run in Dolphin by tests/http_live.py --wii.
@@ -277,6 +280,7 @@ wii-licenses:
 	cp dist/wii/licenses/*.txt $(WII_APP)/licenses/
 	cp LICENSE $(WII_APP)/licenses/LuWii-MIT.txt
 	cp cores/$(CORE)/COPYING $(WII_APP)/licenses/Gambatte-GPL-2.0.txt
+	cp $(RC_DIR)/LICENSE $(WII_APP)/licenses/rcheevos-MIT.txt
 ifeq ($(IN_GIT),yes)
 	{ echo "Built from https://github.com/SoHaiNp/luwii"; \
 	  echo "commit $$(git rev-parse HEAD)$$(test -z "$$(git status --porcelain)" || \
@@ -313,8 +317,8 @@ $(WII_LIB) $(WII_COMMON_LIB) &: $(CORE_OVERRIDES) $(CORE_HEAD)
 	tools/build-core.sh $(CORE) wii
 
 # Linked with the C++ driver: the core is C++.
-$(WII_ELF): $(WII_PLAT_OBJ) $(WII_CORE_A) $(WII_LIB) $(WII_COMMON_LIB)
-	$(WII_CXX) $(WII_FLAGS) -Wl,-Map,$@.map -o $@ $(WII_PLAT_OBJ) $(WII_CORE_A) \
+$(WII_ELF): $(WII_PLAT_OBJ) $(WII_CORE_A) $(WII_RC_OBJ) $(WII_LIB) $(WII_COMMON_LIB)
+	$(WII_CXX) $(WII_FLAGS) -Wl,-Map,$@.map -o $@ $(WII_PLAT_OBJ) $(WII_CORE_A) $(WII_RC_OBJ) \
 	  $(WII_LIB) $(WII_COMMON_LIB) $(WII_SYSLIBS)
 
 $(WII_DOL): $(WII_ELF)

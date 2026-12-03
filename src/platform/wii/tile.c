@@ -1,5 +1,6 @@
 #include "platform/wii/tile.h"
 
+#include <stdbool.h>
 #include <string.h>
 
 void lw_tile_size(unsigned width, unsigned height, enum lw_pixel_format format,
@@ -18,29 +19,43 @@ static size_t texel_index(unsigned x, unsigned y, unsigned tex_w)
 	return block * 16 + (y % 4) * 4 + x % 4;
 }
 
+/* 32-bit pixels into RGBA8 blocks: 16 (A, R) pairs, then 16 (G, B). The
+ * alpha is the pixel's top byte, or opaque. */
+static void tile_32(unsigned char *out, unsigned tex_w, const void *src, unsigned width,
+                    unsigned height, size_t pitch, bool keep_alpha)
+{
+	unsigned x, y;
+
+	for (y = 0; y < height; y++) {
+		const unsigned char *row = (const unsigned char *)src + (size_t)y * pitch;
+		for (x = 0; x < width; x++) {
+			size_t i = texel_index(x, y, tex_w);
+			unsigned char *block = out + (i / 16) * 64;
+			unsigned t = (unsigned)(i % 16);
+			uint32_t p;
+
+			memcpy(&p, row + (size_t)x * 4, 4);
+			block[t * 2] = keep_alpha ? (unsigned char)(p >> 24) : 0xFF; /* A */
+			block[t * 2 + 1] = (unsigned char)(p >> 16);                  /* R */
+			block[32 + t * 2] = (unsigned char)(p >> 8);                  /* G */
+			block[32 + t * 2 + 1] = (unsigned char)p;                     /* B */
+		}
+	}
+}
+
+void lw_tile_argb(void *dst, unsigned tex_w, const uint32_t *src, unsigned width,
+                  unsigned height, size_t pitch)
+{
+	tile_32(dst, tex_w, src, width, height, pitch * 4, true);
+}
+
 void lw_tile_frame(void *dst, unsigned tex_w, const void *src, unsigned width,
                    unsigned height, size_t pitch, enum lw_pixel_format format)
 {
 	unsigned x, y;
 
 	if (format == LW_PIXEL_XRGB8888) {
-		unsigned char *out = dst;
-
-		for (y = 0; y < height; y++) {
-			const unsigned char *row = (const unsigned char *)src + (size_t)y * pitch;
-			for (x = 0; x < width; x++) {
-				size_t i = texel_index(x, y, tex_w);
-				unsigned char *block = out + (i / 16) * 64;
-				unsigned t = (unsigned)(i % 16);
-				uint32_t p;
-
-				memcpy(&p, row + (size_t)x * 4, 4);
-				block[t * 2] = 0xFF;                      /* A */
-				block[t * 2 + 1] = (unsigned char)(p >> 16); /* R */
-				block[32 + t * 2] = (unsigned char)(p >> 8); /* G */
-				block[32 + t * 2 + 1] = (unsigned char)p;    /* B */
-			}
-		}
+		tile_32(dst, tex_w, src, width, height, pitch, false);
 		return;
 	}
 	for (y = 0; y < height; y++) {
