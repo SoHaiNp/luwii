@@ -96,7 +96,9 @@ static bool http_start(const struct lw_http_config *config)
 
 static void http_stop(void)
 {
-	lw_http_wii_stop(&http);
+	/* Generous: the test measures the stop itself (under a second). */
+	if (!lw_http_wii_stop(&http, 10000))
+		LW_LOGE("test", "the network worker did not stop");
 }
 
 static struct lw_http_queue *queue(void)

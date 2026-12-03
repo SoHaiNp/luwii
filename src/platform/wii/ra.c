@@ -22,6 +22,8 @@
 
 #define MOD "ra"
 #define PATH_MAX_LEN 512
+/* How long the exit waits for the network worker to finish. */
+#define STOP_WAIT_MS 3000
 
 static struct lw_http_wii http;
 static bool started;
@@ -105,17 +107,19 @@ void lw_wii_ra_stop(unsigned flush_ms)
 		return;
 	/* Requests in flight still get their answer: an unlock just earned (or
 	 * waiting for its retry), but also a login or a ping, for up to
-	 * flush_ms. */
+	 * flush_ms. Without the network up there is nothing to wait for. */
 	start = (uint32_t)ticks_to_millisecs(gettime());
-	while (lw_cheevos_busy() &&
+	while (lw_cheevos_busy() && lw_http_wii_online() &&
 	       (uint32_t)ticks_to_millisecs(gettime()) - start < flush_ms) {
 		lw_cheevos_poll();
 		lw_cheevos_idle();
 		VIDEO_WaitVSync();
 	}
 	if (lw_cheevos_busy())
-		LW_LOGW(MOD, "leaving with requests unfinished");
-	lw_http_wii_stop(&http); /* delivers the cancelled answers */
-	lw_cheevos_deinit();
+		LW_LOGW(MOD, "leaving with requests unfinished (%s)",
+		        lw_http_wii_online() ? "no answer in time" : "the network is not up");
+	/* Delivers the cancelled answers; a stuck worker is left behind. */
+	lw_http_wii_stop(&http, STOP_WAIT_MS);
+	lw_cheevos_deinit(); /* answers what is left itself, not through the queue */
 	started = false;
 }

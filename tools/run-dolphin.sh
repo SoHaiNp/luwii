@@ -71,7 +71,15 @@ case "$DOL" in *.dol) [ -f "${DOL%.dol}.elf" ] && cp "${DOL%.dol}.elf" "$PROFILE
 status=0
 timeout -s INT "$SECS" flatpak run "$APP" -u "$USERDIR" -b -e "$PROFILE/bin/$(basename "$DOL")" \
   >/dev/null 2>&1 || status=$?
-[ "$status" = 124 ] && echo "(timed out after ${SECS}s)" >&2
+if [ "$status" = 124 ]; then
+  echo "(timed out after ${SECS}s)" >&2
+  # Interrupted, Dolphin may stay open behind a dialog (e.g. "failed to sync
+  # the SD card") and hold the profile: close what is left of this profile.
+  sleep 2
+  pkill -f -- "-u $USERDIR " 2>/dev/null || true
+  sleep 2
+  pkill -9 -f -- "-u $USERDIR " 2>/dev/null || true
+fi
 
 echo "== program log (OSREPORT)"
 grep -a 'OSREPORT' "$USERDIR/Logs/dolphin.log" | sed 's/^.*OSREPORT[^]]*\]: //' || true

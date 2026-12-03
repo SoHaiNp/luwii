@@ -25,6 +25,8 @@
  * controller, or the console's Reset button: back to the loader. The
  * console's Power button (or a Wii Remote's) turns the Wii off.
  */
+/* newlib: fileno and fsync with -std=c99. */
+#define _DEFAULT_SOURCE
 #include "platform/wii/wii.h"
 
 #include <dirent.h>
@@ -34,6 +36,7 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #include <fat.h>
 #include <gccore.h>
@@ -47,6 +50,7 @@
 #include "platform/common/cli.h"
 #include "platform/wii/args.h"
 #include "platform/wii/log_rotate.h"
+#include "platform/wii/net.h"
 
 #define MOD "wii"
 #define MAX_FRAMES 10000000ul
@@ -56,6 +60,8 @@
 #define ERROR_WAIT_MS 30000
 #define LOG_BUFFER_BYTES 16384
 #define LOG_KEEP 5 /* luwii.log and luwii.1.log to luwii.4.log */
+#define LOG_SYNC_MS 5000 /* new lines reach the card at least this often */
+#define MAX_STALL_MS 600000ul
 
 static u64 t0;
 static FILE *log_file;
@@ -85,8 +91,12 @@ static uint32_t clock_ms(void)
 	return (uint32_t)ticks_to_millisecs(gettime() - t0);
 }
 
+static uint32_t log_synced_ms;
+
 /* Before the log file is open, lines wait (the first ones are kept if the
- * buffer fills). The caller holds the log lock: log_sink is called with it
+ * buffer fills). Each write is synced to the card (fsync: libfat writes a
+ * file's size there only on close or sync, so a Wii forced off would leave
+ * an empty log otherwise). The caller holds the log lock: log_sink is called with it
  * (core/log.c), and log_flush takes it, since another thread (the network
  * worker, platform/wii/net.c) may be adding lines meanwhile. */
 static void log_flush_locked(void)
@@ -95,7 +105,9 @@ static void log_flush_locked(void)
 		return;
 	fwrite(log_buffer, 1, log_used, log_file);
 	fflush(log_file);
+	fsync(fileno(log_file));
 	log_used = 0;
+	log_synced_ms = clock_ms();
 }
 
 static void log_flush(void)
@@ -103,6 +115,12 @@ static void log_flush(void)
 	lw_log_lock();
 	log_flush_locked();
 	lw_log_unlock();
+}
+
+static void closing_step(const char *what)
+{
+	LW_LOGI(MOD, "closing: %s", what);
+	log_flush();
 }
 
 /* The level letter of a line from core/log.c: "[  12 ms] [mod ] E text". */
@@ -340,7 +358,10 @@ static const char usage_text[] =
 	"for tests:\n"
 	"  --frames N          quit after N frames, logging the last frame's hash\n"
 	"  --screenshot FILE   save the GPU framebuffer after the last frame (PPM),\n"
-	"                      and what the TV got as FILE.tv.ppm\n";
+	"                      and what the TV got as FILE.tv.ppm\n"
+	"  --test-net-stall MS the first name lookup hangs MS ms\n"
+	"  --test-power-cut    with --frames: turn the Wii off after the last frame,\n"
+	"                      the log not closed (as a Wii forced off)\n";
 
 int main(int argc, char **argv)
 {
@@ -358,6 +379,7 @@ int main(int argc, char **argv)
 	unsigned long max_frames = 0, frame = 0, late = 0, refreshes = 0, skipped = 0;
 	unsigned passed = 1;
 	bool core_debug = false, wait = true, audio_ok, use_ra = true, ra_on = false;
+	bool power_cut = false;
 	char *args_text;
 	void *data = NULL;
 	size_t size = 0;
@@ -427,6 +449,9 @@ int main(int argc, char **argv)
 		} else if (strcmp(arg, "--no-achievements") == 0) {
 			use_ra = false;
 			continue;
+		} else if (strcmp(arg, "--test-power-cut") == 0) {
+			power_cut = true;
+			continue;
 		} else if (arg[0] != '-') {
 			if (rom) {
 				show_error(wait, "More than one ROM given (in args.txt and by the loader?).");
@@ -457,12 +482,24 @@ int main(int argc, char **argv)
 			shot = val;
 		} else if (strcmp(arg, "--ra-host") == 0) {
 			ra_host = val;
+		} else if (strcmp(arg, "--test-net-stall") == 0) {
+			unsigned long ms;
+
+			if (!lw_cli_parse_count(val, MAX_STALL_MS, &ms)) {
+				show_error(wait, "Bad --test-net-stall.");
+				goto out_log;
+			}
+			lw_http_wii_test_stall((unsigned)ms);
 		} else {
 			LW_LOGE(MOD, "unknown argument %s", arg);
 			LW_LOGI(MOD, "%s", usage_text);
 			show_error(wait, "Unknown argument (see the log).");
 			goto out_log;
 		}
+	}
+	if (power_cut && !max_frames) {
+		show_error(wait, "--test-power-cut needs --frames.");
+		goto out_log;
 	}
 	if (shot && !max_frames) {
 		show_error(wait, "--screenshot needs --frames.");
@@ -539,6 +576,8 @@ int main(int argc, char **argv)
 		lw_wii_video_osd(clock_ms());
 		lw_wii_video_draw();
 		if (max_frames && frame == max_frames) {
+			if (power_cut) /* nothing closed, nothing more written */
+				SYS_ResetSystem(SYS_POWEROFF, 0, 0);
 			end = gettime(); /* the run, without the screenshots */
 			snprintf(exit_note, sizeof exit_note, "--frames %lu done", max_frames);
 			lw_wii_audio_close(); /* its statistics, before the pause they make */
@@ -578,6 +617,9 @@ int main(int argc, char **argv)
 			break;
 		}
 		passed = lw_wii_video_show();
+		/* Right after the picture went out: the most time before the next. */
+		if (clock_ms() - log_synced_ms >= LOG_SYNC_MS)
+			log_flush();
 		if (ra_on)
 			lw_cheevos_poll(); /* between frames: answers from the server */
 		refreshes += passed;
@@ -594,10 +636,16 @@ int main(int argc, char **argv)
 		snprintf(exit_note, sizeof exit_note, "%s", quit_button());
 	status = 0;
 out:
+	/* Each step on the card before it runs: if one hangs, the log says
+	 * which. */
+	closing_step("the sound");
 	lw_wii_audio_close();
 	/* Before the core goes (rc_client reads its memory); waits up to 5 s for
-	 * requests in flight, an unlock just earned above all. */
+	 * requests in flight, an unlock just earned above all, and 3 s for the
+	 * network worker. */
+	closing_step("achievements and the network");
 	lw_wii_ra_stop(5000);
+	closing_step("the core");
 	lw_frontend_deinit();
 	free(data);
 	log_memory("at exit");
