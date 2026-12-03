@@ -15,12 +15,22 @@ Cases:
     hash, one achievement unlocked in casual (h=0) and sent; the other,
     whose memory condition is false, is never sent (negative control:
     memory is really read);
-  - the first two unlock requests fail (503): the unlock is retried and
-    still reaches the server before the program exits;
+  - the first unlock requests fail (503), long enough to go offline: the
+    unlocks are retried and still reach the server before the program exits;
+  - 2- and 4-byte reads: one achievement compares the title bytes read in
+    the system's (little-endian) order, another the same bytes swapped:
+    only the first may trigger (a byte-order bug on the Wii would flip it);
+  - twenty achievements earned in the same frame: more requests than the
+    HTTP queue holds, all sent, none reported as a failure;
+  - every unlock request fails: the program still exits cleanly after its
+    5 s wait (under `make SANITIZE=1 test`, also without a leak);
+  - the SDL2 program (SDL's dummy drivers): achievements on by default
+    with an account, the unlock shown in the window title;
   - an unknown game, a refused token and an unreachable server: the game
     still runs, achievements off.
 Every request must carry our User-Agent; no log shows the password or the
-token. Nothing leaves the machine.
+token. HOME and XDG_CONFIG_HOME point into the output folder, so a real
+stored account is never used. Nothing leaves the machine.
 
 Run by `make test`; by hand:
 
@@ -51,6 +61,9 @@ SECRETS = [PASSWORD, TOKEN]
 GAME_ID = 9001
 ACH_OK = 111     # true after 60 frames: the title's first byte is 'D' (0x44)
 ACH_NEVER = 222  # never true: the same byte compared with 'E'
+ACH_WIDE = 333   # "DMG-" read as 16 and 32 bits, little-endian: true
+ACH_SWAPPED = 444  # the same 16 bits byte-swapped: never true
+MANY = list(range(1000, 1020))  # earned together, in "many" mode
 UA_RE = re.compile(r"^LuWii/\d+\.\d+\.\d+ \(Linux\) gambatte_libretro/[A-Za-z0-9._-]+ "
                    r"rcheevos/\d+\.\d+(\.\d+)?$")
 
@@ -67,7 +80,8 @@ def achievement(ach_id, title, memaddr):
             "RarityHardcore": 25.0}
 
 
-def game_set(md5):
+def game_set(md5, many=False):
+    extra = [achievement(i, "Many %d" % i, "0xH0134=68_0xH0000=0xH0000.60.") for i in MANY] if many else []
     return {
         "Success": True, "GameId": GAME_ID, "Title": "acid2 test", "ConsoleId": 4,
         "ImageIconUrl": "http://127.0.0.1/none.png", "RichPresenceGameId": GAME_ID,
@@ -79,7 +93,10 @@ def game_set(md5):
                 # 0x0134: the cartridge title's first byte; ".60." = 60 frames
                 achievement(ACH_OK, "Test unlock", "0xH0134=68_0xH0000=0xH0000.60."),
                 achievement(ACH_NEVER, "Never", "0xH0134=69_0xH0000=0xH0000.60."),
-            ],
+                # 0x4D44 = "DM", 0x2D474D44 = "DMG-", in little-endian order
+                achievement(ACH_WIDE, "Wide", "0x 0134=19780_0xX0134=759647556_0xH0000=0xH0000.60."),
+                achievement(ACH_SWAPPED, "Swapped", "0x 0134=17485_0xH0000=0xH0000.60."),
+            ] + extra,
             "Leaderboards": [],
         }],
     }
@@ -92,12 +109,17 @@ class FakeRA:
         self.lock = threading.Lock()
         self.known_hash = known_hash
         self.requests = []          # (form dict, headers dict)
+        self.everything = []        # every request of every case, for the User-Agent check
+        self.granted = []           # achievement ids answered with success
         self.award_failures = 0     # how many award requests to answer 503
+        self.many = False
 
-    def reset(self, award_failures=0):
+    def reset(self, award_failures=0, many=False):
         with self.lock:
             self.requests = []
+            self.granted = []
             self.award_failures = award_failures
+            self.many = many
 
     def answer(self, form):
         r = form.get("r", "")
@@ -117,7 +139,7 @@ class FakeRA:
                 if form.get("m") != self.known_hash:
                     return 404, {"Success": False, "Error": "Unknown game", "Code": "not_found",
                                  "Status": 404}
-                return 200, game_set(self.known_hash)
+                return 200, game_set(self.known_hash, self.many)
             if r == "startsession":
                 return 200, {"Success": True, "Unlocks": [], "HardcoreUnlocks": [],
                              "ServerNow": int(time.time())}
@@ -125,6 +147,7 @@ class FakeRA:
                 if self.award_failures > 0:
                     self.award_failures -= 1
                     return 503, None
+                self.granted.append(int(form.get("a", "0")))
                 return 200, {"Success": True, "Score": 0, "SoftcoreScore": 15,
                              "AchievementID": int(form.get("a", "0")), "AchievementsRemaining": 1}
             if r == "ping":
@@ -144,6 +167,7 @@ def make_handler(state):
             form = {k: v[0] for k, v in parse_qs(query + "&" + body, keep_blank_values=True).items()}
             with state.lock:
                 state.requests.append((form, dict(self.headers)))
+                state.everything.append((form, dict(self.headers)))
             status, answer = state.answer(form)
             data = json.dumps(answer).encode() if answer is not None else b"Service Unavailable"
             self.send_response(status)
@@ -170,9 +194,14 @@ def free_port():
     return port
 
 
-def run(runner, args, stdin=None, timeout=60):
-    env = dict(os.environ)
+def secrets_in(text):
+    return [s for s in SECRETS if s in text]
+
+
+def run(runner, home, args, stdin=None, timeout=60, extra_env=None):
+    env = dict(os.environ, HOME=home, XDG_CONFIG_HOME=os.path.join(home, "config"))
     env.pop("LUWII_LOG", None)
+    env.update(extra_env or {})
     return subprocess.run([runner] + args, input=stdin, capture_output=True, text=True,
                           timeout=timeout, env=env)
 
@@ -180,11 +209,15 @@ def run(runner, args, stdin=None, timeout=60):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--runner", required=True, help="the headless runner")
+    ap.add_argument("--sdl2", help="the SDL2 program: also test it")
     ap.add_argument("--out", required=True, help="folder for the logs and account files")
     opts = ap.parse_args()
     os.makedirs(opts.out, exist_ok=True)
     for name in os.listdir(opts.out):
-        os.remove(os.path.join(opts.out, name))
+        if name.endswith((".log", ".cfg")):
+            os.remove(os.path.join(opts.out, name))
+    home = os.path.join(opts.out, "home")
+    os.makedirs(home, exist_ok=True)
 
     md5 = rom_hash(ROM)
     state = FakeRA(md5)
@@ -210,11 +243,15 @@ def main():
         with state.lock:
             return [f for f, _ in state.requests if f.get("r") == "awardachievement"]
 
+    def granted():
+        with state.lock:
+            return sorted(state.granted)
+
     started = time.monotonic()
     try:
         # 1. A wrong password: refused, nothing saved.
         state.reset()
-        p = run(opts.runner, ["--ra-login", USER, "--ra-host", host, "--ra-account", account] + debug,
+        p = run(opts.runner, home=home, args=["--ra-login", USER, "--ra-host", host, "--ra-account", account] + debug,
                 stdin="wrong-password\n")
         keep_log("login-wrong", p)
         check(p.returncode == 1, "wrong password: exit %d, expected 1" % p.returncode)
@@ -223,7 +260,7 @@ def main():
 
         # 2. The right password: the token is saved, privately.
         state.reset()
-        p = run(opts.runner, ["--ra-login", USER, "--ra-host", host, "--ra-account", account] + debug,
+        p = run(opts.runner, home=home, args=["--ra-login", USER, "--ra-host", host, "--ra-account", account] + debug,
                 stdin=PASSWORD + "\n")
         keep_log("login", p)
         check(p.returncode == 0, "login: exit %d:\n%s" % (p.returncode, p.stderr))
@@ -243,7 +280,7 @@ def main():
 
         # 3. A session: token login, the game identified, one unlock sent.
         state.reset()
-        p = run(opts.runner, ["--achievements", "--ra-host", host, "--ra-account", account,
+        p = run(opts.runner, home=home, args=["--achievements", "--ra-host", host, "--ra-account", account,
                               "--frames", "300"] + debug + [ROM])
         keep_log("session", p)
         check(p.returncode == 0, "session: exit %d:\n%s" % (p.returncode, p.stderr))
@@ -259,29 +296,29 @@ def main():
         check(len(sessions) == 1 and sessions[0].get("h") == "0",
               "session: expected one casual startsession (h=0), got %r" % sessions)
         awards = awarded()
-        check([a.get("a") for a in awards] == [str(ACH_OK)],
-              "session: expected exactly one award for %d, got %r" % (ACH_OK, awards))
+        check(sorted(int(a.get("a")) for a in awards) == [ACH_OK, ACH_WIDE],
+              "session: expected one award each for %d and %d (not %d, %d), got %r"
+              % (ACH_OK, ACH_WIDE, ACH_NEVER, ACH_SWAPPED, awards))
         check(all(a.get("h") == "0" and a.get("m") == md5 for a in awards),
               "session: the award is not casual or names another hash: %r" % awards)
         check("Unlocked: Test unlock (5 points)" in p.stderr, "session: no 'Unlocked' line")
         check("Logged in as tester" in p.stderr, "session: no 'Logged in' line")
-        for form, headers in seen:
-            ua = headers.get("User-Agent", "")
-            check(UA_RE.match(ua) is not None, "session: User-Agent %r" % ua)
 
-        # 4. The first two unlock requests fail: retried, and sent before exit.
-        state.reset(award_failures=2)
-        p = run(opts.runner, ["--achievements", "--ra-host", host, "--ra-account", account,
+        # 4. The first four unlock requests fail (two for each achievement:
+        # the second retry waits 1 s, offline): retried, and sent before exit.
+        state.reset(award_failures=4)
+        p = run(opts.runner, home=home, args=["--achievements", "--ra-host", host, "--ra-account", account,
                               "--frames", "300"] + debug + [ROM])
         keep_log("retry", p)
         check(p.returncode == 0, "retry: exit %d" % p.returncode)
-        check(len(awarded()) == 3 and state.award_failures == 0,
-              "retry: expected 3 award requests (2 failed), got %d" % len(awarded()))
+        check(granted() == [ACH_OK, ACH_WIDE] and len(awarded()) == 6 and state.award_failures == 0,
+              "retry: expected both unlocks granted after 4 failures (6 requests), got %r in %d"
+              % (granted(), len(awarded())))
         check("Back online" in p.stderr, "retry: no 'Back online' line after the retry")
 
         # 5. An unknown game: runs, no achievements.
         state.reset()
-        p = run(opts.runner, ["--achievements", "--ra-host", host, "--ra-account", account,
+        p = run(opts.runner, home=home, args=["--achievements", "--ra-host", host, "--ra-account", account,
                               "--frames", "60"] + debug + [OTHER_ROM])
         keep_log("unknown-game", p)
         check(p.returncode == 0 and "frame 60 " in p.stdout, "unknown game: did not run")
@@ -294,7 +331,7 @@ def main():
             f.write("user=%s\ntoken=expired-token\n" % USER)
         os.chmod(bad, 0o600)
         state.reset()
-        p = run(opts.runner, ["--achievements", "--ra-host", host, "--ra-account", bad,
+        p = run(opts.runner, home=home, args=["--achievements", "--ra-host", host, "--ra-account", bad,
                               "--frames", "60"] + debug + [ROM])
         keep_log("bad-token", p)
         check(p.returncode == 0 and "frame 60 " in p.stdout, "bad token: did not run")
@@ -303,20 +340,80 @@ def main():
 
         # 7. No server at all: runs, achievements off, in reasonable time.
         t0 = time.monotonic()
-        p = run(opts.runner, ["--achievements", "--ra-host", "http://127.0.0.1:%d" % free_port(),
-                              "--ra-account", account, "--frames", "60"] + debug + [ROM])
+        p = run(opts.runner, home=home, args=["--achievements", "--ra-host",
+                                              "http://127.0.0.1:%d" % free_port(),
+                                              "--ra-account", account, "--frames", "60"] + debug + [ROM])
         keep_log("no-server", p)
         check(p.returncode == 0 and "frame 60 " in p.stdout, "no server: did not run")
         check(time.monotonic() - t0 < 30, "no server: took %.0f s" % (time.monotonic() - t0))
+
+        # 8. Twenty more achievements earned in the same frame: more requests
+        # than the HTTP queue's 8 slots; they wait their turn, none fails.
+        state.reset(many=True)
+        p = run(opts.runner, home=home, args=["--achievements", "--ra-host", host, "--ra-account", account,
+                                              "--frames", "300"] + debug + [ROM])
+        keep_log("many", p)
+        check(p.returncode == 0, "many: exit %d" % p.returncode)
+        check(granted() == sorted([ACH_OK, ACH_WIDE] + MANY) and len(awarded()) == 22,
+              "many: expected 22 unlocks, each sent once; granted %d in %d requests"
+              % (len(granted()), len(awarded())))
+        check("Offline" not in p.stderr and "refused" not in p.stderr,
+              "many: a request was refused or the client went offline")
+
+        # 9. Every unlock request fails: the program waits its 5 s, then exits
+        # cleanly (the sanitizer build also checks that nothing leaks).
+        state.reset(award_failures=10 ** 6)
+        t0 = time.monotonic()
+        p = run(opts.runner, home=home, args=["--achievements", "--ra-host", host, "--ra-account", account,
+                                              "--frames", "300"] + debug + [ROM])
+        keep_log("always-failing", p)
+        check(p.returncode == 0, "always failing: exit %d:\n%s" % (p.returncode, p.stderr[-3000:]))
+        check("leaving with requests unfinished" in p.stderr, "always failing: no warning on exit")
+        check(not granted(), "always failing: an unlock was granted")
+        check(4 <= time.monotonic() - t0 < 30, "always failing: took %.1f s" % (time.monotonic() - t0))
+
+        # 10. The SDL2 program: on by default with an account; the unlock in
+        # the window's title (and the log).
+        if opts.sdl2:
+            state.reset()
+            p = run(opts.sdl2, home=home,
+                    args=["--fast", "--no-audio", "--frames", "300", "--ra-host", host,
+                          "--ra-account", account] + debug + [ROM],
+                    extra_env={"SDL_VIDEODRIVER": "dummy", "SDL_AUDIODRIVER": "dummy"})
+            keep_log("sdl2", p)
+            check(p.returncode == 0, "sdl2: exit %d:\n%s" % (p.returncode, p.stderr[-3000:]))
+            check(granted() == [ACH_OK, ACH_WIDE], "sdl2: granted %r" % granted())
+            check("Unlocked: Test unlock (5 points)" in p.stderr, "sdl2: no 'Unlocked' line")
+
+            # --no-achievements: no request at all.
+            state.reset()
+            p = run(opts.sdl2, home=home,
+                    args=["--fast", "--no-audio", "--frames", "60", "--no-achievements", "--ra-host", host,
+                          "--ra-account", account, ROM],
+                    extra_env={"SDL_VIDEODRIVER": "dummy", "SDL_AUDIODRIVER": "dummy"})
+            keep_log("sdl2-off", p)
+            with state.lock:
+                n = len(state.requests)
+            check(p.returncode == 0 and n == 0, "sdl2 --no-achievements: exit %d, %d requests"
+                  % (p.returncode, n))
     finally:
         server.shutdown()
 
+    # Our User-Agent on every request of every case.
+    with state.lock:
+        everything = list(state.everything)
+    for form, headers in everything:
+        ua = headers.get("User-Agent", "")
+        check(UA_RE.match(ua) is not None, "User-Agent %r on %s" % (ua, form.get("r")))
+    check(len(everything) > 20, "only %d requests in all" % len(everything))
+
     # No secret in any output; the token appears redacted where it is sent.
     for name, text in logs:
-        for secret in SECRETS:
-            check(secret not in text, "%s: the output shows %s" % (name, secret))
+        for secret in secrets_in(text):
+            check(False, "%s: the output shows %s" % (name, secret))
     # Negative control: the same scan catches a token logged in the clear.
-    check(any(s in "x t=" + TOKEN for s in SECRETS), "negative control: the scan missed a token")
+    check(secrets_in("[http] I POST /x r=login2&u=tester&t=" + TOKEN) == [TOKEN],
+          "negative control: the secret scan missed a token")
     check(any("t=[redacted]" in text for name, text in logs if name == "session"),
           "session: no redacted request in the debug log")
 
@@ -326,7 +423,8 @@ def main():
             print("  - " + p)
         print("  logs: %s" % opts.out)
         return 1
-    print("cheevos_live: 7 cases checked against the fake server (%.1f s)" % (time.monotonic() - started))
+    print("cheevos_live: %d cases checked against the fake server (%.1f s)"
+          % (11 if opts.sdl2 else 9, time.monotonic() - started))
     return 0
 
 

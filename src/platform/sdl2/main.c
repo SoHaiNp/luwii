@@ -158,6 +158,42 @@ static bool screenshot(struct video *v, const char *path)
 	return ok;
 }
 
+/* The last message from the achievements (an unlock, the login result),
+ * shown in the window's title for a few seconds. The drawn popup is #42. */
+#define NOTE_MS 6000
+
+static struct {
+	char text[200];
+	bool fresh;   /* not shown yet */
+	Uint32 until; /* when to put the plain title back; 0: shown none */
+} note_shown;
+
+static void on_note(void *user, enum lw_cheevos_note kind, const char *text)
+{
+	(void)user;
+	(void)kind;
+	snprintf(note_shown.text, sizeof note_shown.text, "%s", text);
+	note_shown.fresh = true;
+}
+
+static void update_title(SDL_Window *window, const char *title)
+{
+	char full[512];
+	Uint32 now = SDL_GetTicks();
+
+	if (note_shown.fresh) {
+		note_shown.fresh = false;
+		snprintf(full, sizeof full, "%s - %s", title, note_shown.text);
+		SDL_SetWindowTitle(window, full);
+		note_shown.until = now + NOTE_MS;
+		if (!note_shown.until)
+			note_shown.until = 1;
+	} else if (note_shown.until && (Sint32)(now - note_shown.until) >= 0) {
+		note_shown.until = 0;
+		SDL_SetWindowTitle(window, title);
+	}
+}
+
 static bool open_video(struct video *v, const char *title, const struct lw_av_info *av,
                        unsigned long scale, bool fullscreen)
 {
@@ -403,6 +439,7 @@ int main(int argc, char **argv)
 		goto out_sdl;
 	if (!(data = lw_cli_read_file(rom, &size)) || !lw_frontend_load(rom, data, size))
 		goto out;
+	ra.note = on_note;
 	if (ra.enabled && lw_ra_start(&ra, "Linux"))
 		lw_cheevos_load_game(rom, data, size);
 
@@ -446,6 +483,7 @@ int main(int argc, char **argv)
 		}
 		SDL_RenderPresent(video.renderer);
 		lw_cheevos_poll(); /* between frames: answers from the server */
+		update_title(video.window, title);
 
 		if (fast)
 			continue;

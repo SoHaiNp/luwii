@@ -5,6 +5,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -189,27 +190,52 @@ bool lw_ra_write_account(const char *path, const char *user, const char *token)
 }
 
 /* A line from the terminal without echo, or from stdin if it is not one. */
+/* The terminal as it was before the prompt, restored if Ctrl-C (or another
+ * signal) ends the program while echo is off. */
+static struct termios saved_tty;
+
+static void restore_tty_and_die(int sig)
+{
+	tcsetattr(STDIN_FILENO, TCSAFLUSH, &saved_tty);
+	signal(sig, SIG_DFL);
+	raise(sig);
+}
+
 static bool read_password(char *buf, size_t cap)
 {
-	struct termios old, quiet;
-	bool tty = isatty(STDIN_FILENO) && tcgetattr(STDIN_FILENO, &old) == 0;
-	size_t n;
+	static const int sigs[] = { SIGINT, SIGTERM, SIGHUP, SIGQUIT };
+	struct termios quiet;
+	void (*old_handlers[4])(int);
+	bool tty = isatty(STDIN_FILENO) && tcgetattr(STDIN_FILENO, &saved_tty) == 0;
+	bool whole;
+	size_t i, n;
 
 	if (tty) {
 		fprintf(stderr, "RetroAchievements password (not shown, not stored): ");
 		fflush(stderr);
-		quiet = old;
+		for (i = 0; i < 4; i++)
+			old_handlers[i] = signal(sigs[i], restore_tty_and_die);
+		quiet = saved_tty;
 		quiet.c_lflag &= ~(tcflag_t)ECHO;
 		tcsetattr(STDIN_FILENO, TCSAFLUSH, &quiet);
 	}
 	if (!fgets(buf, (int)cap, stdin))
 		buf[0] = '\0';
 	if (tty) {
-		tcsetattr(STDIN_FILENO, TCSAFLUSH, &old);
+		tcsetattr(STDIN_FILENO, TCSAFLUSH, &saved_tty);
+		for (i = 0; i < 4; i++)
+			signal(sigs[i], old_handlers[i]);
 		fprintf(stderr, "\n");
 	}
 	n = strcspn(buf, "\r\n");
+	/* No line end and more to read: longer than the buffer. Refused rather
+	 * than sent cut short (the server would only say it is wrong). */
+	whole = buf[n] != '\0' || feof(stdin) || n + 1 < cap;
 	buf[n] = '\0';
+	if (!whole) {
+		LW_LOGE(MOD, "password longer than %u characters", (unsigned)(cap - 2));
+		return false;
+	}
 	return n > 0;
 }
 
@@ -295,6 +321,7 @@ bool lw_ra_start(const struct lw_ra_options *opts, const char *platform)
 {
 	char user[USER_MAX], token[TOKEN_MAX];
 	const char *path = path_or_default(opts->account);
+	struct lw_cheevos_hooks hooks;
 
 	if (!path) {
 		LW_LOGW(MOD, "no account file (HOME is not set): achievements off");
@@ -302,7 +329,10 @@ bool lw_ra_start(const struct lw_ra_options *opts, const char *platform)
 	}
 	if (!lw_ra_read_account(path, user, sizeof user, token, sizeof token))
 		return false;
-	if (!lw_cheevos_init(opts->host, NULL) || !start_http(platform)) {
+	memset(&hooks, 0, sizeof hooks);
+	hooks.note = opts->note;
+	hooks.user = opts->note_user;
+	if (!lw_cheevos_init(opts->host, &hooks) || !start_http(platform)) {
 		wipe(token, sizeof token);
 		lw_ra_stop(0);
 		return false;

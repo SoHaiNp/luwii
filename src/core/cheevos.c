@@ -3,6 +3,7 @@
 #include <ctype.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "core/frontend.h"
@@ -14,15 +15,23 @@
 #include "rc_libretro.h"
 
 #define MOD "ra"
-/* Requests in flight, plus refused ones waiting to be reported. */
-#define CALLS (LW_HTTP_QUEUE_SLOTS * 2)
+/* Requests rc_client asked for that have not been answered yet. More than
+ * the queue's slots: unlocks earned in the same frame wait their turn. */
+#define CALLS 64
+
+enum { CALL_FREE, CALL_WAITING, CALL_SENT, CALL_FAILED };
 
 /* One request rc_client asked for. */
 struct call {
-	bool used;
-	bool refused; /* never reached the queue: report it at the next poll */
+	int state;
+	uint32_t seq;  /* order of the waiting ones */
 	rc_client_server_callback_t callback;
 	void *callback_data;
+	/* CALL_WAITING: the request, copied (rc_client frees its own as soon
+	 * as server_call returns): url, then post data, then content type,
+	 * each NUL-terminated. */
+	char *copy;
+	bool has_post, has_type;
 };
 
 static struct {
@@ -36,6 +45,8 @@ static struct {
 	bool offline; /* an unlock failed and waits for a retry */
 	rc_libretro_memory_regions_t memory;
 	struct call calls[CALLS];
+	uint32_t next_seq;
+	bool closing; /* in deinit: answers are made up, not the server's */
 	char log_level; /* the letter rc_client's messages are logged with */
 } ra;
 
@@ -107,6 +118,13 @@ static uint32_t RC_CCONV read_memory(uint32_t address, uint8_t *buffer, uint32_t
 	return rc_libretro_memory_read(&ra.memory, address, buffer, num_bytes);
 }
 
+static void free_call(struct call *c)
+{
+	free(c->copy);
+	c->copy = NULL;
+	c->state = CALL_FREE;
+}
+
 static void on_http_done(void *user, const struct lw_http_response *res)
 {
 	struct call *c = user;
@@ -114,8 +132,8 @@ static void on_http_done(void *user, const struct lw_http_response *res)
 	rc_client_server_callback_t callback = c->callback;
 	void *data = c->callback_data;
 
-	/* Free the slot first: the callback may ask for another request. */
-	c->used = false;
+	/* Free the record first: the callback may ask for another request. */
+	free_call(c);
 	memset(&response, 0, sizeof response);
 	if (res->error) {
 		/* Never reached the server, or the answer was cut: rc_client
@@ -131,6 +149,36 @@ static void on_http_done(void *user, const struct lw_http_response *res)
 	callback(&response, data);
 }
 
+static void submit(struct call *c, const char *url, const char *post, const char *type)
+{
+	if (lw_http_queue_submit(ra.http, url, post, post ? strlen(post) : 0, type, on_http_done, c))
+		c->state = CALL_SENT;
+	else
+		c->state = CALL_FAILED; /* too long, say: reported by the next poll */
+}
+
+/* Copies the request to send it when the queue has room. */
+static bool keep_for_later(struct call *c, const rc_api_request_t *request)
+{
+	size_t lu = strlen(request->url) + 1;
+	size_t lp = request->post_data ? strlen(request->post_data) + 1 : 0;
+	size_t lt = request->content_type ? strlen(request->content_type) + 1 : 0;
+
+	c->copy = malloc(lu + lp + lt);
+	if (!c->copy)
+		return false;
+	memcpy(c->copy, request->url, lu);
+	if (lp)
+		memcpy(c->copy + lu, request->post_data, lp);
+	if (lt)
+		memcpy(c->copy + lu + lp, request->content_type, lt);
+	c->has_post = lp != 0;
+	c->has_type = lt != 0;
+	c->seq = ra.next_seq++;
+	c->state = CALL_WAITING;
+	return true;
+}
+
 static void RC_CCONV server_call(const rc_api_request_t *request,
                                  rc_client_server_callback_t callback, void *callback_data,
                                  rc_client_t *client)
@@ -140,18 +188,17 @@ static void RC_CCONV server_call(const rc_api_request_t *request,
 
 	(void)client;
 	for (i = 0; i < CALLS; i++) {
-		if (!ra.calls[i].used) {
+		if (ra.calls[i].state == CALL_FREE) {
 			c = &ra.calls[i];
 			break;
 		}
 	}
 	if (!c) {
-		/* Cannot happen while the queue has fewer slots than CALLS: each
-		 * answer frees its call before the next request. Report it
-		 * right away rather than lose rc_client's callback. */
+		/* CALLS requests unanswered at once: report this one right away
+		 * (rc_client retries it) rather than lose its callback. */
 		rc_api_server_response_t response;
 
-		LW_LOGE(MOD, "too many requests at once");
+		LW_LOGE(MOD, "more than %d requests waiting", CALLS);
 		memset(&response, 0, sizeof response);
 		response.body = "too many requests";
 		response.body_length = strlen(response.body);
@@ -159,14 +206,13 @@ static void RC_CCONV server_call(const rc_api_request_t *request,
 		callback(&response, callback_data);
 		return;
 	}
-	c->used = true;
-	c->refused = false;
 	c->callback = callback;
 	c->callback_data = callback_data;
-	if (!ra.http || !lw_http_queue_submit(ra.http, request->url, request->post_data,
-	                                      request->post_data ? strlen(request->post_data) : 0,
-	                                      request->content_type, on_http_done, c))
-		c->refused = true; /* reported by lw_cheevos_poll, not from here */
+	c->copy = NULL;
+	if (ra.http && lw_http_queue_room(ra.http) > 0)
+		submit(c, request->url, request->post_data, request->content_type);
+	else if (!ra.http || lw_http_queue_is_closed(ra.http) || !keep_for_later(c, request))
+		c->state = CALL_FAILED; /* reported by the next poll, not from here */
 }
 
 static void RC_CCONV event_handler(const rc_client_event_t *event, rc_client_t *client)
@@ -181,8 +227,12 @@ static void RC_CCONV event_handler(const rc_client_event_t *event, rc_client_t *
 		note(LW_CHEEVOS_NOTE_UNLOCK, "Every achievement of this game unlocked");
 		break;
 	case RC_CLIENT_EVENT_SERVER_ERROR:
-		LW_LOGW(MOD, "server error (%s): %s", event->server_error->api,
-		        event->server_error->error_message);
+		if (ra.closing)
+			LW_LOGW(MOD, "%s %u not sent before closing (an unlock can be earned again)",
+			        event->server_error->api, (unsigned)event->server_error->related_id);
+		else
+			LW_LOGW(MOD, "server error (%s): %s", event->server_error->api,
+			        event->server_error->error_message);
 		break;
 	case RC_CLIENT_EVENT_DISCONNECTED:
 		ra.offline = true;
@@ -244,24 +294,9 @@ static void RC_CCONV load_done(int result, const char *error, rc_client_t *clien
 
 /* ---- API --------------------------------------------------------------- */
 
-static char level_letter(void)
-{
-	static const char letters[] = { 'D', 'I', 'W', 'E' };
-	size_t i;
-
-	for (i = 0; i < sizeof letters; i++)
-		if (lw_log_enabled(MOD, letters[i]))
-			return letters[i];
-	return 'E';
-}
-
 bool lw_cheevos_init(const char *host, const struct lw_cheevos_hooks *hooks)
 {
-	static const int rc_levels[] = { RC_CLIENT_LOG_LEVEL_VERBOSE, RC_CLIENT_LOG_LEVEL_INFO,
-	                                 RC_CLIENT_LOG_LEVEL_WARN, RC_CLIENT_LOG_LEVEL_ERROR };
-	static const char letters[] = { 'D', 'I', 'W', 'E' };
 	struct lw_http_url url;
-	size_t i;
 
 	memset(&ra, 0, sizeof ra);
 	if (!host)
@@ -277,12 +312,17 @@ bool lw_cheevos_init(const char *host, const struct lw_cheevos_hooks *hooks)
 	}
 	if (hooks)
 		ra.hooks = *hooks;
-	/* rc_client logs at the level asked of the "ra" module; its messages
-	 * carry no level, so they are logged with that level's letter. */
-	ra.log_level = level_letter();
-	for (i = 0; i < sizeof letters; i++)
-		if (letters[i] == ra.log_level)
-			rc_client_enable_logging(ra.client, rc_levels[i], client_log);
+	/* rc_client's messages carry no level. With debug on for "ra", all of
+	 * them, as 'D'; otherwise only its warnings and errors, as 'W' (its
+	 * info lines are steps of its own work: our own lines say what
+	 * matters). */
+	if (lw_log_enabled(MOD, 'D')) {
+		ra.log_level = 'D';
+		rc_client_enable_logging(ra.client, RC_CLIENT_LOG_LEVEL_VERBOSE, client_log);
+	} else if (lw_log_enabled(MOD, 'W')) {
+		ra.log_level = 'W';
+		rc_client_enable_logging(ra.client, RC_CLIENT_LOG_LEVEL_WARN, client_log);
+	}
 	rc_client_set_event_handler(ra.client, event_handler);
 	rc_client_set_host(ra.client, host);
 	rc_client_set_hardcore_enabled(ra.client, 0);
@@ -367,20 +407,49 @@ void lw_cheevos_do_frame(void)
 		rc_client_do_frame(ra.client);
 }
 
-void lw_cheevos_poll(void)
+/* The oldest request waiting for room in the queue. */
+static struct call *oldest_waiting(void)
 {
+	struct call *best = NULL;
 	size_t i;
 
-	if (ra.http)
-		lw_http_queue_poll(ra.http);
 	for (i = 0; i < CALLS; i++) {
 		struct call *c = &ra.calls[i];
+
+		if (c->state == CALL_WAITING && (!best || (int32_t)(c->seq - best->seq) < 0))
+			best = c;
+	}
+	return best;
+}
+
+void lw_cheevos_poll(void)
+{
+	struct call *c;
+	size_t i;
+
+	if (ra.http) {
+		lw_http_queue_poll(ra.http);
+		while (lw_http_queue_room(ra.http) > 0 && (c = oldest_waiting()) != NULL) {
+			char *copy = c->copy;
+			const char *post = c->has_post ? copy + strlen(copy) + 1 : NULL;
+			const char *type = c->has_type ? (post ? post : copy) + strlen(post ? post : copy) + 1
+			                               : NULL;
+
+			c->copy = NULL;
+			submit(c, copy, post, type);
+			free(copy);
+		}
+	}
+	for (i = 0; i < CALLS; i++) {
 		struct lw_http_response res;
 
-		if (!c->used || !c->refused)
+		c = &ra.calls[i];
+		if (c->state == CALL_WAITING && (!ra.http || lw_http_queue_is_closed(ra.http)))
+			c->state = CALL_FAILED;
+		if (c->state != CALL_FAILED)
 			continue;
 		memset(&res, 0, sizeof res);
-		res.error = "request refused (HTTP queue full or closed)";
+		res.error = "request not sent (HTTP queue closed or request too long)";
 		on_http_done(c, &res);
 	}
 }
@@ -401,35 +470,59 @@ bool lw_cheevos_busy(void)
 	size_t i;
 
 	for (i = 0; i < CALLS; i++)
-		if (ra.calls[i].used)
+		if (ra.calls[i].state != CALL_FREE)
 			return true;
 	return ra.offline;
 }
 
+/* From deinit on: every scheduled retry is due now. */
+static rc_clock_t RC_CCONV end_of_time(const rc_client_t *client)
+{
+	(void)client;
+	return (rc_clock_t)1 << 62;
+}
+
 void lw_cheevos_deinit(void)
 {
+	/* Final, as the server would say it: rc_client gives up the request
+	 * and frees what it kept for it (a network error would be retried). */
+	static const char final_answer[] =
+	    "{\"Success\":false,\"Error\":\"not sent: LuWii closed first\"}";
 	size_t i, rounds;
 
 	if (!ra.client)
 		return;
-	/* Refused requests still hold rc_client's callback data: report them
-	 * (as final errors) so it is freed. A callback may ask again; the
-	 * queue is closed by now, so a few rounds settle it. */
+	/* Requests never answered, and unlocks waiting to be retried, still
+	 * hold rc_client's data, which rc_client_destroy would not free: run
+	 * the retries now (with no queue they fail at once) and answer every
+	 * request with a final error. An answer may ask again: a few rounds
+	 * settle it. The unlocks are not lost on the server's side: never
+	 * recorded there, they can be earned again next time. */
 	ra.http = NULL;
-	for (rounds = 0; rounds < 4 && lw_cheevos_busy(); rounds++) {
+	ra.closing = true;
+	rc_client_set_get_time_millisecs_function(ra.client, end_of_time);
+	for (rounds = 0; rounds < 8; rounds++) {
+		bool any = false;
+
+		rc_client_idle(ra.client);
 		for (i = 0; i < CALLS; i++) {
 			struct call *c = &ra.calls[i];
+			rc_client_server_callback_t callback = c->callback;
+			void *data = c->callback_data;
 			rc_api_server_response_t response;
 
-			if (!c->used)
+			if (c->state == CALL_FREE)
 				continue;
-			c->used = false;
+			any = true;
+			free_call(c);
 			memset(&response, 0, sizeof response);
-			response.body = "shutting down";
-			response.body_length = strlen(response.body);
-			response.http_status_code = RC_API_SERVER_RESPONSE_CLIENT_ERROR;
-			c->callback(&response, c->callback_data);
+			response.body = final_answer;
+			response.body_length = sizeof final_answer - 1;
+			response.http_status_code = 400;
+			callback(&response, data);
 		}
+		if (!any)
+			break;
 	}
 	rc_client_destroy(ra.client);
 	memset(&ra, 0, sizeof ra);

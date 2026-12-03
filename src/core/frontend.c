@@ -478,6 +478,7 @@ void lw_frontend_unload(void)
 		return;
 	retro_unload_game();
 	fe.loaded = false;
+	fe.memory_map.num_descriptors = 0; /* the next game's core sets its own */
 }
 
 void lw_frontend_deinit(void)

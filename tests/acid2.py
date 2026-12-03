@@ -332,7 +332,9 @@ def run_case(case, runner, sdl2, outdir, tmpdir):
         # The full-screen cases keep the sound on (SDL's dummy audio driver),
         # so the audio path and its callback thread run too, under the
         # sanitizers in `make SANITIZE=1 test`.
-        cmd = [sdl2, "--fast", "--frames", str(FRAMES), "--screenshot", ppm]
+        # --no-achievements: with a stored RetroAchievements account the
+        # program would otherwise log in to the real server.
+        cmd = [sdl2, "--fast", "--frames", str(FRAMES), "--screenshot", ppm, "--no-achievements"]
         cmd += (["--fullscreen"] if case.get("fullscreen")
                 else ["--no-audio", "--scale", str(SDL2_SCALE)])
         env = dict(os.environ, SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy")

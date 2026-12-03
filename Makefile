@@ -172,7 +172,7 @@ $(LINUX_LIB) $(LINUX_COMMON_LIB) &: $(FLAGS_STAMP)
 test: $(LINUX_BIN) $(SDL2_BIN) $(UNIT_TESTS) $(HTTP_LIVE)
 	@for t in $(UNIT_TESTS); do $$t || exit 1; done
 	python3 tests/http_live.py --bin $(HTTP_LIVE) --out $(TEST_OUT)/http
-	python3 tests/cheevos_live.py --runner $(LINUX_BIN) --out $(TEST_OUT)/cheevos
+	python3 tests/cheevos_live.py --runner $(LINUX_BIN) --sdl2 $(SDL2_BIN) --out $(TEST_OUT)/cheevos
 	python3 tests/acid2.py --runner $(LINUX_BIN) --sdl2 $(SDL2_BIN) --out $(TEST_OUT)
 
 # ---- Editor support ----------------------------------------------------------
