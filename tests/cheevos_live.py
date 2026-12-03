@@ -377,6 +377,8 @@ def main():
         keep_log("bad-token", p)
         check(p.returncode == 0 and "frame 60 " in p.stdout, "bad token: did not run")
         check("login failed" in p.stderr, "bad token: no 'login failed' line")
+        check("Achievements unavailable" not in p.stderr,
+              "bad token: a second message for the same failed login")
         check(not awarded(), "bad token: an award was sent")
 
         # 7. No server at all: runs, achievements off, in reasonable time.
@@ -386,13 +388,17 @@ def main():
                                               "--ra-account", account, "--frames", "60"] + debug + [ROM])
         keep_log("no-server", p)
         check(p.returncode == 0 and "frame 60 " in p.stdout, "no server: did not run")
+        check("Achievements unavailable" not in p.stderr,
+              "no server: a second message for the same failed login")
         check(time.monotonic() - t0 < 30, "no server: took %.0f s" % (time.monotonic() - t0))
 
         # 8. Twenty more achievements earned in the same frame: more requests
         # than the HTTP queue's 8 slots; they wait their turn, none fails.
+        # At the default log level: a normal session, start to exit, logs no
+        # warning or error (none from rc_client at exit either).
         state.reset(many=True)
         p = run(opts.runner, home=home, args=["--achievements", "--ra-host", host, "--ra-account", account,
-                                              "--frames", "300"] + debug + [ROM])
+                                              "--frames", "300", ROM])
         keep_log("many", p)
         check(p.returncode == 0, "many: exit %d" % p.returncode)
         check(granted() == sorted([ACH_OK, ACH_WIDE] + MANY) and len(awarded()) == 22,
@@ -400,6 +406,9 @@ def main():
               % (len(granted()), len(awarded())))
         check("Offline" not in p.stderr and "refused" not in p.stderr,
               "many: a request was refused or the client went offline")
+        noisy = [l for l in p.stderr.splitlines()
+                 if ("[ra  ]" in l or "[http]" in l) and ("] W " in l or "] E " in l)]
+        check(not noisy, "many: warnings in a normal session:\n" + "\n".join(noisy))
 
         # 9. Every unlock request fails: the program waits its 5 s, then exits
         # cleanly (the sanitizer build also checks that nothing leaks).

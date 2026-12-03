@@ -87,7 +87,9 @@ static void RC_CCONV client_log(const char *message, const rc_client_t *client)
 
 	(void)client;
 	lw_http_redact(clean, sizeof clean, message, strlen(message));
-	lw_log(MOD, ra.log_level, "rc_client: %s", clean);
+	/* While closing, its complaints are about the answers made up in
+	 * deinit (a ping "not sent"): debug only, not a warning on every exit. */
+	lw_log(MOD, ra.closing ? 'D' : ra.log_level, "rc_client: %s", clean);
 }
 
 static void RC_CCONV core_memory_info(uint32_t id, rc_libretro_core_memory_info_t *info)
@@ -318,6 +320,11 @@ static void RC_CCONV load_done(int result, const char *error, rc_client_t *clien
 		ra.state = LW_CHEEVOS_NO_GAME;
 		note(LW_CHEEVOS_NOTE_PROBLEM, "No achievements for this game",
 		     "This game has no achievements (not recognised)");
+		return;
+	}
+	if (result == RC_LOGIN_REQUIRED && ra.state == LW_CHEEVOS_FAILED) {
+		/* The login failed and said so: one message for the player. */
+		LW_LOGD(MOD, "game not loaded: no login");
 		return;
 	}
 	if (result != RC_OK || !game) {
