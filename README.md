@@ -73,14 +73,14 @@ The Wii toolchain lives in the Docker image, so editors cannot see the Wii heade
 tools/setup-ide.sh          # -> ~/.local/share/luwii/devkitpro; run again after pulling a new image
 ```
 
-Then run `make` once, open the repository in VS Code and install the recommended extensions.
+Then run `make` once, open the repository in VS Code, install the recommended extensions and select the IntelliSense configuration **LuWii (per file)** in the status bar (or **C/C++: Select a Configuration** in the command palette). The choice is remembered.
 
-`make` writes `compile_commands.json` (git-ignored): the exact compiler and flags of every C file, so VS Code analyses each file correctly with no profile to switch:
+`make` writes `compile_commands.json` (git-ignored): the compiler and flags of every C file of ours, so VS Code analyses each file with the right ones and there is nothing to switch:
 - the SDL2 files with the SDL2 headers;
-- the Wii files with devkitPPC and libogc (from the copy above);
+- the Wii files with devkitPPC and libogc (from the copy above); the `spikes/` are built by their own devkitPro Makefiles, so their entries are a close approximation;
 - the platform-independent code with the host compiler.
 
-It is rewritten by `make` when the Makefile or a source folder changes; `make compile_commands.json` forces it. If it is missing, or a file is not in it (headers, mostly), VS Code falls back to the profile chosen in the status bar: **Wii (devkitPPC)** or **Linux (host GCC)**. Builds still run in Docker; the local copy is only for the editor. Other editors that read `compile_commands.json` (clangd, CLion, Neovim) use it too.
+`make` rewrites it when the Makefile, a source folder or the devkitPro copy changes; `make compile-commands` rewrites it always (after changing `CC` or `LUWII_CFLAGS`, or installing SDL2). A header is analysed in the context of a source file that includes it. The **LuWii (per file)** configuration has no fixed compiler on purpose: a `compilerPath` in the active configuration would replace the compiler of every entry. The two other configurations, **Wii (devkitPPC)** and **Linux (host GCC)**, are the old single-platform ones, for when the file is missing. Builds still run in Docker; the local copy is only for the editor.
 
 ## Running
 

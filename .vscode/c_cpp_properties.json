@@ -1,6 +1,29 @@
 {
   "configurations": [
     {
+      "name": "LuWii (per file)",
+      "compileCommands": "${workspaceFolder}/compile_commands.json",
+      "includePath": [
+        "${workspaceFolder}/src",
+        "${workspaceFolder}/third_party",
+        "/usr/include/SDL2",
+        "${workspaceFolder}/cores/gambatte/libgambatte/src",
+        "${workspaceFolder}/cores/gambatte/libgambatte/include",
+        "${workspaceFolder}/cores/gambatte/common",
+        "${workspaceFolder}/cores/gambatte/common/resample",
+        "${workspaceFolder}/cores/gambatte/libgambatte/libretro",
+        "${workspaceFolder}/cores/gambatte/libgambatte/libretro-common/include"
+      ],
+      "defines": [
+        "__LIBRETRO__",
+        "HAVE_STDINT_H",
+        "HAVE_INTTYPES_H",
+        "CC_RESAMPLER_NO_HIGHPASS",
+        "VIDEO_RGB565"
+      ],
+      "intelliSenseMode": "linux-gcc-x64"
+    },
+    {
       "name": "Wii (devkitPPC)",
       "compilerPath": "${env:HOME}/.local/share/luwii/devkitpro/devkitPPC/bin/powerpc-eabi-gcc",
       "compilerArgs": [
@@ -33,8 +56,7 @@
         "${workspaceFolder}/cores/gambatte/libgambatte/libretro",
         "${workspaceFolder}/cores/gambatte/libgambatte/libretro-common/include"
       ],
-      "intelliSenseMode": "linux-gcc-x86",
-      "compileCommands": "${workspaceFolder}/compile_commands.json"
+      "intelliSenseMode": "linux-gcc-x86"
     },
     {
       "name": "Linux (host GCC)",
@@ -57,8 +79,7 @@
         "${workspaceFolder}/cores/gambatte/libgambatte/libretro",
         "${workspaceFolder}/cores/gambatte/libgambatte/libretro-common/include"
       ],
-      "intelliSenseMode": "linux-gcc-x64",
-      "compileCommands": "${workspaceFolder}/compile_commands.json"
+      "intelliSenseMode": "linux-gcc-x64"
     }
   ],
   "version": 4

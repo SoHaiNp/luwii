@@ -10,11 +10,15 @@ Run by `make` (target compile_commands.json); by hand:
 - Linux files: from a dry run of the Makefile (`make -nB MAKE_TARGET...`), so
   the flags are the ones the build really uses.
 - Wii files, with the host copy of devkitPro made by tools/setup-ide.sh
-  (skipped if it is missing) and the libogc and portlibs include paths:
+  (skipped if it is missing) and the libogc include path:
   - src/platform/wii: the Makefile's Wii compile (`make -nB core-wii`);
   - spikes/*/source: built by their own devkitPro Makefiles, which cannot be
     dry-run outside Docker (their .d files hold container paths); they get
-    the same machine flags (-D, -m) with the devkitPro template's -g -O2 -Wall.
+    an approximation: the Wii machine flags (-DGEKKO, -m...) with the
+    devkitPro template's -g -O2 -Wall and its include of the build folder.
+
+Variables given on the parent make's command line (make CFLAGS=...) are kept;
+its -j and jobserver are not.
 
 Python standard library only.
 """
@@ -33,10 +37,21 @@ WII_SPIKES = "spikes/*/source/**/*.c"
 DROP = {"-MMD", "-MP"}
 
 
-def dry_run(targets, extra=()):
-    """Compile commands that `make -nB targets` would run: (args, source)."""
+def child_env():
+    """The environment for the dry runs: without the parent make's flags
+    (-j, jobserver, -n...), but with its command-line variable overrides,
+    which GNU make puts after " -- " in MAKEFLAGS."""
     env = {k: v for k, v in os.environ.items()
            if k not in ("MAKEFLAGS", "MFLAGS", "MAKELEVEL")}
+    flags = os.environ.get("MAKEFLAGS", "")
+    if " -- " in flags:
+        env["MAKEFLAGS"] = "-- " + flags.split(" -- ", 1)[1]
+    return env
+
+
+def dry_run(targets, extra=()):
+    """Compile commands that `make -nB targets` would run: (args, source)."""
+    env = child_env()
     proc = subprocess.run(["make", "-nB", "--no-print-directory", *extra, *targets],
                           cwd=ROOT, env=env, capture_output=True, text=True)
     if proc.returncode != 0:
@@ -56,13 +71,33 @@ def dry_run(targets, extra=()):
     return commands
 
 
+def without_output(args, source):
+    """args without "-c <source>" and "-o <object>", wherever they are."""
+    out, skip = [], False
+    for a, nxt in zip(args, args[1:] + [None]):
+        if skip:
+            skip = False
+            continue
+        if (a == "-c" and nxt == source) or a == "-o":
+            skip = True
+            continue
+        out.append(a)
+    return out
+
+
+def find(pattern):
+    """Repository-relative paths matching pattern (Python 3.8+: no root_dir)."""
+    return sorted(os.path.relpath(p, ROOT)
+                  for p in glob.glob(os.path.join(ROOT, pattern), recursive=True))
+
+
 def entry(args, source):
     return {"directory": ROOT, "file": os.path.join(ROOT, source), "arguments": args}
 
 
 def wii_entries():
-    platform = sorted(glob.glob(WII_PLATFORM, root_dir=ROOT, recursive=True))
-    spikes = sorted(glob.glob(WII_SPIKES, root_dir=ROOT, recursive=True))
+    platform = find(WII_PLATFORM)
+    spikes = find(WII_SPIKES)
     sources = platform + spikes
     if not sources:
         return [], None
@@ -73,19 +108,18 @@ def wii_entries():
     commands = dry_run(["core-wii"], [f"DEVKITPPC={dkp}/devkitPPC"])
     if not commands:
         sys.exit("compile-commands: make -nB core-wii printed no compile command")
-    template, _ = commands[0]
-    i = template.index("-c")
-    full = template[:i] + template[i + 4:]  # without "-c <src> -o <obj>"
+    full = without_output(*commands[0])
     full[0] = os.path.realpath(os.path.join(ROOT, full[0]))
-    machine = [full[0]] + [a for a in full[1:] if a.startswith(("-D", "-m"))]
-    spike = machine + ["-g", "-O2", "-Wall"]
-    includes = [f"-I{dkp}/{d}" for d in
-                ("libogc/include", "portlibs/wii/include", "portlibs/ppc/include")]
+    machine = [full[0]] + [a for a in full[1:] if a == "-DGEKKO" or a.startswith("-m")]
+    libogc = [f"-I{dkp}/libogc/include"]
     entries = []
     for source in sources:
-        base = full if source in platform else spike
-        local = [f"-I{os.path.join(ROOT, os.path.dirname(source))}"]
-        entries.append(entry(base + includes + local + ["-c", source], source))
+        if source in platform:
+            args = full + libogc
+        else:  # spikes/<name>/source/...: the template includes <name>/build
+            build = os.path.join(ROOT, *source.split(os.sep)[:2], "build")
+            args = machine + ["-g", "-O2", "-Wall", f"-I{build}"] + libogc
+        entries.append(entry(args + ["-c", source], source))
     return entries, None
 
 
