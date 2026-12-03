@@ -1,0 +1,47 @@
+LuWii for the Wii (boot.dol, built as luwii-gambatte.dol): licenses
+=====================================================================
+
+This program is distributed under the GNU General Public License,
+version 2 (GPL-2.0-only), the license of the Gambatte core it contains:
+see Gambatte-GPL-2.0.txt. Its complete source code (our code, Gambatte
+and the other submodules, and the scripts that build them) is
+luwii-source.tar.gz, in the same folder as the program; SOURCE.txt names
+the commit, the submodules and the toolchain (devkitPPC, libogc) it was
+built from. The source is also at https://github.com/SoHaiNp/luwii.
+If you pass this program on, pass on this folder whole.
+
+It is built from these parts, each under its own license:
+
+  LuWii (our frontend)             MIT            LuWii-MIT.txt
+  Gambatte (Game Boy core)         GPL-2.0-only   Gambatte-GPL-2.0.txt
+    its audio resampler blipper    MIT            blipper-MIT.txt
+    its copy of libretro-common    MIT            libretro-common.txt
+    (its GPL-3.0 cc_resampler.c is replaced by LuWii's own, MIT, at build
+    time: cores/overrides/gambatte in the source)
+  libogc (video, the AESND audio mixer, GameCube controllers, system;
+    version in SOURCE.txt)         zlib, BSD for RTEMS parts   libogc.txt
+    video.c, wiisd.c, gcsd.c       BSD-3-Clause   libogc-bsd-files.txt
+    wiiuse (Wii Remote, Classic Controller)
+                                   GPL-3.0 with libogc's linking exception
+                                   (section 18)   libogc-wiiuse-GPL-3.0-with-exception.txt
+    lwBT (Bluetooth)               BSD-3-Clause   lwbt.txt
+  libfat for the Wii = libdvm 2.1.0 (SD card, USB), with FatFs (fatfs-mod)
+                                   ZPL-2.1; FatFs: BSD-style
+                                                  libfat-libdvm-ZPL-2.1.txt
+  newlib (C library, from devkitPPC)  BSD-style, various  newlib.txt
+  libgcc, libstdc++ (from devkitPPC's GCC)
+                                   GPL-3.0 with the GCC Runtime Library
+                                   Exception: no conditions on this program
+
+Upstream sources: https://github.com/devkitPro/libogc (tag v3.2.1),
+https://github.com/devkitPro/libdvm (v2.1.0),
+https://github.com/devkitPro/fatfs-mod, https://github.com/devkitPro/newlib,
+https://github.com/libretro/gambatte-libretro (commit in SOURCE.txt).
+
+The wiiuse files carry GPL-3.0-or-later notices. libogc's license for
+them (libogc-wiiuse-GPL-3.0-with-exception.txt, "valid ONLY for libogc")
+adds section 18: the library may be linked with independent modules and
+the result distributed under terms of one's choice, provided each
+module's license is met. LuWii relies on that exception to distribute
+this program under GPL-2.0, as Gambatte requires (decision recorded in
+https://github.com/SoHaiNp/luwii/issues/50). wiiuse is used unmodified.

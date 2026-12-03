@@ -153,7 +153,7 @@ The Classic's x / y / L / R / ZL / ZR and the GameCube's X / Y / L / R are the R
 WII_IP=<wii-ip> tools/send-wii.sh build/wii/luwii-gambatte.dol
 ```
 
-Or copy `build/wii/apps/luwii/` to `apps/luwii/` on the SD card: it shows up in the Homebrew Channel.
+Or copy `build/wii/apps/luwii/` to `apps/luwii/` on the SD card: it shows up in the Homebrew Channel. That folder also holds `licenses/` and `luwii-source.tar.gz` (the exact source, about 1.7 MB): the program is GPL-2.0 (Gambatte), and whoever passes it on passes on the whole folder. CI uploads it as the `luwii-wii` artifact.
 
 ## RetroAchievements
 

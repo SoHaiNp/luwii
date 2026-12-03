@@ -22,11 +22,16 @@ jobs:
         run: tools/build-core.sh gambatte wii
       - name: Compile the platform-independent frontend for Wii
         run: make core-wii
-      # Built, not uploaded: the .dol joins Gambatte (GPL-2.0-only) and
-      # libogc's wiiuse (GPL-3.0 with a linking exception); not shared
-      # until the maintainer settles #50 (see THIRD_PARTY.md).
-      - name: Build the Wii program (.dol)
+      # The .dol, its licenses and the exact source go out together: the
+      # program is GPL-2.0 (Gambatte), which libogc's wiiuse exception
+      # allows (#50, THIRD_PARTY.md). Never upload the .dol without them.
+      - name: Build the Wii program (.dol), its licenses and its source
         run: make wii
+      - uses: actions/upload-artifact@v4
+        with:
+          name: luwii-wii
+          path: build/wii/apps/
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
           name: m0-hello
