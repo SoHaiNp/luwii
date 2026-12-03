@@ -14,7 +14,7 @@ A Wii homebrew emulation frontend: our code (MIT) + libretro cores linked static
   - list any decision that belongs to the maintainer (scope, licenses, privacy, anything made public);
   - give a command to see the change working and what should be observed;
   - run an **independent review** of the diff before opening the pull request: a separate agent session without the author's context (a fresh subagent, or `/code-review` run in a fresh session). Name the reviewer and report each finding and what was done with it;
-  - merge only after CI passes (enforced: `main` is protected and requires the `wii` and `linux` checks; no direct pushes);
+  - merge only after CI passes (enforced: `main` is protected and requires the `wii`, `linux` and `sanitizers` checks; no direct pushes);
   - never claim something was tested if it was not; say what is untested, including whether it ran on a real Wii.
 - **English** for code, comments, commit messages, docs and pull requests in this repository.
 - **AI disclosure.** Commits made with an agent carry a `Co-Authored-By` trailer for that agent.
