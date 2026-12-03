@@ -261,13 +261,13 @@ static void RC_CCONV event_handler(const rc_client_event_t *event, rc_client_t *
 		break;
 	case RC_CLIENT_EVENT_DISCONNECTED:
 		ra.offline = true;
-		note(LW_CHEEVOS_NOTE_PROBLEM, "Offline: unlocks sent later",
-		     "Offline: unlocks will be sent when the connection is back");
+		note(LW_CHEEVOS_NOTE_PROBLEM, "Offline: achievements sent later",
+		     "Offline: achievements will be sent when the connection is back");
 		break;
 	case RC_CLIENT_EVENT_RECONNECTED:
 		ra.offline = false;
-		note(LW_CHEEVOS_NOTE_INFO, "Back online: unlocks sent",
-		     "Back online: pending unlocks sent");
+		note(LW_CHEEVOS_NOTE_INFO, "Back online: achievements sent",
+		     "Back online: pending achievements sent");
 		break;
 	case RC_CLIENT_EVENT_ACHIEVEMENT_CHALLENGE_INDICATOR_SHOW:
 		/* A challenge that can still be lost (e.g. "no damage") is under way. */

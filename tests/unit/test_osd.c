@@ -390,7 +390,7 @@ int main(int argc, char **argv)
 	show(LW_OSD_UNLOCK, "Achievement unlocked", "Christener of Creatures", "(2 pts)");
 	reference(argv[1], argv[2], update, "unlock-640x480.ppm", 640, 480);
 	reference(argv[1], argv[2], update, "unlock-1280x960.ppm", 1280, 960);
-	show(LW_OSD_PROBLEM, "RetroAchievements", "Offline: unlocks sent later", NULL);
+	show(LW_OSD_PROBLEM, "RetroAchievements", "Offline: achievements sent later", NULL);
 	reference(argv[1], argv[2], update, "problem-640x480.ppm", 640, 480);
 	show(LW_OSD_INFO, "RetroAchievements", "Logged in as LuWiiDev", NULL);
 	reference(argv[1], argv[2], update, "info-160x144.ppm", 160, 144);
