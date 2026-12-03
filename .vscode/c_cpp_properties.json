@@ -6,6 +6,9 @@
       "includePath": [
         "${workspaceFolder}/src",
         "${workspaceFolder}/third_party",
+        "${workspaceFolder}/third_party/libretro",
+        "${workspaceFolder}/third_party/rcheevos/include",
+        "${workspaceFolder}/third_party/rcheevos/src",
         "/usr/include/SDL2",
         "${workspaceFolder}/cores/gambatte/libgambatte/src",
         "${workspaceFolder}/cores/gambatte/libgambatte/include",
@@ -46,6 +49,9 @@
       "includePath": [
         "${workspaceFolder}/src",
         "${workspaceFolder}/third_party",
+        "${workspaceFolder}/third_party/libretro",
+        "${workspaceFolder}/third_party/rcheevos/include",
+        "${workspaceFolder}/third_party/rcheevos/src",
         "${env:HOME}/.local/share/luwii/devkitpro/libogc/include",
         "${env:HOME}/.local/share/luwii/devkitpro/portlibs/wii/include",
         "${env:HOME}/.local/share/luwii/devkitpro/portlibs/ppc/include",
@@ -71,6 +77,9 @@
       "includePath": [
         "${workspaceFolder}/src",
         "${workspaceFolder}/third_party",
+        "${workspaceFolder}/third_party/libretro",
+        "${workspaceFolder}/third_party/rcheevos/include",
+        "${workspaceFolder}/third_party/rcheevos/src",
         "/usr/include/SDL2",
         "${workspaceFolder}/cores/gambatte/libgambatte/src",
         "${workspaceFolder}/cores/gambatte/libgambatte/include",

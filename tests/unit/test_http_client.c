@@ -520,11 +520,14 @@ static void test_queue(void)
 	CHECK(strstr(log_text, "hunter2") == NULL);
 	/* The queue is closed now. */
 	CHECK(!lw_http_queue_submit(&q, "http://h/", NULL, 0, NULL, on_done, NULL));
+	CHECK(lw_http_queue_is_closed(&q) && lw_http_queue_room(&q) == 0);
 
 	/* Full queue, and requests too long for a slot. */
 	CHECK(lw_http_queue_init(&q, &sync, &config));
+	CHECK(!lw_http_queue_is_closed(&q) && lw_http_queue_room(&q) == LW_HTTP_QUEUE_SLOTS);
 	for (i = 0; i < LW_HTTP_QUEUE_SLOTS; i++)
 		CHECK(lw_http_queue_submit(&q, "http://h/", NULL, 0, NULL, NULL, NULL));
+	CHECK(lw_http_queue_room(&q) == 0);
 	CHECK(!lw_http_queue_submit(&q, "http://h/", NULL, 0, NULL, NULL, NULL));
 	memset(long_url, 'a', sizeof long_url);
 	memcpy(long_url, "http://h/", 9);

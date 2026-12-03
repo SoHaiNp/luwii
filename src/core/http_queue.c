@@ -147,6 +147,29 @@ static void log_result(const struct lw_http_slot *s)
 		        (unsigned long)s->res.elapsed_ms);
 }
 
+size_t lw_http_queue_room(struct lw_http_queue *q)
+{
+	size_t i, n = 0;
+
+	lock(q);
+	if (!q->closed)
+		for (i = 0; i < LW_HTTP_QUEUE_SLOTS; i++)
+			if (q->slots[i].state == SLOT_FREE)
+				n++;
+	unlock(q);
+	return n;
+}
+
+bool lw_http_queue_is_closed(struct lw_http_queue *q)
+{
+	bool closed;
+
+	lock(q);
+	closed = q->closed;
+	unlock(q);
+	return closed;
+}
+
 size_t lw_http_queue_poll(struct lw_http_queue *q)
 {
 	struct lw_http_slot *s;

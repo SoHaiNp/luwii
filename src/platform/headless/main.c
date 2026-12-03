@@ -16,9 +16,11 @@
 #include <string.h>
 #include <time.h>
 
+#include "core/cheevos.h"
 #include "core/frontend.h"
 #include "core/log.h"
 #include "platform/common/cli.h"
+#include "platform/common/ra_account.h"
 
 #define MOD "run"
 #define MAX_FRAMES 10000000ul /* about 46 hours of emulated time at 60 fps */
@@ -200,6 +202,9 @@ static void usage(FILE *out)
 	        "  --option KEY=VAL    set a core option (repeatable; unknown keys or values fail)\n"
 	        "  --dump FILE.ppm     write the last frame as a PPM image\n"
 	        "  --system-dir DIR    directory for BIOS files (default: none)\n"
+	        "  --achievements      RetroAchievements on (casual; waits for login and the\n"
+	        "                      game's set before the first frame)\n"
+	        LW_RA_CLI_HELP
 	        LW_CLI_LOG_HELP);
 }
 
@@ -211,8 +216,9 @@ int main(int argc, char **argv)
 	struct lw_av_info av;
 	struct frame fr;
 	unsigned long frames = 300, hash_every = 0, i;
-	const char *rom = NULL, *dump = NULL, *log_spec = NULL;
+	const char *rom = NULL, *dump = NULL, *log_spec = NULL, *ra_login = NULL;
 	bool core_debug = false;
+	struct lw_ra_options ra;
 	void *data = NULL;
 	size_t size = 0;
 	int status = 1;
@@ -223,6 +229,7 @@ int main(int argc, char **argv)
 
 	memset(&config, 0, sizeof config);
 	memset(&fr, 0, sizeof fr);
+	memset(&ra, 0, sizeof ra);
 	for (a = 1; a < argc; a++) {
 		const char *arg = argv[a];
 		const char *val = a + 1 < argc ? argv[a + 1] : NULL;
@@ -232,6 +239,9 @@ int main(int argc, char **argv)
 			return 0;
 		} else if (strcmp(arg, "--core-debug") == 0) {
 			core_debug = true;
+			continue;
+		} else if (strcmp(arg, "--achievements") == 0) {
+			ra.enabled = true;
 			continue;
 		} else if (arg[0] != '-') {
 			if (rom) {
@@ -261,6 +271,12 @@ int main(int argc, char **argv)
 				return 2;
 		} else if (strcmp(arg, "--log-level") == 0) {
 			log_spec = val;
+		} else if (strcmp(arg, "--ra-login") == 0) {
+			ra_login = val;
+		} else if (strcmp(arg, "--ra-account") == 0) {
+			ra.account = val;
+		} else if (strcmp(arg, "--ra-host") == 0) {
+			ra.host = val;
 		} else if (strcmp(arg, "--dump") == 0) {
 			dump = val;
 		} else if (strcmp(arg, "--system-dir") == 0) {
@@ -271,7 +287,7 @@ int main(int argc, char **argv)
 			return 2;
 		}
 	}
-	if (!rom) {
+	if (!rom && !ra_login) {
 		usage(stderr);
 		return 2;
 	}
@@ -288,8 +304,16 @@ int main(int argc, char **argv)
 
 	if (!lw_frontend_init(&platform, &config))
 		return 1;
+	if (ra_login) {
+		status = lw_ra_login_command(ra_login, &ra, "Linux");
+		goto out;
+	}
 	if (!(data = lw_cli_read_file(rom, &size)) || !lw_frontend_load(rom, data, size))
 		goto out;
+	if (ra.enabled && lw_ra_start(&ra, "Linux")) {
+		lw_cheevos_load_game(rom, data, size);
+		lw_ra_wait_ready(15000);
+	}
 
 	/* Allocate once, outside the frame loop. */
 	lw_frontend_av_info(&av);
@@ -302,6 +326,8 @@ int main(int argc, char **argv)
 
 	for (i = 1; i <= frames; i++) {
 		lw_frontend_run_frame();
+		lw_cheevos_do_frame();
+		lw_cheevos_poll();
 		if (fr.too_big) {
 			LW_LOGE(MOD, "frame %lu is larger than the declared maximum %ux%u",
 			        i, av.max_width, av.max_height);
@@ -323,6 +349,7 @@ int main(int argc, char **argv)
 		goto out;
 	status = 0;
 out:
+	lw_ra_stop(5000);
 	lw_frontend_deinit();
 	free(fr.pixels);
 	free(data);

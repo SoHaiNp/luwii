@@ -15,12 +15,7 @@ Components used or planned, with their licenses. A component is listed under **I
 | libretro.h | frontend/core API, `third_party/libretro/libretro.h`, copied unmodified from libretro-common commit `ae22deb` (2026-11-21) | MIT (this header only) | https://github.com/libretro/libretro-common/blob/ae22debd425c33fe355ac2e51d9a140d7e8b3fa6/include/libretro.h |
 | dmg-acid2 v1.0 | Test ROM and reference image, `tests/roms/dmg-acid2/` (not linked into any binary) | MIT | https://github.com/mattcurrie/dmg-acid2 |
 | cgb-acid2 v1.1 | Test ROM and reference image, `tests/roms/cgb-acid2/` (not linked into any binary) | MIT | https://github.com/mattcurrie/cgb-acid2 |
-
-## Planned
-
-| Component | Used for | License | Source |
-|---|---|---|---|
-| rcheevos | RetroAchievements client logic | MIT | https://github.com/RetroAchievements/rcheevos |
+| rcheevos v12.5.0 | RetroAchievements client logic (`rc_client`, hashing, the libretro memory helpers), `third_party/rcheevos` submodule; built without the disc, encrypted-ROM and zip hashers | MIT | https://github.com/RetroAchievements/rcheevos |
 
 ## Combining licenses
 

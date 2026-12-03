@@ -98,6 +98,11 @@ bool lw_http_queue_submit(struct lw_http_queue *q, const char *url, const char *
                           size_t body_len, const char *content_type, lw_http_done_fn done,
                           void *done_user);
 
+/* Main thread: how many requests submit would accept now (free slots); 0
+ * when the queue is closed. */
+size_t lw_http_queue_room(struct lw_http_queue *q);
+bool lw_http_queue_is_closed(struct lw_http_queue *q);
+
 /* Main thread: calls the callbacks of finished requests, oldest first, and
  * logs each one. Never waits for the network, but the callbacks may do real
  * work (rc_client parses the answer): call it between frames, outside

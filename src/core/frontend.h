@@ -94,6 +94,10 @@ void lw_frontend_run_frame(void);
 /* Core memory (RETRO_MEMORY_SAVE_RAM, RETRO_MEMORY_SYSTEM_RAM, ...), for
  * rcheevos. NULL with *size 0 if the core does not expose it. */
 void *lw_frontend_memory(unsigned id, size_t *size);
+/* The memory map the core declared (RETRO_ENVIRONMENT_SET_MEMORY_MAPS), or
+ * NULL. The descriptors' pointers belong to the core. */
+struct retro_memory_map;
+const struct retro_memory_map *lw_frontend_memory_map(void);
 /* true if the core said it supports achievements (SET_SUPPORT_ACHIEVEMENTS). */
 bool lw_frontend_core_supports_achievements(void);
 void lw_frontend_unload(void);

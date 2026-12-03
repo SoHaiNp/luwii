@@ -81,6 +81,8 @@ It prints `frame <n> <hash> <w>x<h> <format>` for the hashed frames. The hash is
 
 `LUWII_IMAGE` selects another image (default: `devkitpro/devkitppc:latest`).
 
+The **achievements test** (`tests/cheevos_live.py`) runs both programs against a stand-in for the RetroAchievements server on 127.0.0.1, which speaks the same API with achievements made up for dmg-acid2 (no real achievement data), with `HOME` pointed at the output folder so a real stored account is never used. It checks a password login (the token saved with mode 0600, neither secret in any output), a wrong password, a session with the token (the game found by its hash, casual unlocks sent), unlocks whose first attempts fail (retried and sent before exit), twenty achievements earned in one frame (more requests than the HTTP queue holds), unlocks that never get through (a clean exit; under `make SANITIZE=1 test`, also without a leak), an unknown game, a refused token and an unreachable server (the game still runs), and the SDL2 program with and without `--no-achievements`. Achievements whose memory condition is false must never be sent: one compares a byte with the wrong letter, another the right bytes in the wrong byte order (2- and 4-byte reads); that shows the game's memory is really read, in the right order.
+
 ## Editor setup (VS Code)
 
 The Wii toolchain lives in the Docker image, so editors cannot see the Wii headers by default. Copy it out once (about 460 MB, outside the repository):
@@ -133,7 +135,17 @@ WII_IP=<wii-ip> tools/send-wii.sh spikes/m0-hello/m0-hello.dol
 
 ## RetroAchievements
 
-This is an **unofficial, unapproved** client. Until RetroAchievements approves it, the server treats it as an unknown client: login and **casual (softcore)** unlocks only, no hardcore. The client identifies itself with its own User-Agent and never with another emulator's. Development uses test accounts.
+This is an **unofficial, unapproved** client. Until RetroAchievements approves it, the server treats it as an unknown client: login and **casual (softcore)** unlocks only, no hardcore. The client identifies itself with its own User-Agent (`LuWii/<version> (<platform>) <core>/<version> rcheevos/<version>`) and never with another emulator's. Development uses test accounts.
+
+On Linux, log in once; the password is asked for in the terminal (not shown, never stored) and only the token is kept, in `~/.config/luwii/retroachievements.cfg` (mode 0600; delete it to log out):
+
+```sh
+build/linux/luwii-sdl2-gambatte --ra-login YourTestAccount
+build/linux/luwii-sdl2-gambatte roms/game.gb          # achievements on (casual) when logged in
+build/linux/luwii-sdl2-gambatte --no-achievements roms/game.gb
+```
+
+The connection is plain HTTP, as on the Wii (no TLS there): the **password** (once, at `--ra-login`) and then the token travel unencrypted, readable by anyone on the network path. Use a test account, not your main one, until TLS exists on Linux. In the SDL2 window, the title shows an unlock or the login result for a few seconds (not visible in full screen; a drawn popup is issue #42). Unlocks show in the log (`[ra  ] I Unlocked: ...`); an unlock that fails to send is retried, and the program waits up to 5 s for it on exit. `--log-level ra=debug,http=debug` shows every step, with the token redacted.
 
 ## Use of AI
 
