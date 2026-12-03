@@ -164,6 +164,8 @@ def main():
         ("GET:" + base + "/close", 200, CLOSE_BODY, "ok"),
         ("GET:" + base + "/slow", 200, SLOW_BODY, "ok"),
         ("GET:" + base + "/missing", 404, b"not found", "ok"),
+        # A token in the query: redacted in the worker's debug line too.
+        ("GET:" + base + "/missing?u=tester&t=fake-token-456", 404, b"not found", "ok"),
         ("POST:" + base + "/echo", 200, None, "ok"),
         ("GET:" + base + "/truncated", None, None, "connection closed before the response ended"),
         ("GET:" + refused, None, None, "could not connect"),
@@ -174,8 +176,11 @@ def main():
 
     started = time.monotonic()
     try:
+        # At debug level, so the worker thread logs too (under the log lock),
+        # and the redaction is checked on those lines as well.
         proc = subprocess.run([opts.bin, opts.out] + [c[0] for c in cases],
-                              capture_output=True, text=True, timeout=60)
+                              capture_output=True, text=True, timeout=60,
+                              env=dict(os.environ, LUWII_LOG="debug"))
     finally:
         stop_hanging.set()
         server.shutdown()
@@ -230,8 +235,8 @@ def main():
     # What the server received: our User-Agent and Connection: close, always.
     with seen_lock:
         requests = list(seen)
-    if len(requests) != 8:  # all but the refused and the https ones
-        problems.append("the server received %d requests, expected 8" % len(requests))
+    if len(requests) != len(cases) - 2:  # all but the refused and the https ones
+        problems.append("the server received %d requests, expected %d" % (len(requests), len(cases) - 2))
     for method, path, headers, _ in requests:
         if headers.get("User-Agent") != USER_AGENT:
             problems.append("%s %s: User-Agent %r" % (method, path, headers.get("User-Agent")))
@@ -253,6 +258,10 @@ def main():
         problems.append("the POST line is not in the log, redacted")
     if log.count("[http]") < len(cases):
         problems.append("expected a log line per request:\n" + log)
+    if "] D POST " + base + "/echo: started (worker)" not in log:
+        problems.append("no debug line from the worker thread for the POST")
+    if "] D GET " + base + "/missing?u=tester&t=[redacted]: started (worker)" not in log:
+        problems.append("no redacted debug line from the worker for the token in the query")
 
     if problems:
         print("http_live: FAILED")

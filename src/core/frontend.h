@@ -61,7 +61,6 @@ struct lw_frontend_config {
 	 * silently fall back to the default. */
 	const struct lw_option_setting *options;
 	size_t option_count;
-	bool log_core_debug; /* forward the core's RETRO_LOG_DEBUG lines */
 };
 
 struct lw_av_info {

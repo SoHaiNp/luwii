@@ -222,6 +222,13 @@ void lw_http_queue_run(struct lw_http_queue *q, const struct lw_net_ops *net)
 
 		/* A running slot belongs to the worker: the main thread only
 		 * looks at free and finished ones. */
+		/* Only with a log lock: this is the worker thread. */
+		if (lw_log_has_lock() && lw_log_enabled(MOD, 'D')) {
+			char url[LW_HTTP_QUEUE_URL_MAX];
+
+			lw_http_redact(url, sizeof url, s->url, strlen(s->url));
+			LW_LOGD(MOD, "%s %s: started (worker)", s->is_post ? "POST" : "GET", url);
+		}
 		memset(&req, 0, sizeof req);
 		req.url = s->url;
 		req.body = s->is_post ? s->body : NULL;

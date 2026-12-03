@@ -98,6 +98,10 @@ int main(int argc, char **argv)
 	}
 	out_dir = argv[1];
 	lw_log_init(now_ms, log_to_stderr, NULL);
+	if (!lw_log_set_levels(getenv("LUWII_LOG"))) {
+		fprintf(stderr, "bad LUWII_LOG\n");
+		return 2;
+	}
 	if (!lw_http_posix_start(&http, &config))
 		return 1;
 

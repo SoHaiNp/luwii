@@ -589,6 +589,43 @@ static void test_queue_nested(void)
 	CHECK(lw_http_queue_poll(&nested_q) == 0);
 }
 
+/* At debug level the worker logs, but only under a log lock. */
+static void fake_log_lock(void *user)
+{
+	(void)user;
+}
+
+static void test_worker_debug(void)
+{
+	static struct lw_http_queue q;
+	struct fake_sync fs;
+	struct lw_http_sync sync = make_sync(&fs, &q);
+	struct lw_http_config config = { "LuWii/0 (test)", 0, 0, 0 };
+	struct fake f;
+	struct lw_net_ops ops;
+	int pass;
+
+	for (pass = 0; pass < 2; pass++) {
+		log_text[0] = '\0';
+		lw_log_init(NULL, log_sink, NULL);
+		CHECK(lw_log_set_levels("http=debug"));
+		lw_log_set_lock(pass ? fake_log_lock : NULL, pass ? fake_log_lock : NULL, NULL);
+		CHECK(lw_http_queue_init(&q, &sync, &config));
+		CHECK(lw_http_queue_submit(&q, "http://h/x?u=Luiz&t=sekrit-token", NULL, 0, NULL, NULL, NULL));
+		fake_serve(&f, OK_11, strlen(OK_11));
+		ops = fake_ops(&f);
+		lw_http_queue_run(&q, &ops);
+		CHECK(lw_http_queue_poll(&q) == 1);
+		if (pass)
+			CHECK(strstr(log_text, "D GET http://h/x?u=Luiz&t=[redacted]: started (worker)") != NULL);
+		else
+			CHECK(strstr(log_text, "started (worker)") == NULL);
+		CHECK(strstr(log_text, "sekrit") == NULL);
+	}
+	lw_log_set_lock(NULL, NULL, NULL);
+	lw_log_init(NULL, NULL, NULL);
+}
+
 int main(void)
 {
 	test_get();
@@ -598,6 +635,7 @@ int main(void)
 	test_failures();
 	test_queue();
 	test_queue_nested();
+	test_worker_debug();
 	if (failures) {
 		fprintf(stderr, "test_http_client: %d check(s) failed\n", failures);
 		return 1;

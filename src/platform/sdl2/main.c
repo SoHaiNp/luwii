@@ -58,9 +58,10 @@ static void SDLCALL sdl_log(void *user, int category, SDL_LogPriority priority,
                             const char *message)
 {
 	(void)user, (void)category;
-	if (priority < SDL_LOG_PRIORITY_INFO)
+	if (priority < SDL_LOG_PRIORITY_DEBUG)
 		return;
-	lw_log("SDL", priority == SDL_LOG_PRIORITY_INFO ? 'I'
+	lw_log("SDL", priority == SDL_LOG_PRIORITY_DEBUG  ? 'D'
+	              : priority == SDL_LOG_PRIORITY_INFO ? 'I'
 	              : priority == SDL_LOG_PRIORITY_WARN ? 'W' : 'E', "%s", message);
 }
 
@@ -245,7 +246,7 @@ static void usage(FILE *out)
 	        "  --system-dir DIR    directory for BIOS files (default: none)\n"
 	        "  --no-audio          no sound; pace frames by timer\n"
 	        "  --audio-latency MS  audio queue target, 16-250 (default 64)\n"
-	        "  --core-debug        show the core's debug log lines\n"
+	        LW_CLI_LOG_HELP
 	        "for tests:\n"
 	        "  --frames N          quit after N frames\n"
 	        "  --fast              do not wait between frames\n"
@@ -265,7 +266,8 @@ int main(int argc, char **argv)
 	unsigned long scale = DEFAULT_SCALE, max_frames = 0, latency = LW_AUDIO_LATENCY_DEFAULT_MS;
 	unsigned long frame = 0;
 	bool fullscreen = false, use_audio = true, fast = false, running = true, audio_ok;
-	const char *rom = NULL, *shot = NULL;
+	const char *rom = NULL, *shot = NULL, *log_spec = NULL;
+	bool core_debug = false;
 	char title[256];
 	void *data = NULL;
 	size_t size = 0;
@@ -294,7 +296,7 @@ int main(int argc, char **argv)
 		} else if (strcmp(arg, "--fast") == 0) {
 			fast = true, takes_value = false;
 		} else if (strcmp(arg, "--core-debug") == 0) {
-			config.log_core_debug = true, takes_value = false;
+			core_debug = true, takes_value = false;
 		} else if (arg[0] != '-') {
 			if (rom) {
 				usage(stderr);
@@ -327,6 +329,8 @@ int main(int argc, char **argv)
 		} else if (strcmp(arg, "--option") == 0) {
 			if (!lw_cli_add_option(&options, val))
 				return 2;
+		} else if (strcmp(arg, "--log-level") == 0) {
+			log_spec = val;
 		} else if (strcmp(arg, "--system-dir") == 0) {
 			config.system_dir = val;
 		} else if (strcmp(arg, "--screenshot") == 0) {
@@ -341,6 +345,8 @@ int main(int argc, char **argv)
 		usage(stderr);
 		return 2;
 	}
+	if (!lw_cli_set_log_levels(log_spec, core_debug))
+		return 2;
 	if (shot && !max_frames) {
 		fprintf(stderr, "--screenshot needs --frames\n");
 		return 2;
@@ -349,6 +355,9 @@ int main(int argc, char **argv)
 	config.option_count = options.count;
 
 	SDL_LogSetOutputFunction(sdl_log, NULL);
+	/* SDL filters its own messages first (most categories: errors only). */
+	if (lw_log_enabled("SDL", 'D'))
+		SDL_LogSetAllPriority(SDL_LOG_PRIORITY_DEBUG);
 	/* Controller buttons by position, not by printed label (see input.c). */
 	SDL_SetHint(SDL_HINT_GAMECONTROLLER_USE_BUTTON_LABELS, "0");
 	/* Only video is required; audio (in lw_sdl_audio_open) and controllers

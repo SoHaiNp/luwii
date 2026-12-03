@@ -153,9 +153,7 @@ static void RETRO_CALLCONV core_log(enum retro_log_level level, const char *fmt,
 
 	switch (level) {
 	case RETRO_LOG_DEBUG:
-		if (!fe.config.log_core_debug)
-			return;
-		l = 'I';
+		l = 'D';
 		break;
 	case RETRO_LOG_INFO:
 		l = 'I';
@@ -272,6 +270,7 @@ static bool RETRO_CALLCONV environment(unsigned cmd, void *data)
 	case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_UPDATE_DISPLAY_CALLBACK:
 	case RETRO_ENVIRONMENT_SET_VARIABLE:
 	case RETRO_ENVIRONMENT_GET_LANGUAGE:
+		LW_LOGD(MOD, "environment command %u: not supported, the core falls back", cmd);
 		return false;
 
 	default: {

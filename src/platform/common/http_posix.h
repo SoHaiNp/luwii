@@ -20,7 +20,8 @@ struct lw_http_posix {
 /* The socket layer alone (also usable without the queue). */
 const struct lw_net_ops *lw_net_posix(void);
 
-/* Starts the worker thread. false (and a log line) on failure. */
+/* Starts the worker thread, after installing a log lock (the worker logs
+ * at debug level). false (and a log line) on failure. */
 bool lw_http_posix_start(struct lw_http_posix *h, const struct lw_http_config *config);
 /* Closes the queue, waits for the worker (a request in progress stops
  * within ~100 ms; name resolution cannot be interrupted) and delivers the

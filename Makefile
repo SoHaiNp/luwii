@@ -95,7 +95,7 @@ CORE_LIBS := $(LINUX_LIB) $(LINUX_COMMON_LIB)
 SDL2_CFLAGS := $(patsubst -I%,-isystem %,$(shell pkg-config --cflags sdl2 2>/dev/null))
 SDL2_LIBS   := $(shell pkg-config --libs sdl2 2>/dev/null)
 
-UNIT_TESTS := $(OUT)/test_audio_ring $(OUT)/test_http $(OUT)/test_http_client
+UNIT_TESTS := $(OUT)/test_audio_ring $(OUT)/test_log $(OUT)/test_http $(OUT)/test_http_client
 HTTP_LIVE  := $(OUT)/test_http_live
 HTTP_CORE_OBJ := $(patsubst %.c,$(OUT)/obj/%.o,src/core/http.c src/core/http_client.c \
                    src/core/http_queue.c src/core/log.c)
@@ -119,6 +119,9 @@ sdl2-check:
 	@pkg-config --exists sdl2 || { echo "SDL2 not found: install libsdl2-dev (Debian, Ubuntu, Pop!_OS)" >&2; exit 1; }
 
 $(OUT)/test_audio_ring: $(OUT)/obj/tests/unit/test_audio_ring.o $(OUT)/obj/src/core/audio_ring.o
+	$(CC) $(LINK_FLAGS) -o $@ $^
+
+$(OUT)/test_log: $(OUT)/obj/tests/unit/test_log.o $(OUT)/obj/src/core/log.o
 	$(CC) $(LINK_FLAGS) -o $@ $^
 
 $(OUT)/test_http: $(OUT)/obj/tests/unit/test_http.o $(OUT)/obj/src/core/http.o

@@ -202,6 +202,22 @@ const struct lw_net_ops *lw_net_posix(void)
 
 /* ---- worker thread ------------------------------------------------------- */
 
+/* The worker logs at debug level, so the log needs a lock from the first
+ * start on. Static: it outlives every start and stop. */
+static pthread_mutex_t log_mutex = PTHREAD_MUTEX_INITIALIZER;
+
+static void log_lock(void *user)
+{
+	(void)user;
+	pthread_mutex_lock(&log_mutex);
+}
+
+static void log_unlock(void *user)
+{
+	(void)user;
+	pthread_mutex_unlock(&log_mutex);
+}
+
 static void sync_lock(void *user)
 {
 	pthread_mutex_lock(&((struct lw_http_posix *)user)->mutex);
@@ -255,6 +271,7 @@ bool lw_http_posix_start(struct lw_http_posix *h, const struct lw_http_config *c
 		LW_LOGE(MOD, "could not create the HTTP lock");
 		return false;
 	}
+	lw_log_set_lock(log_lock, log_unlock, NULL);
 	if (pthread_create(&h->thread, NULL, worker, h) != 0) {
 		pthread_cond_destroy(&h->cond);
 		pthread_mutex_destroy(&h->mutex);
