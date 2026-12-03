@@ -1,8 +1,10 @@
 # Frontend builds. The Wii backend (a .dol) arrives with #11; for now the
 # Wii target only compiles src/core, to keep it portable.
 #
-#   make             Linux headless runner -> build/linux/luwii-headless-gambatte
-#   make test        build it and run the automated tests (tests/acid2.py)
+#   make             Linux programs -> build/linux/luwii-headless-gambatte (no
+#                    window, for tests) and build/linux/luwii-sdl2-gambatte
+#                    (window, sound, keyboard and controller; needs libsdl2-dev)
+#   make test        build them and run the automated tests
 #   make core-wii    compile src/core with devkitPPC (needs DEVKITPPC; from
 #                    the host: tools/build.sh . core-wii)
 #   make clean       remove build/linux and build/wii (not the core libraries)
@@ -23,21 +25,45 @@ CFLAGS   := -std=c99 -O2 -g $(WARNINGS) $(LUWII_CFLAGS)
 CPPFLAGS := -Isrc -Ithird_party -MMD -MP
 
 CORE_SRC     := $(wildcard src/core/*.c)
-HEADLESS_SRC := src/platform/headless/main.c
+CLI_SRC      := src/platform/common/cli.c
+HEADLESS_SRC := src/platform/headless/main.c $(CLI_SRC)
+SDL2_SRC     := $(wildcard src/platform/sdl2/*.c) $(CLI_SRC)
 
 # ---- Linux ---------------------------------------------------------------
 
 LINUX_BIN := build/linux/luwii-headless-$(CORE)
+SDL2_BIN  := build/linux/luwii-sdl2-$(CORE)
 LINUX_LIB := build/lib/linux/lib$(CORE)_libretro.a
 LINUX_COMMON_LIB := build/lib/linux/lib$(CORE)_libretro_common.a
 LINUX_OBJ := $(patsubst %.c,build/linux/obj/%.o,$(CORE_SRC) $(HEADLESS_SRC))
+SDL2_OBJ  := $(patsubst %.c,build/linux/obj/%.o,$(CORE_SRC) $(SDL2_SRC))
+CORE_LIBS := $(LINUX_LIB) $(LINUX_COMMON_LIB)
+
+# SDL2 headers as system headers (-isystem): their warnings are not ours.
+SDL2_CFLAGS := $(patsubst -I%,-isystem %,$(shell pkg-config --cflags sdl2 2>/dev/null))
+SDL2_LIBS   := $(shell pkg-config --libs sdl2 2>/dev/null)
+
+UNIT_TESTS := build/linux/test_audio_ring
 
 .PHONY: all test core-wii clean
-all: $(LINUX_BIN)
+all: $(LINUX_BIN) $(SDL2_BIN)
 
 # Linked with the C++ driver: the cores are C++ (libstdc++).
-$(LINUX_BIN): $(LINUX_OBJ) $(LINUX_LIB) $(LINUX_COMMON_LIB)
-	$(CXX) $(LUWII_CFLAGS) -o $@ $(LINUX_OBJ) $(LINUX_LIB) $(LINUX_COMMON_LIB) -lm
+$(LINUX_BIN): $(LINUX_OBJ) $(CORE_LIBS)
+	$(CXX) $(LUWII_CFLAGS) -o $@ $(LINUX_OBJ) $(CORE_LIBS) -lm
+
+$(SDL2_BIN): $(SDL2_OBJ) $(CORE_LIBS)
+	$(CXX) $(LUWII_CFLAGS) -o $@ $(SDL2_OBJ) $(CORE_LIBS) $(SDL2_LIBS) -lm
+
+build/linux/obj/src/platform/sdl2/%.o: CPPFLAGS += $(SDL2_CFLAGS)
+build/linux/obj/src/platform/sdl2/%.o: | sdl2-check
+
+.PHONY: sdl2-check
+sdl2-check:
+	@pkg-config --exists sdl2 || { echo "SDL2 not found: install libsdl2-dev (Debian, Ubuntu, Pop!_OS)" >&2; exit 1; }
+
+build/linux/test_audio_ring: build/linux/obj/tests/unit/test_audio_ring.o build/linux/obj/src/core/audio_ring.o
+	$(CC) $(LUWII_CFLAGS) -o $@ $^
 
 build/linux/obj/%.o: %.c
 	@mkdir -p $(dir $@)
@@ -47,8 +73,12 @@ build/linux/obj/%.o: %.c
 $(LINUX_LIB) $(LINUX_COMMON_LIB) &:
 	tools/build-core.sh $(CORE) linux
 
-test: $(LINUX_BIN)
-	python3 tests/acid2.py --runner $(LINUX_BIN)
+# The SDL2 check runs with SDL's dummy video and audio drivers: no window
+# opens and no sound plays; the picture goes through SDL's software renderer
+# and is read back from the window.
+test: $(LINUX_BIN) $(SDL2_BIN) $(UNIT_TESTS)
+	@for t in $(UNIT_TESTS); do $$t || exit 1; done
+	python3 tests/acid2.py --runner $(LINUX_BIN) --sdl2 $(SDL2_BIN)
 
 # ---- Wii (compile check of the platform-independent code) -----------------
 
@@ -66,4 +96,5 @@ build/wii/obj/%.o: %.c
 clean:
 	rm -rf build/linux build/wii
 
--include $(LINUX_OBJ:.o=.d) $(WII_OBJ:.o=.d)
+-include $(sort $(LINUX_OBJ:.o=.d) $(SDL2_OBJ:.o=.d) $(WII_OBJ:.o=.d)) \
+         build/linux/obj/tests/unit/test_audio_ring.d

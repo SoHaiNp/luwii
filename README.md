@@ -2,7 +2,7 @@
 
 A homebrew emulation hub for the Nintendo Wii with [RetroAchievements](https://retroachievements.org) support, built **without RetroArch**: our own frontend, libretro cores linked statically, and [`rcheevos`](https://github.com/RetroAchievements/rcheevos) for achievements.
 
-> **Status: pre-alpha.** Nothing here is playable yet. The frontend runs Gambatte without a window on Linux and passes the dmg-acid2 and cgb-acid2 picture tests; the SDL2 window (#5) and the Wii backend (M3) come next.
+> **Status: pre-alpha.** Game Boy and Game Boy Color games are playable **on Linux** (SDL2 window, sound, keyboard or controller), and the frontend passes the dmg-acid2 and cgb-acid2 picture tests. Nothing runs on the Wii yet: the Wii backend is milestone M3.
 
 ## Goals
 
@@ -41,16 +41,18 @@ git submodule update --init                 # third-party cores and libraries
 tools/build.sh spikes/m0-hello              # -> spikes/m0-hello/m0-hello.dol
 tools/build-core.sh gambatte wii            # -> build/lib/wii/libgambatte_libretro.a (+ _common.a)
 tools/build-core.sh gambatte linux          # -> build/lib/linux/libgambatte_libretro.a (+ _common.a)
-make                                        # -> build/linux/luwii-headless-gambatte
-make test                                   # picture tests (needs only Python 3)
+make                                        # -> build/linux/luwii-headless-gambatte, luwii-sdl2-gambatte
+make test                                   # unit and picture tests (Python 3, no extra packages)
 tools/build.sh . core-wii                   # compile src/core for the Wii (portability check)
 ```
 
 Cores are built out of tree, from a copy under `build/cores/`, so the submodules stay clean. Each core also yields `lib<core>_libretro_common.a`, the core's own copy of libretro-common: statically linked cores expect the frontend to provide it. The Linux build uses the host compiler; `LUWII_CFLAGS` adds flags such as sanitizers. `make` runs `tools/build-core.sh` when the core library is missing.
 
+`make` needs the SDL2 development files for the window program: `sudo apt install libsdl2-dev` (Debian, Ubuntu, Pop!_OS).
+
 ## Testing
 
-`make test` runs [dmg-acid2 and cgb-acid2](tests/roms/README.md) for 300 frames each through the headless runner and compares the last frame with the upstream reference images, pixel by pixel (5 bits per channel for CGB, shade index for DMG). Negative controls show the test can catch a difference: for each passing case, one pixel of the emulator frame is changed to another valid shade or colour and must be reported; and two runs change the colours on purpose and must not match. The ROMs and the reference images are checked against `tests/roms/SHA256SUMS` first. The emulator frames are written to `build/test-output/` as PNG files; CI uploads them as the `test-output` artifact.
+`make test` runs the unit tests (`tests/unit/`), then [dmg-acid2 and cgb-acid2](tests/roms/README.md) for 300 frames each through the headless runner and compares the last frame with the upstream reference images, pixel by pixel (5 bits per channel for CGB, shade index for DMG). Negative controls show the test can catch a difference: for each passing case, one pixel of the emulator frame is changed to another valid shade or colour and must be reported; and two runs change the colours on purpose and must not match. The ROMs and the reference images are checked against `tests/roms/SHA256SUMS` first. The same two ROMs then run in the SDL2 program with SDL's dummy video and audio drivers (no window opens; the picture goes through SDL's software renderer), in a 3x window and in full screen (1024x768 under the dummy driver, so a 5x picture with black bars). The test reads back the whole window, checks the bars are black and that every Game Boy pixel became a uniform square (with a negative control for that check), and compares the result with the references, so a wrong texture format, scaling or centring in the window fails too. Not covered: the XRGB8888 and 0RGB1555 texture formats (Gambatte uses RGB565) and GPU renderers such as OpenGL (checked by hand once, 0 differing pixels). The emulator frames are written to `build/test-output/` as PNG files; CI uploads them as the `test-output` artifact.
 
 The runner can also be used by hand:
 
@@ -75,6 +77,22 @@ Open the repository in VS Code and install the recommended extensions. `.vscode/
 
 ## Running
 
+**On Linux** (SDL2), with a ROM of your own in the git-ignored `roms/` folder:
+
+```sh
+build/linux/luwii-sdl2-gambatte roms/<game>.gb
+```
+
+| Keys | RetroPad | | Keys | |
+|---|---|---|---|---|
+| arrows | D-pad | | F11 | full screen |
+| X / Z | A / B | | Esc | quit |
+| S / A | X / Y (turbo A / B in Gambatte) | | | |
+| Enter / Right Shift or Backspace | Start / Select | | | |
+| Q / W | L / R | | | |
+
+These are RetroArch's default keys (plus Backspace as a second Select), by physical position: the same on US and ABNT2 keyboards. The first game controller found also works, mapped by button position on every pad, Nintendo layouts included: bottom button = B, right = A. The picture is scaled by whole multiples only (`--scale N`, default 4; the window can be resized), so pixels stay square and sharp. The emulation follows the audio clock: it waits whenever more than 64 ms of sound is queued (`--audio-latency`), and a timer at 105% of the game's frame rate keeps it from running fast when the core makes little sound. If the audio device stops taking sound for 250 ms, playback restarts; after three such stalls the sound is turned off. With `--no-audio`, or without a usable audio device, the timer alone paces the game. There is no vsync for now, so an occasional torn frame is possible. Battery saves are not written yet: progress is lost on exit. `--help` lists every option.
+
 **In Dolphin** (Flatpak `org.DolphinEmu.dolphin-emu`):
 
 ```sh
@@ -98,7 +116,7 @@ This is an **unofficial, unapproved** client. Until RetroAchievements approves i
 
 This project is developed with heavy assistance from AI coding agents (Claude Code). How changes are checked:
 
-- **CI** builds the Wii and Linux targets on every pull request, and `main` is protected: a pull request cannot be merged until CI passes. CI also runs the picture tests (`make test`) on Linux. Sanitizer builds are planned (#8).
+- **CI** builds the Wii and Linux targets on every pull request, and `main` is protected: a pull request cannot be merged until CI passes. CI also runs the unit and picture tests (`make test`) on Linux. Sanitizer builds are planned (#8).
 - **Independent AI review (project rule):** before a pull request is opened, a separate agent session, without the author's context, reviews the diff. Its findings and how each was handled are listed in the pull request. The reviewer is also an AI and may share the author's blind spots.
 - **Real runs:** changes that touch networking, the CPU cache, performance or other hardware-specific behavior are run in Dolphin, and are not considered done until they have also run on a real Wii. Each pull request says whether that happened; if not, a follow-up issue tracks the hardware test.
 - **The maintainer** reviews the scope, the decisions and the observed behavior described in each pull request, and merges every pull request. The maintainer is not a C/C++ expert, so line-by-line code review relies on the checks above.
