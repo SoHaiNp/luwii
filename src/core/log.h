@@ -74,6 +74,11 @@ void lw_log_set_lock(void (*lock)(void *user), void (*unlock)(void *user), void 
 /* true once a lock is installed: code that may run on a second thread
  * logs only then (the HTTP worker, for one). */
 bool lw_log_has_lock(void);
+/* Take and release the installed lock (nothing without one): for a sink
+ * that also does work outside lw_log (the Wii writes its buffered lines to
+ * the SD card between frames). Never call lw_log while holding it. */
+void lw_log_lock(void);
+void lw_log_unlock(void);
 
 /* Normal readers (the health overlay): copies up to max recent lines,
  * oldest first, into dst, under the lock. Returns how many. */

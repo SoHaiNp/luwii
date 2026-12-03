@@ -1,0 +1,56 @@
+/* The Wii's network: libogc's net_* calls under the shared HTTP client
+ * (core/http_client.h) and queue (core/http_queue.h), the Wii twin of
+ * platform/common/http_posix.h.
+ *
+ * lw_http_wii_start starts a worker thread (LWP, at a lower priority than
+ * the main thread, so it only runs while the main thread waits, e.g. for
+ * the next vertical blank). The worker first brings the network up
+ * (if_config: DHCP, as the console's settings say; this takes a second or
+ * more and is logged with its time), then runs the queue's requests:
+ *
+ *   - names through core/net_resolve.h (IPv4 literals without DNS, failed
+ *     lookups retried: the console's first ones fail);
+ *   - non-blocking sockets: connect polled in 100 ms steps (checking the
+ *     timeout and the queue's stop), each recv and send waits at most
+ *     50 ms; recv never asks for more than 48 KB (core/http_client.c);
+ *   - every step traced at debug level (module "net"): the network's
+ *     address and time to come up, each lookup, each connect's result.
+ *
+ * If the network does not come up, requests fail with "could not connect"
+ * (and the reason is logged once). The log lock is installed by start
+ * (LWP mutex); lw_http_wii_stop cancels what is left, joins the worker and
+ * shuts the network down.
+ */
+#ifndef LUWII_PLATFORM_WII_NET_H
+#define LUWII_PLATFORM_WII_NET_H
+
+#include <stdbool.h>
+
+#include <gccore.h>
+#include <ogc/cond.h>
+
+#include "core/http_queue.h"
+
+struct lw_http_wii {
+	struct lw_http_queue queue;
+	lwp_t thread;
+	mutex_t mutex;
+	cond_t cond;
+	bool running;
+};
+
+/* false (with a log line) if the settings are invalid or the thread could
+ * not start. */
+bool lw_http_wii_start(struct lw_http_wii *h, const struct lw_http_config *config);
+/* Cancels the waiting requests, waits for the worker (a request in progress
+ * stops within ~100 ms; bringing the network up or a DNS lookup cannot be
+ * interrupted), delivers the cancelled answers and shuts the network down.
+ * Nothing if not running. */
+void lw_http_wii_stop(struct lw_http_wii *h);
+
+/* The installed log lock (an LWP mutex), for code that writes the log's
+ * buffered lines itself (main.c). Installed on first use; safe to call
+ * before any thread starts. */
+void lw_wii_log_lock_install(void);
+
+#endif

@@ -196,6 +196,18 @@ bool lw_log_has_lock(void)
 	return log_lock != NULL;
 }
 
+void lw_log_lock(void)
+{
+	if (log_lock)
+		log_lock(log_lock_user);
+}
+
+void lw_log_unlock(void)
+{
+	if (log_unlock)
+		log_unlock(log_lock_user);
+}
+
 size_t lw_log_recent_copy(char (*dst)[LW_LOG_RECENT_WIDTH], size_t max)
 {
 	size_t i, n;

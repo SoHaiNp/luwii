@@ -3,21 +3,32 @@
 runs build/<platform>/test_http_live (tests/http_live.c) against it and
 checks every answer, what the server received and the client's log.
 
+On Linux (--bin) the program gets the requests as arguments. For the Wii
+(--wii build/wii/test_http_live.dol) it runs in Dolphin (the Flatpak, with
+the test profile of tests/dolphin.py): the requests go in a file on the
+virtual SD card, the answers and the log come back there. Dolphin passes
+the console's sockets to the PC's, so 127.0.0.1 is this machine; on top of
+the Linux checks, the Wii log must show the network coming up, a name
+looked up (localhost) and the connections traced.
+
 The server answers in each way the client must handle: Content-Length,
 chunked, until the connection closes, slowly, a 404, cut short, never. The
 cut-short, refused and never-answered requests must be reported as
 failures. Negative controls also show that the body comparison catches one
 wrong byte and that the log scan catches a password logged in the clear.
 
-Run by `make test`; by hand:
+Run by `make test` (Linux) and `make test-dolphin` (Wii); by hand:
 
     python3 tests/http_live.py --bin build/linux/test_http_live --out build/test-output/http
+    python3 tests/http_live.py --wii build/wii/test_http_live.dol --out build/test-output/http-wii
 
 Python standard library only. Nothing leaves the machine.
 """
 import argparse
 import json
 import os
+import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -25,7 +36,10 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-USER_AGENT = "LuWii/test (Linux) http-live/1"
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+USER_AGENTS = {"linux": "LuWii/test (Linux) http-live/1", "wii": "LuWii/test (Wii) http-live/1"}
+DOLPHIN_PROFILE = os.path.expanduser("~/.var/app/org.DolphinEmu.dolphin-emu/data/luwii-test")
+DOLPHIN_SECONDS = 90
 POST_BODY = b"r=login2&u=tester&p=fake-password-123&t=fake-token-456"
 JSON_TOKEN = "fake-json-token-789"
 SECRETS = ["fake-password-123", "fake-token-456", JSON_TOKEN]
@@ -141,11 +155,50 @@ def free_port():
     return port
 
 
+def run_linux(binary, out, requests):
+    """(exit status, result lines, log) of the Linux program."""
+    # At debug level, so the worker thread logs too (under the log lock),
+    # and the redaction is checked on those lines as well.
+    proc = subprocess.run([binary, out] + requests, capture_output=True, text=True, timeout=60,
+                          env=dict(os.environ, LUWII_LOG="debug"))
+    return proc.returncode, proc.stdout, proc.stderr
+
+
+def run_wii(dol, out, requests):
+    """(exit status, result lines, log) of the Wii program in Dolphin; the
+    bodies are copied from the virtual SD card to out."""
+    sd = os.path.join(DOLPHIN_PROFILE, "sd")
+    if os.path.isdir(sd):
+        shutil.rmtree(sd)
+    card = os.path.join(sd, "luwii-http")
+    os.makedirs(card)
+    with open(os.path.join(card, "requests.txt"), "w") as f:
+        f.write("\n".join(requests) + "\n")
+    proc = subprocess.run([os.path.join(REPO, "tools", "run-dolphin.sh"), dol, str(DOLPHIN_SECONDS)],
+                          capture_output=True, text=True, timeout=DOLPHIN_SECONDS + 60,
+                          env=dict(os.environ, LUWII_DOLPHIN_PROFILE=DOLPHIN_PROFILE))
+    status = proc.returncode
+    if "timed out" in proc.stderr:
+        status = "timed out (the program did not end)"
+    for name in os.listdir(card):
+        if name.endswith(".body"):
+            shutil.copy(os.path.join(card, name), out)
+
+    def read(name):
+        path = os.path.join(card, name)
+        return open(path, errors="replace").read() if os.path.exists(path) else ""
+    return status, read("results.txt"), read("client.log")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--bin", required=True, help="the test_http_live program")
+    which = ap.add_mutually_exclusive_group(required=True)
+    which.add_argument("--bin", help="the Linux test_http_live program")
+    which.add_argument("--wii", help="the Wii test_http_live.dol, run in Dolphin")
     ap.add_argument("--out", required=True, help="folder for the bodies and the log")
     opts = ap.parse_args()
+    platform = "wii" if opts.wii else "linux"
+    user_agent = USER_AGENTS[platform]
     os.makedirs(opts.out, exist_ok=True)
     for name in os.listdir(opts.out):
         if name.endswith(".body"):
@@ -154,12 +207,15 @@ def main():
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     server.daemon_threads = True
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    base = "http://127.0.0.1:%d" % server.server_address[1]
+    port = server.server_address[1]
+    base = "http://127.0.0.1:%d" % port
     refused = "http://127.0.0.1:%d/" % free_port()
 
     # (request argument, expected status or None, expected body or None, expected error)
     cases = [
         ("GET:" + base + "/length", 200, LENGTH_BODY, "ok"),
+        # A name: looked up (on the Wii with the retries of core/net_resolve).
+        ("GET:http://localhost:%d/length" % port, 200, LENGTH_BODY, "ok"),
         ("GET:" + base + "/chunked", 200, CHUNKED_BODY, "ok"),
         ("GET:" + base + "/close", 200, CLOSE_BODY, "ok"),
         ("GET:" + base + "/slow", 200, SLOW_BODY, "ok"),
@@ -176,24 +232,24 @@ def main():
 
     started = time.monotonic()
     try:
-        # At debug level, so the worker thread logs too (under the log lock),
-        # and the redaction is checked on those lines as well.
-        proc = subprocess.run([opts.bin, opts.out] + [c[0] for c in cases],
-                              capture_output=True, text=True, timeout=60,
-                              env=dict(os.environ, LUWII_LOG="debug"))
+        requests = [c[0] for c in cases]
+        if opts.wii:
+            status, results, log = run_wii(opts.wii, opts.out, requests)
+        else:
+            status, results, log = run_linux(opts.bin, opts.out, requests)
     finally:
         stop_hanging.set()
         server.shutdown()
     elapsed = time.monotonic() - started
     with open(os.path.join(opts.out, "client.log"), "w") as f:
-        f.write(proc.stderr)
+        f.write(log)
 
     problems = []
-    if proc.returncode != 0:
-        problems.append("test_http_live exited with %d:\n%s" % (proc.returncode, proc.stderr))
-    lines = proc.stdout.splitlines()
+    if status != 0:
+        problems.append("test_http_live exited with %s:\n%s" % (status, log[-3000:]))
+    lines = results.splitlines()
     if len(lines) != len(cases):
-        problems.append("expected %d result lines, got %d:\n%s" % (len(cases), len(lines), proc.stdout))
+        problems.append("expected %d result lines, got %d:\n%s" % (len(cases), len(lines), results))
         lines = []
 
     for i, (line, (arg, status, body, error)) in enumerate(zip(lines, cases)):
@@ -238,17 +294,21 @@ def main():
     if len(requests) != len(cases) - 2:  # all but the refused and the https ones
         problems.append("the server received %d requests, expected %d" % (len(requests), len(cases) - 2))
     for method, path, headers, _ in requests:
-        if headers.get("User-Agent") != USER_AGENT:
+        if headers.get("User-Agent") != user_agent:
             problems.append("%s %s: User-Agent %r" % (method, path, headers.get("User-Agent")))
         if headers.get("Connection", "").lower() != "close":
             problems.append("%s %s: Connection %r" % (method, path, headers.get("Connection")))
     if not hang_reached.is_set():
         problems.append("the held request never reached the server (stop did not cancel a transfer in progress)")
-    if elapsed > 20:
-        problems.append("took %.1f s: stopping did not cancel the held request quickly" % elapsed)
+    stopped = re.search(r"\] I stopped in (\d+) ms", log)
+    if not stopped:
+        problems.append("no 'stopped in' line in the log")
+    elif int(stopped.group(1)) > 1000:
+        problems.append("stopping took %s ms: the held request was not cancelled quickly" % stopped.group(1))
+    if elapsed > (DOLPHIN_SECONDS if opts.wii else 20):
+        problems.append("took %.1f s" % elapsed)
 
     # The log: one line per request, and no secret, from the request or the answer.
-    log = proc.stderr
     for secret in secrets_in(log):
         problems.append("the log shows a secret: %s" % secret)
     # Negative control: the scan catches a password logged in the clear.
@@ -262,6 +322,18 @@ def main():
         problems.append("no debug line from the worker thread for the POST")
     if "] D GET " + base + "/missing?u=tester&t=[redacted]: started (worker)" not in log:
         problems.append("no redacted debug line from the worker for the token in the query")
+    if opts.wii:
+        # The Wii layer's own trace (platform/wii/net.c).
+        if not re.search(r"\] I network up: \d+\.\d+\.\d+\.\d+, after \d+ ms", log):
+            problems.append("the log does not show the network coming up")
+        if not re.search(r"\] D connect 127\.0\.0\.1 \(127\.0\.0\.1:%d\): connected" % port, log):
+            problems.append("the log does not trace the connections")
+        if not re.search(r"\] D connect localhost \(127\.0\.0\.1:%d\): connected" % port, log):
+            problems.append("the log does not trace the connection to a name")
+        if not re.search(r"\] D localhost resolved \(\d+ ms\)", log):
+            problems.append("the log does not trace the name lookup")
+        if not re.search(r"\] D connect 127\.0\.0\.1 \(127\.0\.0\.1:\d+\): failed", log):
+            problems.append("the log does not trace the refused connection")
 
     if problems:
         print("http_live: FAILED")
