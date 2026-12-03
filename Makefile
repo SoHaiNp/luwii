@@ -13,7 +13,9 @@
 #                    tools/build.sh . wii)
 #   make core-wii    only compile src/core with devkitPPC (a portability check)
 #   make test-dolphin  run the Wii program in Dolphin (Flatpak) against the
-#                    acid2 references; local only, not in CI (tests/dolphin.py)
+#                    acid2 references, and the Wii HTTP client against the
+#                    local test server; local only, not in CI
+#                    (tests/dolphin.py, tests/http_live.py --wii)
 #   make SANITIZE=1  the same programs (and `make SANITIZE=1 test`) with
 #                    AddressSanitizer and UndefinedBehaviorSanitizer, the core
 #                    included, in build/linux-san/: any memory error or
@@ -115,7 +117,8 @@ SDL2_CFLAGS := $(patsubst -I%,-isystem %,$(shell pkg-config --cflags sdl2 2>/dev
 SDL2_LIBS   := $(shell pkg-config --libs sdl2 2>/dev/null)
 
 UNIT_TESTS := $(OUT)/test_audio_ring $(OUT)/test_log $(OUT)/test_http $(OUT)/test_http_client \
-              $(OUT)/test_pace $(OUT)/test_tile $(OUT)/test_args $(OUT)/test_cc_resampler
+              $(OUT)/test_pace $(OUT)/test_tile $(OUT)/test_args $(OUT)/test_cc_resampler \
+              $(OUT)/test_net_resolve
 
 # Files of ours that tools/build-core.sh copies over the core's own (see
 # cores/overrides/), and the submodule's checked-out commit: the core is
@@ -162,6 +165,10 @@ $(OUT)/test_osd: $(OUT)/obj/tests/unit/test_osd.o $(OUT)/obj/src/core/osd.o $(OU
 
 $(OUT)/test_pace: $(OUT)/obj/tests/unit/test_pace.o $(OUT)/obj/src/core/pace.o
 	$(CC) $(LINK_FLAGS) -o $@ $^ -lm
+
+$(OUT)/test_net_resolve: $(OUT)/obj/tests/unit/test_net_resolve.o $(OUT)/obj/src/core/net_resolve.o \
+  $(OUT)/obj/src/core/log.o
+	$(CC) $(LINK_FLAGS) -o $@ $^
 
 # Our replacement for Gambatte's GPL-3.0 cc_resampler.c (THIRD_PARTY.md).
 CC_RESAMPLER := cores/overrides/gambatte/libgambatte/libretro/cc_resampler.c
@@ -236,9 +243,15 @@ WII_AR    := $(DEVKITPPC)/bin/powerpc-eabi-ar
 WII_FLAGS := -DGEKKO -mrvl -mcpu=750 -meabi -mhard-float
 WII_OBJ   := $(patsubst %.c,build/wii/obj/%.o,$(CORE_SRC))
 WII_RC_OBJ := $(patsubst %.c,build/wii/obj/%.o,$(RC_SRC))
-# The platform: src/platform/wii and the argument helpers (cli.c).
-WII_PLAT_SRC := $(wildcard src/platform/wii/*.c) src/platform/common/cli.c
+# The platform: src/platform/wii and the argument helpers (cli.c). The
+# network (net.c) is not in the hub yet (achievements on the Wii will bring
+# it): only the live HTTP test links it for now.
+WII_NET_SRC  := src/platform/wii/net.c
+WII_PLAT_SRC := $(filter-out $(WII_NET_SRC),$(wildcard src/platform/wii/*.c)) src/platform/common/cli.c
 WII_PLAT_OBJ := $(patsubst %.c,build/wii/obj/%.o,$(WII_PLAT_SRC))
+WII_NET_OBJ  := $(patsubst %.c,build/wii/obj/%.o,$(WII_NET_SRC))
+# tests/http_live.c for the Wii, run in Dolphin by tests/http_live.py --wii.
+WII_HTTP_TEST := build/wii/test_http_live.dol
 # src/core as a library: only the modules the program uses are linked (no
 # achievements or network yet: #12).
 WII_CORE_A := build/wii/libluwii_core.a
@@ -251,7 +264,7 @@ WII_SYSLIBS := -L$(DEVKITPRO)/libogc/lib/wii -laesnd -lfat -lwiiuse -lbte -logc 
 
 core-wii: $(WII_OBJ) $(WII_RC_OBJ)
 
-wii: $(WII_DOL) $(WII_APP)/boot.dol $(WII_APP)/meta.xml wii-licenses wii-source
+wii: $(WII_DOL) $(WII_APP)/boot.dol $(WII_APP)/meta.xml wii-licenses wii-source $(WII_HTTP_TEST)
 
 # Everything shipped with the .dol must carry these (see licenses/README.txt
 # and THIRD_PARTY.md, #50). SOURCE.txt names the commit, the submodules and
@@ -291,7 +304,7 @@ else
 	@echo "not a git checkout: no source archive made" >&2
 endif
 
-build/wii/obj/src/platform/wii/%.o: CPPFLAGS += -isystem $(DEVKITPRO)/libogc/include
+build/wii/obj/src/platform/wii/%.o build/wii/obj/tests/%.o: CPPFLAGS += -isystem $(DEVKITPRO)/libogc/include
 
 $(WII_CORE_A): $(WII_OBJ)
 	rm -f $@ && $(WII_AR) rcs $@ $^
@@ -307,6 +320,12 @@ $(WII_ELF): $(WII_PLAT_OBJ) $(WII_CORE_A) $(WII_LIB) $(WII_COMMON_LIB)
 $(WII_DOL): $(WII_ELF)
 	$(DEVKITPRO)/tools/bin/elf2dol $< $@
 
+$(WII_HTTP_TEST:.dol=.elf): build/wii/obj/tests/http_live.o $(WII_NET_OBJ) $(WII_CORE_A)
+	$(WII_CC) $(WII_FLAGS) -Wl,-Map,$@.map -o $@ $^ -L$(DEVKITPRO)/libogc/lib/wii -lfat -logc -lm
+
+$(WII_HTTP_TEST): $(WII_HTTP_TEST:.dol=.elf)
+	$(DEVKITPRO)/tools/bin/elf2dol $< $@
+
 $(WII_APP)/boot.dol: $(WII_DOL)
 	@mkdir -p $(dir $@)
 	cp $< $@
@@ -320,6 +339,7 @@ $(WII_APP)/meta.xml: dist/wii/meta.xml
 test-dolphin: $(LINUX_BIN)
 	tools/build.sh . wii
 	python3 tests/dolphin.py --dol $(WII_DOL) --runner $(LINUX_BIN) --out $(TEST_OUT)/dolphin
+	python3 tests/http_live.py --wii $(WII_HTTP_TEST) --out $(TEST_OUT)/http-wii
 
 build/wii/obj/$(RC_DIR)/%.o: $(RC_DIR)/%.c
 	@test -n "$(DEVKITPPC)" || { echo "DEVKITPPC is not set (use: tools/build.sh . core-wii)" >&2; exit 1; }
@@ -339,4 +359,5 @@ clean:
                 $(HTTP_CORE_OBJ:.o=.d) \
                 $(RC_OBJ:.o=.d) $(WII_RC_OBJ:.o=.d)) \
          $(wildcard $(OUT)/obj/tests/*.d $(OUT)/obj/tests/unit/*.d \
-                    $(OUT)/obj/src/platform/common/http_posix.d $(OUT)/obj/src/platform/wii/*.d)
+                    $(OUT)/obj/src/platform/common/http_posix.d $(OUT)/obj/src/platform/wii/*.d \
+                    build/wii/obj/tests/*.d $(WII_NET_OBJ:.o=.d))

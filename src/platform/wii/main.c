@@ -73,14 +73,23 @@ static uint32_t clock_ms(void)
 }
 
 /* Before the log file is open, lines wait (the first ones are kept if the
- * buffer fills). */
-static void log_flush(void)
+ * buffer fills). The caller holds the log lock: log_sink is called with it
+ * (core/log.c), and log_flush takes it, since another thread (the network
+ * worker, platform/wii/net.c) may be adding lines meanwhile. */
+static void log_flush_locked(void)
 {
 	if (!log_file || !log_used)
 		return;
 	fwrite(log_buffer, 1, log_used, log_file);
 	fflush(log_file);
 	log_used = 0;
+}
+
+static void log_flush(void)
+{
+	lw_log_lock();
+	log_flush_locked();
+	lw_log_unlock();
 }
 
 /* The level letter of a line from core/log.c: "[  12 ms] [mod ] E text". */
@@ -99,14 +108,14 @@ static void log_sink(void *user, const char *line)
 	(void)user;
 	SYS_Report("%s\n", line);
 	if (len + 1 > sizeof log_buffer - log_used)
-		log_flush();
+		log_flush_locked();
 	if (len + 1 <= sizeof log_buffer - log_used) {
 		memcpy(log_buffer + log_used, line, len);
 		log_buffer[log_used + len] = '\n';
 		log_used += len + 1;
 	}
 	if (line_level(line) == 'E')
-		log_flush();
+		log_flush_locked();
 }
 
 static void on_reset(u32 irq, void *ctx)
@@ -486,10 +495,12 @@ out:
 out_log:
 	if (power_pressed)
 		LW_LOGI(MOD, "power button: turning the Wii off");
-	log_flush();
+	lw_log_lock();
+	log_flush_locked();
 	if (log_file)
 		fclose(log_file);
 	log_file = NULL;
+	lw_log_unlock();
 	if (power_pressed)
 		SYS_ResetSystem(SYS_POWEROFF, 0, 0);
 	return status;
