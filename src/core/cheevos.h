@@ -64,7 +64,8 @@ struct lw_cheevos_message {
 struct lw_cheevos_hooks {
 	void *user;
 	/* A short message for the player, also logged; lw_osd_push_cheevos
-	 * shows it on screen. May be NULL. */
+	 * shows it on screen. msg and its strings are valid during the call
+	 * only (copy what is kept). May be NULL. */
 	void (*note)(void *user, const struct lw_cheevos_message *msg);
 	/* After a password login: the token to keep for the next logins. May
 	 * be NULL. Never log it. */

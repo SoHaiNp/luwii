@@ -20,6 +20,7 @@
 #define HEADING_Y 10
 #define TEXT_Y 36
 #define MIN_BOX_W 120
+#define COMPACT_H 30
 
 /* The Castlevania palette of the prototype (NES colours). */
 #define COLOR_PANEL 0xFF1A0A06u
@@ -37,9 +38,11 @@ struct note {
 };
 
 static struct {
+	/* Waiting notes, in the order they will show: unlocks first, then the
+	 * rest, each in arrival order. */
 	struct note queue[LW_OSD_QUEUE];
-	size_t head, count;   /* waiting notes, oldest at head */
-	unsigned more;        /* notes refused while the queue was full */
+	size_t count;
+	unsigned more;        /* notes dropped while the queue was full */
 	struct note current;
 	bool showing;
 	uint32_t shown_at;
@@ -122,13 +125,25 @@ void lw_osd_reset(void)
 void lw_osd_push(enum lw_osd_kind kind, const char *heading, const char *text, const char *tail)
 {
 	struct note *n;
+	size_t at, i;
 
 	if (osd.count == LW_OSD_QUEUE) {
+		/* Full: an unlock takes the place of the newest other note (in the
+		 * log anyway); otherwise the new note is dropped. Both counted. */
 		osd.more++;
-		return;
+		if (kind != LW_OSD_UNLOCK || osd.queue[osd.count - 1].kind == LW_OSD_UNLOCK)
+			return;
+		osd.count--;
 	}
-	n = &osd.queue[(osd.head + osd.count) % LW_OSD_QUEUE];
+	/* Unlocks go after the waiting unlocks, before every other note. */
+	at = osd.count;
+	if (kind == LW_OSD_UNLOCK)
+		for (at = 0; at < osd.count && osd.queue[at].kind == LW_OSD_UNLOCK; at++)
+			;
+	for (i = osd.count; i > at; i--)
+		osd.queue[i] = osd.queue[i - 1];
 	osd.count++;
+	n = &osd.queue[at];
 	memset(n, 0, sizeof *n);
 	n->kind = kind;
 	n->has_heading = heading != NULL;
@@ -143,7 +158,7 @@ void lw_osd_push_cheevos(const struct lw_cheevos_message *msg)
 
 	switch (msg->kind) {
 	case LW_CHEEVOS_NOTE_UNLOCK:
-		snprintf(tail, sizeof tail, "(%u pts)", msg->points);
+		snprintf(tail, sizeof tail, msg->points == 1 ? "(%u pt)" : "(%u pts)", msg->points);
 		lw_osd_push(LW_OSD_UNLOCK, "Achievement unlocked", msg->title ? msg->title : msg->text,
 		            tail);
 		break;
@@ -159,15 +174,17 @@ void lw_osd_push_cheevos(const struct lw_cheevos_message *msg)
 /* Takes the next note, if any; true if one is now showing. */
 static bool next_note(void)
 {
+	size_t i;
+
 	if (osd.count) {
-		osd.current = osd.queue[osd.head];
-		osd.head = (osd.head + 1) % LW_OSD_QUEUE;
+		osd.current = osd.queue[0];
 		osd.count--;
+		for (i = 0; i < osd.count; i++)
+			osd.queue[i] = osd.queue[i + 1];
 	} else if (osd.more) {
 		memset(&osd.current, 0, sizeof osd.current);
 		osd.current.kind = LW_OSD_INFO;
-		snprintf(osd.current.text, sizeof osd.current.text, "... and %u more (see the log)",
-		         osd.more);
+		snprintf(osd.current.text, sizeof osd.current.text, "... and %u more", osd.more);
 		osd.more = 0;
 	} else {
 		osd.showing = false;
@@ -180,8 +197,14 @@ static bool next_note(void)
 bool lw_osd_update(uint32_t now_ms)
 {
 	bool was_showing = osd.showing;
+	uint32_t shown = now_ms - osd.shown_at;
 
-	if (osd.showing && (uint32_t)(now_ms - osd.shown_at) < LW_OSD_SHOW_MS)
+	/* An unlock waiting cuts an information note short (after a moment,
+	 * so it can be seen): the unlock is what the player plays for. */
+	bool cut = osd.showing && osd.current.kind == LW_OSD_INFO && osd.count &&
+	           osd.queue[0].kind == LW_OSD_UNLOCK && shown >= LW_OSD_MIN_MS;
+
+	if (osd.showing && shown < LW_OSD_SHOW_MS && !cut)
 		return false;
 	if (next_note()) {
 		osd.shown_at = now_ms;
@@ -195,27 +218,47 @@ bool lw_osd_showing(void)
 	return osd.showing;
 }
 
+/* The scale for a screen: whole steps of 640x480, at least 1. */
+static int scale_for(int screen_w, int screen_h)
+{
+	int s = screen_w / BASE_W < screen_h / BASE_H ? screen_w / BASE_W : screen_h / BASE_H;
+
+	return s < 1 ? 1 : s;
+}
+
+void lw_osd_max_box(int screen_w, int screen_h, int *w, int *h)
+{
+	int s = scale_for(screen_w, screen_h);
+
+	*w = BOX_W * s;
+	*h = BOX_H * s;
+}
+
 bool lw_osd_layout(int screen_w, int screen_h, struct lw_osd_box *box)
 {
 	int s, mx, my;
 
 	if (!osd.showing || screen_w <= 0 || screen_h <= 0)
 		return false;
-	s = screen_w / BASE_W < screen_h / BASE_H ? screen_w / BASE_W : screen_h / BASE_H;
-	if (s < 1)
-		s = 1;
+	s = scale_for(screen_w, screen_h);
 	mx = MARGIN_X * s;
 	my = MARGIN_Y * s;
-	/* Narrow screens (a small window): margins shrink with the screen. */
+	/* Small screens (a small window): margins shrink with the screen. */
 	if (screen_w < BASE_W)
 		mx = screen_w * MARGIN_X / BASE_W;
 	if (screen_h < BASE_H)
 		my = screen_h * MARGIN_Y / BASE_H;
 	box->scale = s;
+	box->compact = false;
 	box->w = BOX_W * s;
 	box->h = BOX_H * s;
-	if (box->w > screen_w - 2 * mx)
+	if (box->w > screen_w - 2 * mx) {
+		/* Narrower than the prototype's box: one line only (the heading
+		 * goes), so it covers less of the game. */
 		box->w = screen_w - 2 * mx;
+		box->h = COMPACT_H * s;
+		box->compact = true;
+	}
 	if (box->w < MIN_BOX_W * s || box->h > screen_h - 2 * my)
 		return false;
 	box->x = mx;
@@ -325,7 +368,7 @@ void lw_osd_draw(uint32_t *pixels, size_t pitch, const struct lw_osd_box *box)
 		}
 	if (!osd.showing)
 		return;
-	if (n->has_heading) {
+	if (n->has_heading && !box->compact) {
 		draw_line(pixels, pitch, box, PAD_X * s, HEADING_Y * s, n->heading, "", max_chars,
 		          COLOR_GOLD);
 		draw_line(pixels, pitch, box, PAD_X * s, TEXT_Y * s, n->text, n->tail, max_chars,

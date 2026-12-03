@@ -60,6 +60,21 @@ static void show(enum lw_osd_kind kind, const char *heading, const char *text, c
 	lw_osd_update(0);
 }
 
+/* The current note looks exactly like this one shown alone, on 640x480.
+ * Replaces the queue with that one note: use at the end of a sequence. */
+static bool same_as(enum lw_osd_kind kind, const char *heading, const char *text, const char *tail)
+{
+	struct lw_osd_box a, b;
+
+	if (!render(pix, 640, 480, &a))
+		return false;
+	lw_osd_reset();
+	lw_osd_push(kind, heading, text, tail);
+	lw_osd_update(0);
+	return render(other, 640, 480, &b) && a.w == b.w && a.h == b.h &&
+	       memcmp(pix, other, sizeof(uint32_t) * (size_t)(a.w * a.h)) == 0;
+}
+
 /* The drawn box as PPM, on a stand-in colour for the game picture where it
  * is transparent (the rounded corners). */
 static bool write_ppm(const char *path, const uint32_t *buf, const struct lw_osd_box *box)
@@ -131,18 +146,66 @@ int main(int argc, char **argv)
 		return 2;
 	}
 
-	/* The queue: in order, LW_OSD_SHOW_MS each, then nothing. */
+	/* The queue: in order, LW_OSD_SHOW_MS each, then nothing; across the
+	 * clock's wrap (the first note's end falls after it). */
+	{
+		const uint32_t t0 = 0xFFFFFFFFu - 100;
+		const char *order[] = { "one", "two", "three" };
+
+		for (i = 0; i < 3; i++) {
+			lw_osd_reset();
+			lw_osd_push(LW_OSD_INFO, NULL, "one", NULL);
+			lw_osd_push(LW_OSD_INFO, NULL, "two", NULL);
+			lw_osd_push(LW_OSD_INFO, NULL, "three", NULL);
+			CHECK(lw_osd_update(t0));
+			if (i >= 1)
+				CHECK(!lw_osd_update(t0 + LW_OSD_SHOW_MS - 1) && lw_osd_update(t0 + LW_OSD_SHOW_MS));
+			if (i >= 2)
+				CHECK(!lw_osd_update(t0 + 2 * LW_OSD_SHOW_MS - 1) &&
+				      lw_osd_update(t0 + 2 * LW_OSD_SHOW_MS));
+			CHECK(lw_osd_showing() && same_as(LW_OSD_INFO, NULL, order[i], NULL));
+		}
+		lw_osd_reset();
+		lw_osd_push(LW_OSD_INFO, NULL, "one", NULL);
+		CHECK(lw_osd_update(t0) && lw_osd_showing());
+		CHECK(!lw_osd_update(t0 + LW_OSD_SHOW_MS - 1) && lw_osd_showing());
+		CHECK(lw_osd_update(t0 + LW_OSD_SHOW_MS) && !lw_osd_showing());
+		CHECK(!lw_osd_update(t0 + 2 * LW_OSD_SHOW_MS) && !lw_osd_showing());
+		CHECK(!lw_osd_layout(640, 480, &box)); /* nothing to lay out */
+	}
+
+	/* Unlocks first: ahead of waiting notes, and cutting an information
+	 * note short after LW_OSD_MIN_MS (not a problem note). */
 	lw_osd_reset();
-	CHECK(!lw_osd_update(100) && !lw_osd_showing());
-	lw_osd_push(LW_OSD_INFO, NULL, "one", NULL);
-	lw_osd_push(LW_OSD_INFO, NULL, "two", NULL);
-	CHECK(lw_osd_update(0xFFFFF000u) && lw_osd_showing()); /* near the clock's wrap */
-	CHECK(!lw_osd_update(0xFFFFF000u + LW_OSD_SHOW_MS - 1));
-	CHECK(lw_osd_update(0xFFFFF000u + LW_OSD_SHOW_MS) && lw_osd_showing());
-	CHECK(!lw_osd_update(0xFFFFF000u + 2 * LW_OSD_SHOW_MS - 1));
-	CHECK(lw_osd_update(0xFFFFF000u + 2 * LW_OSD_SHOW_MS) && !lw_osd_showing());
-	CHECK(!lw_osd_update(0xFFFFF000u + 3 * LW_OSD_SHOW_MS) && !lw_osd_showing());
-	CHECK(!lw_osd_layout(640, 480, &box)); /* nothing to lay out */
+	lw_osd_push(LW_OSD_INFO, NULL, "info", NULL);
+	CHECK(lw_osd_update(0));
+	lw_osd_push(LW_OSD_PROBLEM, NULL, "problem", NULL);
+	lw_osd_push(LW_OSD_UNLOCK, NULL, "u1", NULL);
+	lw_osd_push(LW_OSD_UNLOCK, NULL, "u2", NULL);
+	CHECK(!lw_osd_update(LW_OSD_MIN_MS - 1));
+	CHECK(lw_osd_update(LW_OSD_MIN_MS) && same_as(LW_OSD_UNLOCK, NULL, "u1", NULL));
+	lw_osd_reset();
+	lw_osd_push(LW_OSD_INFO, NULL, "info", NULL);
+	lw_osd_update(0);
+	lw_osd_push(LW_OSD_PROBLEM, NULL, "problem", NULL);
+	lw_osd_push(LW_OSD_UNLOCK, NULL, "u1", NULL);
+	lw_osd_push(LW_OSD_UNLOCK, NULL, "u2", NULL);
+	lw_osd_update(LW_OSD_MIN_MS);
+	CHECK(lw_osd_update(LW_OSD_MIN_MS + LW_OSD_SHOW_MS) && same_as(LW_OSD_UNLOCK, NULL, "u2", NULL));
+	lw_osd_reset();
+	lw_osd_push(LW_OSD_INFO, NULL, "info", NULL);
+	lw_osd_update(0);
+	lw_osd_push(LW_OSD_PROBLEM, NULL, "problem", NULL);
+	lw_osd_push(LW_OSD_UNLOCK, NULL, "u1", NULL);
+	lw_osd_update(LW_OSD_MIN_MS);
+	CHECK(lw_osd_update(LW_OSD_MIN_MS + LW_OSD_SHOW_MS) &&
+	      same_as(LW_OSD_PROBLEM, NULL, "problem", NULL));
+	lw_osd_reset();
+	lw_osd_push(LW_OSD_PROBLEM, NULL, "problem", NULL);
+	lw_osd_update(0);
+	lw_osd_push(LW_OSD_UNLOCK, NULL, "u1", NULL);
+	CHECK(!lw_osd_update(LW_OSD_SHOW_MS - 1)); /* a problem is not cut */
+	CHECK(lw_osd_update(LW_OSD_SHOW_MS) && same_as(LW_OSD_UNLOCK, NULL, "u1", NULL));
 
 	/* A full queue: the rest summed up in one last note. */
 	lw_osd_reset();
@@ -152,10 +215,27 @@ int main(int argc, char **argv)
 		CHECK(lw_osd_update((uint32_t)i * LW_OSD_SHOW_MS));
 		CHECK(lw_osd_showing());
 	}
-	CHECK(render(pix, 640, 480, &box));
-	show(LW_OSD_INFO, NULL, "... and 3 more (see the log)", NULL);
-	CHECK(render(other, 640, 480, &b2));
-	CHECK(memcmp(pix, other, sizeof(uint32_t) * (size_t)(box.w * box.h)) == 0);
+	CHECK(same_as(LW_OSD_INFO, NULL, "... and 3 more", NULL));
+	/* Full of other notes: an unlock takes the newest one's place. */
+	lw_osd_reset();
+	for (i = 0; i < LW_OSD_QUEUE; i++)
+		lw_osd_push(LW_OSD_PROBLEM, NULL, i == LW_OSD_QUEUE - 1 ? "newest" : "old", NULL);
+	lw_osd_push(LW_OSD_UNLOCK, NULL, "unlock", NULL);
+	CHECK(lw_osd_update(0) && same_as(LW_OSD_UNLOCK, NULL, "unlock", NULL));
+	lw_osd_reset();
+	for (i = 0; i < LW_OSD_QUEUE; i++)
+		lw_osd_push(LW_OSD_PROBLEM, NULL, i == LW_OSD_QUEUE - 1 ? "newest" : "old", NULL);
+	lw_osd_push(LW_OSD_UNLOCK, NULL, "unlock", NULL);
+	for (i = 0; i < LW_OSD_QUEUE; i++)
+		lw_osd_update((uint32_t)i * LW_OSD_SHOW_MS);
+	CHECK(same_as(LW_OSD_PROBLEM, NULL, "old", NULL)); /* the 8th: an old one, not "newest" */
+	lw_osd_reset();
+	for (i = 0; i < LW_OSD_QUEUE; i++)
+		lw_osd_push(LW_OSD_PROBLEM, NULL, "old", NULL);
+	lw_osd_push(LW_OSD_UNLOCK, NULL, "unlock", NULL);
+	for (i = 0; i <= LW_OSD_QUEUE; i++)
+		lw_osd_update((uint32_t)i * LW_OSD_SHOW_MS);
+	CHECK(same_as(LW_OSD_INFO, NULL, "... and 1 more", NULL));
 
 	/* Layout, as in the prototype on 640x480: 300x66, 40 from the left,
 	 * 32 from the bottom. */
@@ -167,8 +247,20 @@ int main(int argc, char **argv)
 	CHECK(lw_osd_layout(1280, 960, &box));
 	CHECK(box.x == 80 && box.y == 960 - 64 - 132 && box.w == 600 && box.h == 132 && box.scale == 2);
 	CHECK(lw_osd_layout(1920, 1080, &box) && box.scale == 2); /* 16:9: by the height */
-	CHECK(lw_osd_layout(160, 144, &box)); /* the smallest window: narrower */
-	CHECK(box.x == 10 && box.w == 140 && box.y == 144 - 9 - 66);
+	CHECK(lw_osd_layout(160, 144, &box)); /* the smallest window: one line */
+	CHECK(box.x == 10 && box.w == 140 && box.h == 30 && box.y == 144 - 9 - 30 && box.compact);
+	CHECK(lw_osd_layout(320, 288, &box) && box.compact && box.w == 280);
+	CHECK(lw_osd_layout(640, 480, &box) && !box.compact);
+	{
+		int mw, mh;
+
+		lw_osd_max_box(640, 480, &mw, &mh);
+		CHECK(mw == 300 && mh == 66);
+		lw_osd_max_box(1280, 960, &mw, &mh);
+		CHECK(mw == 600 && mh == 132);
+		lw_osd_max_box(160, 144, &mw, &mh);
+		CHECK(mw == 300 && mh == 66); /* never smaller than what layout gives */
+	}
 	CHECK(!lw_osd_layout(100, 90, &box)); /* too small: not shown */
 	CHECK(!lw_osd_layout(640, 70, &box)); /* too short */
 
@@ -197,6 +289,13 @@ int main(int argc, char **argv)
 	show(LW_OSD_UNLOCK, "Achievement unlocked", "Defeat Soleiyu-Demon and.", "(10 pts)");
 	CHECK(render(other, 640, 480, &b2));
 	CHECK(memcmp(pix, other, sizeof(uint32_t) * (size_t)(box.w * box.h)) != 0); /* control */
+	/* Too narrow for the tail beside "x...": the tail goes. 152 px wide:
+	 * 13 characters; "(100 pts)" would leave 3. */
+	show(LW_OSD_UNLOCK, NULL, "Defeat Soleiyu-Demon", "(100 pts)");
+	CHECK(render(pix, 152, 144, &box) && box.w == 134);
+	show(LW_OSD_UNLOCK, NULL, "Defeat Sol...", NULL);
+	CHECK(render(other, 152, 144, &b2));
+	CHECK(memcmp(pix, other, sizeof(uint32_t) * (size_t)(box.w * box.h)) == 0);
 
 	/* UTF-8 and Latin-1 give the same letters; typographic marks become
 	 * their plain forms; the heading goes to capitals, accents too. */
@@ -208,6 +307,18 @@ int main(int argc, char **argv)
 	show(LW_OSD_INFO, "a\xC3\xA7\xC3\xA3o", "x", NULL);
 	CHECK(render(pix, 640, 480, &box));
 	show(LW_OSD_INFO, "A\xC7\xC3O", "x", NULL);
+	CHECK(render(other, 640, 480, &b2));
+	CHECK(memcmp(pix, other, sizeof(uint32_t) * (size_t)(box.w * box.h)) == 0);
+	/* Malformed UTF-8 (a sequence cut short, a stray continuation byte):
+	 * the bytes are taken as Latin-1. */
+	show(LW_OSD_INFO, NULL, "a\xE2\x80", NULL);
+	CHECK(render(pix, 640, 480, &box));
+	show(LW_OSD_INFO, NULL, "a\xC3\xA2?", NULL);
+	CHECK(render(other, 640, 480, &b2));
+	CHECK(memcmp(pix, other, sizeof(uint32_t) * (size_t)(box.w * box.h)) == 0);
+	show(LW_OSD_INFO, NULL, "\xBFx", NULL);
+	CHECK(render(pix, 640, 480, &box));
+	show(LW_OSD_INFO, NULL, "\xC2\xBFx", NULL);
 	CHECK(render(other, 640, 480, &b2));
 	CHECK(memcmp(pix, other, sizeof(uint32_t) * (size_t)(box.w * box.h)) == 0);
 	show(LW_OSD_INFO, NULL, "\xE6\x97\xA5\x01", NULL); /* CJK, a control: '?' */
@@ -258,6 +369,23 @@ int main(int argc, char **argv)
 		CHECK(memcmp(pix, other, sizeof(uint32_t) * (size_t)(box.w * box.h)) == 0);
 	}
 
+	/* The reference comparison can fail: one byte changed. */
+	{
+		char a[512], b[512];
+		FILE *f;
+
+		snprintf(a, sizeof a, "%s/control-a.ppm", argv[2]);
+		snprintf(b, sizeof b, "%s/control-b.ppm", argv[2]);
+		show(LW_OSD_INFO, NULL, "control", NULL);
+		CHECK(render(pix, 640, 480, &box) && write_ppm(a, pix, &box));
+		pix[box.w * box.h / 2] ^= 1;
+		CHECK(write_ppm(b, pix, &box));
+		CHECK(same_file(a, a) && !same_file(a, b));
+		f = fopen(b, "ab"); /* and a longer file */
+		CHECK(f && fputc(0, f) == 0 && fclose(f) == 0);
+		CHECK(!same_file(a, b));
+	}
+
 	/* Reference images, checked by eye when made. */
 	show(LW_OSD_UNLOCK, "Achievement unlocked", "Christener of Creatures", "(2 pts)");
 	reference(argv[1], argv[2], update, "unlock-640x480.ppm", 640, 480);
@@ -266,6 +394,9 @@ int main(int argc, char **argv)
 	reference(argv[1], argv[2], update, "problem-640x480.ppm", 640, 480);
 	show(LW_OSD_INFO, "RetroAchievements", "Logged in as LuWiiDev", NULL);
 	reference(argv[1], argv[2], update, "info-160x144.ppm", 160, 144);
+	/* What the SDL2 program shows in tests/cheevos_live.py (640x576). */
+	show(LW_OSD_UNLOCK, "Achievement unlocked", "Test unlock", "(5 pts)");
+	reference(argv[1], argv[2], update, "unlock-test-640x576.ppm", 640, 576);
 
 	if (failures) {
 		fprintf(stderr, "test_osd: %d check(s) failed\n", failures);

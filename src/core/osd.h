@@ -14,15 +14,21 @@
  *
  * The look follows the visual prototype (issue #16), designed on a 640x480
  * screen: a 300x66 box, 40 px from the left and 32 px from the bottom
- * (inside a CRT's safe area), the Castlevania palette, 16 px letters with
- * no thin lines. Larger screens scale it by whole steps (1280x960: twice);
- * narrower ones narrow the box and cut the text with "...". The position
- * is fixed (bottom left) until settings exist (#36).
+ * (inside a CRT's safe area), the Castlevania palette, 16 px letters
+ * (Spleen 8x16: vertical strokes 2 px wide; horizontal ones are 1 line
+ * tall, which a 480i CRT shows in one field only: the Wii's deflicker
+ * filter is expected to soften that, to be checked on the real console).
+ * Larger screens scale it by whole steps (1280x960: twice); on narrower
+ * ones the box narrows to one line and the text is cut with "...". The
+ * position is fixed (bottom left) until settings exist (#36).
  *
- * One note at a time, LW_OSD_SHOW_MS each, in order. At most LW_OSD_QUEUE
- * wait; more are counted and summed up in a last note ("... and N more").
- * Nothing allocates, and drawing happens only when the note changes.
- * Main thread only.
+ * One note at a time, LW_OSD_SHOW_MS each. Unlocks come first: they wait
+ * ahead of other notes, and cut an information note short once it has
+ * been seen for LW_OSD_MIN_MS. At most LW_OSD_QUEUE wait; when full, an
+ * unlock replaces the newest other note, anything else is dropped, and a
+ * last note sums them up ("... and N more"). Nothing allocates (the buffer
+ * is the caller's: lw_osd_max_box gives its size for a screen), and
+ * drawing happens only when the note changes. Main thread only.
  */
 #ifndef LUWII_CORE_OSD_H
 #define LUWII_CORE_OSD_H
@@ -33,6 +39,7 @@
 
 #define LW_OSD_QUEUE 8
 #define LW_OSD_SHOW_MS 4000
+#define LW_OSD_MIN_MS 1000
 #define LW_OSD_TEXT_MAX 96 /* characters kept per line */
 
 enum lw_osd_kind {
@@ -44,14 +51,15 @@ enum lw_osd_kind {
 /* A box on the screen, in pixels of the screen given to lw_osd_layout. */
 struct lw_osd_box {
 	int x, y, w, h;
-	int scale; /* 1 on 640x480; letters are 8*scale x 16*scale */
+	int scale;    /* 1 on 640x480; letters are 8*scale x 16*scale */
+	bool compact; /* one line, no heading (a narrow screen) */
 };
 
 /* Forgets every note. */
 void lw_osd_reset(void);
 
-/* heading: the small upper line, in capitals (NULL: none, the text is
- * centred). text: the main line, cut with "..." if too long. tail: kept
+/* heading: the small upper line, in capitals (NULL: none, and the text is
+ * centred vertically). text: the main line, cut with "..." if too long. tail: kept
  * whole after the text, e.g. "(5 pts)" (NULL: none). UTF-8; characters
  * outside Latin-1 become close equivalents or '?'. */
 void lw_osd_push(enum lw_osd_kind kind, const char *heading, const char *text, const char *tail);
@@ -74,6 +82,10 @@ bool lw_osd_showing(void);
 /* Where the current note goes on a screen of screen_w x screen_h pixels.
  * false if no note is showing or the screen is too small for one. */
 bool lw_osd_layout(int screen_w, int screen_h, struct lw_osd_box *box);
+
+/* The largest box lw_osd_layout can give on a screen of this size: what
+ * to allocate once (and again when the screen size changes). */
+void lw_osd_max_box(int screen_w, int screen_h, int *w, int *h);
 
 /* Draws the current note into pixels: box->w x box->h ARGB8888 values,
  * pitch values per row. Pixels outside the rounded box are 0 (fully

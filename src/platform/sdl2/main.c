@@ -45,9 +45,8 @@ struct video {
 	SDL_Texture *osd;
 	int osd_tex_w, osd_tex_h, osd_screen_w, osd_screen_h;
 	struct lw_osd_box osd_box;
-	uint32_t *osd_pixels;
-	size_t osd_cap;
-	bool osd_ready;
+	uint32_t *osd_pixels; /* osd_tex_w x osd_tex_h, for the largest note */
+	bool osd_sized, osd_ready;
 };
 
 static Uint64 t0;
@@ -126,11 +125,12 @@ static void draw(struct video *v)
 	if (v->w)
 		SDL_RenderCopy(v->renderer, v->texture, &src, NULL);
 	if (v->osd_ready && lw_osd_showing()) {
+		SDL_Rect part = { 0, 0, v->osd_box.w, v->osd_box.h };
 		SDL_Rect dst = { v->osd_box.x, v->osd_box.y, v->osd_box.w, v->osd_box.h };
 
 		/* In window pixels: drop the game's logical size for this copy. */
 		SDL_RenderSetLogicalSize(v->renderer, 0, 0);
-		SDL_RenderCopy(v->renderer, v->osd, NULL, &dst);
+		SDL_RenderCopy(v->renderer, v->osd, &part, &dst);
 		SDL_RenderSetLogicalSize(v->renderer, (int)v->w, (int)v->h);
 		SDL_RenderSetIntegerScale(v->renderer, SDL_TRUE);
 	}
@@ -184,48 +184,64 @@ static void on_note(void *user, const struct lw_cheevos_message *msg)
 	lw_osd_push_cheevos(msg);
 }
 
+/* The window's size changed (or first call): the buffer and texture for
+ * the largest note on it. The only allocation of the popup, outside the
+ * per-frame work. */
+static bool size_osd(struct video *v, int ow, int oh)
+{
+	int w, h;
+
+	lw_osd_max_box(ow, oh, &w, &h);
+	if (v->osd && v->osd_tex_w == w && v->osd_tex_h == h)
+		return true;
+	if (v->osd)
+		SDL_DestroyTexture(v->osd);
+	v->osd = NULL;
+	free(v->osd_pixels);
+	v->osd_pixels = malloc(sizeof *v->osd_pixels * (size_t)w * (size_t)h);
+	if (v->osd_pixels)
+		v->osd = SDL_CreateTexture(v->renderer, SDL_PIXELFORMAT_ARGB8888,
+		                           SDL_TEXTUREACCESS_STATIC, w, h);
+	if (!v->osd) {
+		LW_LOGW(MOD, "no room for on-screen notes: %s", SDL_GetError());
+		return false;
+	}
+	SDL_SetTextureBlendMode(v->osd, SDL_BLENDMODE_BLEND);
+	v->osd_tex_w = w;
+	v->osd_tex_h = h;
+	return true;
+}
+
 /* Before draw, every frame: lays the note out and draws it again when it
- * changed or the window was resized. Allocates only then, if the box grew. */
+ * changed or the window was resized. */
 static void update_osd(struct video *v)
 {
 	bool changed = lw_osd_update(SDL_GetTicks());
+	SDL_Rect area;
 	int ow, oh;
 
-	if (SDL_GetRendererOutputSize(v->renderer, &ow, &oh) != 0)
+	if (SDL_GetRendererOutputSize(v->renderer, &ow, &oh) != 0) {
+		if (changed)
+			v->osd_ready = false; /* never the previous note's picture */
 		return;
+	}
 	if (ow != v->osd_screen_w || oh != v->osd_screen_h) {
 		v->osd_screen_w = ow;
 		v->osd_screen_h = oh;
+		v->osd_sized = size_osd(v, ow, oh);
 		changed = true;
 	}
 	if (!changed)
 		return;
 	v->osd_ready = false;
-	if (!lw_osd_layout(ow, oh, &v->osd_box))
+	if (!v->osd_sized || !lw_osd_layout(ow, oh, &v->osd_box) ||
+	    v->osd_box.w > v->osd_tex_w || v->osd_box.h > v->osd_tex_h)
 		return;
-	if ((size_t)v->osd_box.w * (size_t)v->osd_box.h > v->osd_cap) {
-		uint32_t *p = realloc(v->osd_pixels, sizeof *p * (size_t)v->osd_box.w * (size_t)v->osd_box.h);
-
-		if (!p)
-			return;
-		v->osd_pixels = p;
-		v->osd_cap = (size_t)v->osd_box.w * (size_t)v->osd_box.h;
-	}
-	if (!v->osd || v->osd_tex_w != v->osd_box.w || v->osd_tex_h != v->osd_box.h) {
-		if (v->osd)
-			SDL_DestroyTexture(v->osd);
-		v->osd = SDL_CreateTexture(v->renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC,
-		                           v->osd_box.w, v->osd_box.h);
-		if (!v->osd) {
-			LW_LOGW(MOD, "no texture for on-screen notes: %s", SDL_GetError());
-			return;
-		}
-		SDL_SetTextureBlendMode(v->osd, SDL_BLENDMODE_BLEND);
-		v->osd_tex_w = v->osd_box.w;
-		v->osd_tex_h = v->osd_box.h;
-	}
 	lw_osd_draw(v->osd_pixels, (size_t)v->osd_box.w, &v->osd_box);
-	SDL_UpdateTexture(v->osd, NULL, v->osd_pixels, v->osd_box.w * (int)sizeof *v->osd_pixels);
+	area.x = area.y = 0;
+	area.w = v->osd_box.w;
+	area.h = v->osd_box.h;
+	SDL_UpdateTexture(v->osd, &area, v->osd_pixels, v->osd_box.w * (int)sizeof *v->osd_pixels);
 	v->osd_ready = true;
 }
 

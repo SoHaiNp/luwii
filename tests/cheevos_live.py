@@ -24,9 +24,10 @@ Cases:
     HTTP queue holds, all sent, none reported as a failure;
   - every unlock request fails: the program still exits cleanly after its
     5 s wait (under `make SANITIZE=1 test`, also without a leak);
-  - the SDL2 program (SDL's dummy drivers): achievements on by default
-    with an account, the unlock popup on screen (in its screenshot), and
-    none with --no-achievements;
+  - the SDL2 program (SDL's dummy drivers, in real time): achievements on
+    by default with an account, the unlock's popup on screen in its
+    screenshot, pixel for pixel as drawn by test_osd (tests/osd), and no
+    popup with --no-achievements;
   - an unknown game, a refused token and an unreachable server: the game
     still runs, achievements off.
 Every request must carry our User-Agent; no log shows the password or the
@@ -205,6 +206,33 @@ def popup_pixels(path):
     gold = bytes((0xFC, 0xA0, 0x44))
     where = [i // 3 for i in range(0, len(px), 3) if px[i:i + 3] == gold]
     return [(i % w, i // w) for i in where], w, h
+
+
+def read_ppm(path):
+    data = open(path, "rb").read()
+    head = data.split(b"\n", 3)
+    w, h = map(int, head[1].split())
+    return w, h, head[3]
+
+
+def popup_matches(shot, ref, x0, y0):
+    """The reference popup (tests/osd, drawn by test_osd) is in the
+    screenshot at (x0, y0), pixel for pixel; its corners (the stand-in
+    colour, transparent) are skipped. Returns the number of differing
+    pixels."""
+    sw, sh, spx = read_ppm(shot)
+    rw, rh, rpx = read_ppm(ref)
+    standin = bytes((0x20, 0x30, 0x40))
+    bad = 0
+    for y in range(rh):
+        for x in range(rw):
+            r = rpx[(y * rw + x) * 3:(y * rw + x) * 3 + 3]
+            if r == standin:
+                continue
+            sx, sy = x0 + x, y0 + y
+            if sx >= sw or sy >= sh or spx[(sy * sw + sx) * 3:(sy * sw + sx) * 3 + 3] != r:
+                bad += 1
+    return bad
 
 
 def secrets_in(text):
@@ -389,21 +417,38 @@ def main():
         # the window's title (and the log).
         if opts.sdl2:
             state.reset()
+            # In real time (no --fast): 240 frames take 4 s. The unlock (after
+            # 60 frames) cuts the login note short after 1 s and shows for
+            # 4 s, so it is on screen at the last frame.
             shot = os.path.join(opts.out, "sdl2.ppm")
             p = run(opts.sdl2, home=home,
-                    args=["--fast", "--no-audio", "--frames", "300", "--screenshot", shot,
+                    args=["--no-audio", "--frames", "240", "--screenshot", shot,
                           "--ra-host", host, "--ra-account", account] + debug + [ROM],
                     extra_env={"SDL_VIDEODRIVER": "dummy", "SDL_AUDIODRIVER": "dummy"})
             keep_log("sdl2", p)
             check(p.returncode == 0, "sdl2: exit %d:\n%s" % (p.returncode, p.stderr[-3000:]))
             check(granted() == [ACH_OK, ACH_WIDE], "sdl2: granted %r" % granted())
             check("Unlocked: Test unlock (5 points)" in p.stderr, "sdl2: no 'Unlocked' line")
-            # The popup on screen: the prototype's gold box, bottom left
-            # (640x576 window: 40 px from the left, 32 from the bottom).
-            gold, w, h = popup_pixels(shot) if os.path.exists(shot) else ([], 0, 0)
-            check(len(gold) > 500, "sdl2: no popup in the screenshot (%d gold pixels)" % len(gold))
-            check(all(40 <= x < 340 and h - 32 - 66 <= y < h - 32 for x, y in gold),
-                  "sdl2: gold pixels outside the popup's box (%dx%d window)" % (w, h))
+            # The unlock's popup on screen, exactly as drawn by test_osd, in
+            # its place (640x576 window: 40 px from the left, 32 from the
+            # bottom), and nothing gold elsewhere.
+            ref = os.path.join(REPO, "tests", "osd", "unlock-test-640x576.ppm")
+            if os.path.exists(shot):
+                bad = popup_matches(shot, ref, 40, 576 - 32 - 66)
+                check(bad == 0, "sdl2: the unlock popup is not in the screenshot (%d pixels differ)" % bad)
+                gold, w, h = popup_pixels(shot)
+                check(all(40 <= x < 340 and h - 32 - 66 <= y < h - 32 for x, y in gold),
+                      "sdl2: gold pixels outside the popup's box (%dx%d window)" % (w, h))
+                # Negative control: a reference with half its pixels changed
+                # does not compare equal.
+                login_ref = os.path.join(opts.out, "changed-reference.ppm")
+                rw, rh, rpx = read_ppm(ref)
+                with open(login_ref, "wb") as f:
+                    f.write(b"P6\n%d %d\n255\n" % (rw, rh) + rpx[:len(rpx) // 2] + bytes(len(rpx) - len(rpx) // 2))
+                check(popup_matches(shot, login_ref, 40, 576 - 32 - 66) > 0,
+                      "negative control: a different popup compared equal")
+            else:
+                problems.append("sdl2: no screenshot")
 
             # --no-achievements: no request at all.
             state.reset()
