@@ -195,12 +195,12 @@ static void usage(FILE *out)
 {
 	fprintf(out,
 	        "usage: luwii-headless [options] <rom>\n"
-	        "  --frames N        frames to run (default 300, at most 10000000)\n"
-	        "  --hash-every N    also print the hash every N frames (default: only the last)\n"
-	        "  --option KEY=VAL  set a core option (repeatable; unknown keys or values fail)\n"
-	        "  --dump FILE.ppm   write the last frame as a PPM image\n"
-	        "  --system-dir DIR  directory for BIOS files (default: none)\n"
-	        "  --core-debug      show the core's debug log lines\n");
+	        "  --frames N          frames to run (default 300, at most 10000000)\n"
+	        "  --hash-every N      also print the hash every N frames (default: only the last)\n"
+	        "  --option KEY=VAL    set a core option (repeatable; unknown keys or values fail)\n"
+	        "  --dump FILE.ppm     write the last frame as a PPM image\n"
+	        "  --system-dir DIR    directory for BIOS files (default: none)\n"
+	        LW_CLI_LOG_HELP);
 }
 
 int main(int argc, char **argv)
@@ -211,7 +211,8 @@ int main(int argc, char **argv)
 	struct lw_av_info av;
 	struct frame fr;
 	unsigned long frames = 300, hash_every = 0, i;
-	const char *rom = NULL, *dump = NULL;
+	const char *rom = NULL, *dump = NULL, *log_spec = NULL;
+	bool core_debug = false;
 	void *data = NULL;
 	size_t size = 0;
 	int status = 1;
@@ -230,7 +231,7 @@ int main(int argc, char **argv)
 			usage(stdout);
 			return 0;
 		} else if (strcmp(arg, "--core-debug") == 0) {
-			config.log_core_debug = true;
+			core_debug = true;
 			continue;
 		} else if (arg[0] != '-') {
 			if (rom) {
@@ -258,6 +259,8 @@ int main(int argc, char **argv)
 		} else if (strcmp(arg, "--option") == 0) {
 			if (!lw_cli_add_option(&options, val))
 				return 2;
+		} else if (strcmp(arg, "--log-level") == 0) {
+			log_spec = val;
 		} else if (strcmp(arg, "--dump") == 0) {
 			dump = val;
 		} else if (strcmp(arg, "--system-dir") == 0) {
@@ -272,6 +275,8 @@ int main(int argc, char **argv)
 		usage(stderr);
 		return 2;
 	}
+	if (!lw_cli_set_log_levels(log_spec, core_debug))
+		return 2;
 	config.options = options.settings;
 	config.option_count = options.count;
 

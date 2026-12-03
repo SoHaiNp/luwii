@@ -44,6 +44,22 @@ bool lw_cli_parse_count(const char *s, unsigned long max, unsigned long *out)
 	return errno == 0 && !*end && *out <= max;
 }
 
+bool lw_cli_set_log_levels(const char *cli_spec, bool core_debug)
+{
+	const char *spec = cli_spec ? cli_spec : getenv("LUWII_LOG");
+
+	if (!lw_log_set_levels(spec)) {
+		fprintf(stderr, "bad %s (e.g. debug, or warn,http=debug): %s\n",
+		        cli_spec ? "--log-level" : "LUWII_LOG", spec);
+		return false;
+	}
+	if (core_debug && !lw_log_set_module_level("core", 'D')) {
+		fprintf(stderr, "--core-debug: too many log level rules\n");
+		return false;
+	}
+	return true;
+}
+
 void *lw_cli_read_file(const char *path, size_t *size)
 {
 	FILE *f = fopen(path, "rb");

@@ -23,6 +23,18 @@ bool lw_cli_add_option(struct lw_cli_options *opts, const char *arg);
 /* A plain decimal number from 0 to max: digits only, no sign or spaces. */
 bool lw_cli_parse_count(const char *s, unsigned long max, unsigned long *out);
 
+/* Log levels from --log-level (cli_spec; NULL if not given), else from the
+ * LUWII_LOG environment variable, else INFO (see lw_log_set_levels).
+ * core_debug (--core-debug) adds core=debug. false, with a message on
+ * stderr, if the levels are malformed. */
+bool lw_cli_set_log_levels(const char *cli_spec, bool core_debug);
+
+#define LW_CLI_LOG_HELP \
+	"  --log-level SPEC    log detail: error, warn, info (default) or debug,\n" \
+	"                      and MODULE=LEVEL rules, e.g. warn,http=debug\n" \
+	"                      (also read from the LUWII_LOG environment variable)\n" \
+	"  --core-debug        show the core's debug log lines (same as core=debug)\n"
+
 /* Reads a whole ROM into a malloc'd buffer (at most 64 MB). Logs and
  * returns NULL on error. */
 void *lw_cli_read_file(const char *path, size_t *size);
