@@ -1,0 +1,248 @@
+#!/usr/bin/env python3
+"""Live test of the HTTP client: starts a local HTTP server on 127.0.0.1,
+runs build/<platform>/test_http_live (tests/http_live.c) against it and
+checks every answer, what the server received and the client's log.
+
+The server answers in each way the client must handle: Content-Length,
+chunked, until the connection closes, slowly, a 404, cut short, never. The
+cut-short, refused and never-answered requests are the negative controls:
+the client must report them as failures.
+
+Run by `make test`; by hand:
+
+    python3 tests/http_live.py --bin build/linux/test_http_live --out build/test-output/http
+
+Python standard library only. Nothing leaves the machine.
+"""
+import argparse
+import json
+import os
+import socket
+import subprocess
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+USER_AGENT = "LuWii/test (Linux) http-live/1"
+POST_BODY = b"r=login2&u=tester&p=fake-password-123&t=fake-token-456"
+JSON_TOKEN = "fake-json-token-789"
+SECRETS = ["fake-password-123", "fake-token-456", JSON_TOKEN]
+
+
+def pattern(n, seed):
+    """n deterministic bytes; a different seed gives different bytes."""
+    return bytes((i * 31 + seed) % 251 for i in range(n))
+
+
+LENGTH_BODY = pattern(200 * 1024, 1)  # more than 4 reads of 48 KB
+CHUNK_SIZES = [1, 7, 4096, 70000, 3, 100000, 50]
+CHUNKED_BODY = pattern(sum(CHUNK_SIZES), 2)
+CLOSE_BODY = pattern(150 * 1024, 3)
+SLOW_BODY = pattern(1000, 4)
+
+seen = []  # (path, headers) of every request the server received
+seen_lock = threading.Lock()
+hang_reached = threading.Event()
+stop_hanging = threading.Event()
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, fmt, *args):  # keep the test output quiet
+        pass
+
+    def record(self, body=b""):
+        with seen_lock:
+            seen.append((self.command, self.path, dict(self.headers), body))
+
+    def send_body(self, status, body, content_type="application/octet-stream"):
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        self.record()
+        if self.path == "/length":
+            self.send_body(200, LENGTH_BODY)
+        elif self.path == "/chunked":
+            self.send_response(200)
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            pos = 0
+            for i, size in enumerate(CHUNK_SIZES):
+                ext = ";name=value" if i == 1 else ""
+                self.wfile.write(b"%x%s\r\n" % (size, ext.encode()))
+                self.wfile.write(CHUNKED_BODY[pos:pos + size] + b"\r\n")
+                self.wfile.flush()
+                pos += size
+            self.wfile.write(b"0\r\nX-Trailer: yes\r\n\r\n")
+        elif self.path == "/close":
+            # HTTP/1.0 style: no length, the body ends when the connection does.
+            self.wfile.write(b"HTTP/1.0 200 OK\r\nContent-Type: text/plain\r\n\r\n" + CLOSE_BODY)
+            self.close_connection = True
+        elif self.path == "/slow":
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(SLOW_BODY)))
+            self.end_headers()
+            for i in range(0, len(SLOW_BODY), 100):
+                self.wfile.write(SLOW_BODY[i:i + 100])
+                self.wfile.flush()
+                time.sleep(0.05)
+        elif self.path == "/truncated":
+            self.send_response(200)
+            self.send_header("Content-Length", "5000")
+            self.end_headers()
+            self.wfile.write(pattern(1000, 5))
+            self.close_connection = True
+        elif self.path == "/hang":
+            hang_reached.set()
+            stop_hanging.wait(10)
+            self.close_connection = True
+        else:
+            self.send_body(404, b"not found", "text/plain")
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        body = self.rfile.read(length)
+        self.record(body)
+        answer = {
+            "method": "POST",
+            "ua": self.headers.get("User-Agent"),
+            "content_type": self.headers.get("Content-Type"),
+            "body": body.decode("latin-1"),
+            "Token": JSON_TOKEN,  # as a login answer would carry it
+        }
+        self.send_body(200, json.dumps(answer).encode(), "application/json")
+
+
+def free_port():
+    """A port with nothing listening (bound, then released)."""
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    return port
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--bin", required=True, help="the test_http_live program")
+    ap.add_argument("--out", required=True, help="folder for the bodies and the log")
+    opts = ap.parse_args()
+    os.makedirs(opts.out, exist_ok=True)
+    for name in os.listdir(opts.out):
+        if name.endswith(".body"):
+            os.remove(os.path.join(opts.out, name))
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = "http://127.0.0.1:%d" % server.server_address[1]
+    refused = "http://127.0.0.1:%d/" % free_port()
+
+    # (request argument, expected status or None, expected body or None, expected error)
+    cases = [
+        ("GET:" + base + "/length", 200, LENGTH_BODY, "ok"),
+        ("GET:" + base + "/chunked", 200, CHUNKED_BODY, "ok"),
+        ("GET:" + base + "/close", 200, CLOSE_BODY, "ok"),
+        ("GET:" + base + "/slow", 200, SLOW_BODY, "ok"),
+        ("GET:" + base + "/missing", 404, b"not found", "ok"),
+        ("POST:" + base + "/echo", 200, None, "ok"),
+        ("GET:" + base + "/truncated", None, None, "connection closed before the response ended"),
+        ("GET:" + refused, None, None, "could not connect"),
+        ("GET:https://127.0.0.1/", None, None, "invalid URL (only http:// is supported)"),
+        # Last: never answered, so stopping the queue must cancel it.
+        ("HOLD:" + base + "/hang", None, None, "cancelled"),
+    ]
+
+    started = time.monotonic()
+    try:
+        proc = subprocess.run([opts.bin, opts.out] + [c[0] for c in cases],
+                              capture_output=True, text=True, timeout=60)
+    finally:
+        stop_hanging.set()
+        server.shutdown()
+    elapsed = time.monotonic() - started
+    with open(os.path.join(opts.out, "client.log"), "w") as f:
+        f.write(proc.stderr)
+
+    problems = []
+    if proc.returncode != 0:
+        problems.append("test_http_live exited with %d:\n%s" % (proc.returncode, proc.stderr))
+    lines = proc.stdout.splitlines()
+    if len(lines) != len(cases):
+        problems.append("expected %d result lines, got %d:\n%s" % (len(cases), len(lines), proc.stdout))
+        lines = []
+
+    for i, (line, (arg, status, body, error)) in enumerate(zip(lines, cases)):
+        parts = line.split(" ", 3)
+        got_status, got_len, got_error = int(parts[1]), int(parts[2]), parts[3]
+        name = arg.split(":", 1)[0] + " " + arg.rsplit("/", 1)[-1]
+        if got_error != error:
+            problems.append("%s: error %r, expected %r" % (name, got_error, error))
+            continue
+        if status is not None and got_status != status:
+            problems.append("%s: status %d, expected %d" % (name, got_status, status))
+        path = os.path.join(opts.out, "%d.body" % i)
+        got_body = open(path, "rb").read() if os.path.exists(path) else None
+        if error != "ok":
+            if got_body is not None:
+                problems.append("%s: failed, but a body was delivered" % name)
+            continue
+        if got_body is None or len(got_body) != got_len:
+            problems.append("%s: body missing or of the wrong length" % name)
+            continue
+        if body is not None and got_body != body:
+            problems.append("%s: body differs (%d bytes, expected %d)" % (name, len(got_body), len(body)))
+        if arg.startswith("POST:"):
+            echo = json.loads(got_body)
+            if echo["body"].encode("latin-1") != POST_BODY:
+                problems.append("POST: the server received %r" % echo["body"])
+            if echo["content_type"] != "application/x-www-form-urlencoded":
+                problems.append("POST: Content-Type %r" % echo["content_type"])
+
+    # Negative control for the body comparison: other bytes must not match.
+    if pattern(len(LENGTH_BODY), 9) == LENGTH_BODY:
+        problems.append("negative control: two different patterns compare equal")
+
+    # What the server received: our User-Agent and Connection: close, always.
+    with seen_lock:
+        requests = list(seen)
+    if len(requests) != 8:  # all but the refused and the https ones
+        problems.append("the server received %d requests, expected 8" % len(requests))
+    for method, path, headers, _ in requests:
+        if headers.get("User-Agent") != USER_AGENT:
+            problems.append("%s %s: User-Agent %r" % (method, path, headers.get("User-Agent")))
+        if headers.get("Connection", "").lower() != "close":
+            problems.append("%s %s: Connection %r" % (method, path, headers.get("Connection")))
+    if not hang_reached.is_set():
+        problems.append("the held request never reached the server (stop did not cancel a transfer in progress)")
+    if elapsed > 20:
+        problems.append("took %.1f s: stopping did not cancel the held request quickly" % elapsed)
+
+    # The log: one line per request, and no secret, from the request or the answer.
+    log = proc.stderr
+    for secret in SECRETS:
+        if secret in log:
+            problems.append("the log shows a secret: %s" % secret)
+    if "p=[redacted]&t=[redacted]" not in log:
+        problems.append("the POST line is not in the log, redacted")
+    if log.count("[http]") < len(cases):
+        problems.append("expected a log line per request:\n" + log)
+
+    if problems:
+        print("http_live: FAILED")
+        for p in problems:
+            print("  - " + p)
+        print("  log: %s" % os.path.join(opts.out, "client.log"))
+        return 1
+    print("http_live: %d requests checked against the local server (%.1f s)" % (len(cases), elapsed))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

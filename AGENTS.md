@@ -31,6 +31,7 @@ A Wii homebrew emulation frontend: our code (MIT) + libretro cores linked static
 - `src/core/` is platform independent: no libogc or SDL headers there. Platform code lives in `src/platform/<name>/`.
 - The frame path does not allocate, block on the network or touch files. Network and file I/O run outside the frame or on a worker thread.
 - Network code on the Wii: retry the first DNS lookups after the interface comes up, read with `recv` in chunks of 48 KB or less, and retry on `EAGAIN`.
+- HTTP: `src/core/http.h` (URL, request text, response parser, redaction), `http_client.h` (one blocking request over `struct lw_net_ops`, the platform's sockets; it applies the 48 KB and `EAGAIN` rules for every platform) and `http_queue.h` (requests submitted from the main thread, run by a worker thread, answered by callbacks from `lw_http_queue_poll` on the main thread; the platform supplies the thread and a mutex/condition pair). Linux: `src/platform/common/http_posix.c`. Plain HTTP only (no TLS). Never log a response body; request bodies and URLs are logged only through `lw_http_redact`.
 - Log lines use the shared format `[   123 ms] [mod ] L message` (L = I/W/E).
 
 ## Build and test
