@@ -15,8 +15,10 @@
  *
  * For validation on a real Wii, the log (module "pad") records each
  * controller connected or disconnected (any port, with the Wii Remote's
- * expansion), once the change has lasted half a second, never per frame;
- * the quit button; and at exit, the controllers used, with their presses.
+ * expansion), once the change has lasted half a second, never per frame
+ * (at most MAX_CHANGES lines a port); and at exit, player 1's controllers
+ * that were used, with their presses (any button, HOME included). The quit
+ * button goes to main.c's exit line (lw_wii_input_quit_reason).
  */
 #include "platform/wii/wii.h"
 
@@ -35,6 +37,7 @@
 #define REMOTES 4
 #define GC_PORTS 4
 #define NOT_CONNECTED (-1)
+#define MAX_CHANGES 20     /* log lines a port, against a loose cable */
 
 static uint16_t state;
 static bool quit;
@@ -47,6 +50,7 @@ struct port {
 	int logged;  /* NOT_CONNECTED, or the expansion (WPAD_EXP_*; 0 for GameCube) */
 	int pending;
 	unsigned polls;
+	unsigned changes; /* lines logged */
 };
 
 static struct port remotes[REMOTES], gc_ports[GC_PORTS];
@@ -54,7 +58,7 @@ static struct port remotes[REMOTES], gc_ports[GC_PORTS];
 /* Player 1's controllers: buttons last poll, presses so far. */
 static struct {
 	const char *name;
-	unsigned held;
+	u32 held;
 	unsigned long presses;
 } used[] = { { "Wii Remote 1 (sideways)", 0, 0 },
 	     { "Classic Controller on Wii Remote 1", 0, 0 },
@@ -183,8 +187,9 @@ static const char *expansion_name(int exp)
 	}
 }
 
-/* true when now (different from what was logged) has lasted SETTLE_POLLS. */
-static bool settled(struct port *p, int now)
+/* true when now (different from what was logged) has lasted SETTLE_POLLS;
+ * it becomes what was logged. */
+static bool settled_change(struct port *p, int now)
 {
 	if (now == p->logged) {
 		p->pending = now;
@@ -195,7 +200,24 @@ static bool settled(struct port *p, int now)
 		p->pending = now;
 		p->polls = 0;
 	}
-	return ++p->polls >= SETTLE_POLLS;
+	if (++p->polls < SETTLE_POLLS)
+		return false;
+	p->logged = now; /* followed even when no longer logged */
+	p->polls = 0;
+	return true;
+}
+
+/* settled_change, while the port may still log: after MAX_CHANGES lines,
+ * one more says so and the port is followed silently. */
+static bool settled(struct port *p, int now, const char *name, int number)
+{
+	if (!settled_change(p, now) || p->changes > MAX_CHANGES)
+		return false;
+	if (++p->changes > MAX_CHANGES) {
+		LW_LOGW(MOD, "%s %d: too many connection changes, no more logged", name, number);
+		return false;
+	}
+	return true;
 }
 
 static void watch_ports(u32 gc_connected)
@@ -207,7 +229,7 @@ static void watch_ports(u32 gc_connected)
 		int now = WPAD_Probe(i, &type) == WPAD_ERR_NONE ? (int)type : NOT_CONNECTED;
 		int was = remotes[i].logged;
 
-		if (!settled(&remotes[i], now))
+		if (!settled(&remotes[i], now, "Wii Remote", i + 1))
 			continue;
 		if (now == NOT_CONNECTED)
 			LW_LOGI(MOD, "Wii Remote %d disconnected", i + 1);
@@ -216,25 +238,21 @@ static void watch_ports(u32 gc_connected)
 			        i ? "; only Wii Remote 1 plays" : "");
 		else
 			LW_LOGI(MOD, "Wii Remote %d now %s", i + 1, expansion_name(now));
-		remotes[i].logged = now;
-		remotes[i].polls = 0;
 	}
 	for (i = 0; i < GC_PORTS; i++) {
 		int now = gc_connected & (1u << i) ? 0 : NOT_CONNECTED;
 
-		if (!settled(&gc_ports[i], now))
+		if (!settled(&gc_ports[i], now, "GameCube port", i + 1))
 			continue;
 		if (now == NOT_CONNECTED)
 			LW_LOGI(MOD, "GameCube controller in port %d disconnected", i + 1);
 		else
 			LW_LOGI(MOD, "GameCube controller in port %d connected%s", i + 1,
 			        i ? "; only port 1 plays" : "");
-		gc_ports[i].logged = now;
-		gc_ports[i].polls = 0;
 	}
 }
 
-static unsigned bits(unsigned v)
+static unsigned bits(u32 v)
 {
 	unsigned n = 0;
 
@@ -243,7 +261,7 @@ static unsigned bits(unsigned v)
 	return n;
 }
 
-static void count_presses(size_t which, unsigned held)
+static void count_presses(size_t which, u32 held)
 {
 	used[which].presses += bits(held & ~used[which].held);
 	used[which].held = held;
@@ -278,9 +296,12 @@ void lw_wii_input_poll(void *user)
 	s_gc = apply(gamecube, sizeof gamecube / sizeof gamecube[0], gc);
 	s_gc |= gamecube_stick();
 	state = (uint16_t)(s_remote | s_classic | s_gc);
-	count_presses(0, s_remote);
-	count_presses(1, s_classic);
-	count_presses(2, s_gc);
+	/* Every button counts (HOME too), and a stick as its directions. */
+	count_presses(0, remote & 0xffffu);
+	count_presses(1, WPAD_Data(0) && WPAD_Data(0)->exp.type == WPAD_EXP_CLASSIC
+	                     ? (remote & 0xffff0000u) | classic_stick(WPAD_Data(0))
+	                     : 0); /* a Nunchuk's buttons sit there too */
+	count_presses(2, (gc & 0xffffu) | ((u32)gamecube_stick() << 16));
 
 	if ((gc & (PAD_BUTTON_START | PAD_TRIGGER_Z)) == (PAD_BUTTON_START | PAD_TRIGGER_Z))
 		gc_quit_polls++;

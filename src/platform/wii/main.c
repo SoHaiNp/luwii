@@ -168,10 +168,11 @@ static const char *quit_button(void)
 /* One log line with the words, quoted when they hold a space. */
 static void log_words(const char *what, char **words, size_t n)
 {
-	char text[512];
+	char text[400];
 	size_t used = 0, i;
 
 	text[0] = '\0';
+	/* Shorter than a log line (core/log), so that "..." shows. */
 	for (i = 0; i < n && used < sizeof text; i++) {
 		const char *q = strchr(words[i], ' ') || !words[i][0] ? "\"" : "";
 		int len = snprintf(text + used, sizeof text - used, "%s%s%s%s", i ? " " : "", q,
@@ -179,6 +180,9 @@ static void log_words(const char *what, char **words, size_t n)
 
 		if (len < 0)
 			break;
+		for (; len > 0 && used < sizeof text - 1; len--, used++)
+			if ((unsigned char)text[used] < ' ') /* a quoted tab or line break */
+				text[used] = ' ';
 		used += (size_t)len;
 	}
 	if (used >= sizeof text)
@@ -377,13 +381,17 @@ int main(int argc, char **argv)
 	}
 	{
 		char err[PATH_MAX_LEN * 2 + 64];
+		bool rotated = lw_log_rotate(base, "luwii", LOG_KEEP, err, sizeof err);
 
-		/* Older logs move up first (a warning, waiting in memory, if not). */
-		if (!lw_log_rotate(base, "luwii", LOG_KEEP, err, sizeof err))
-			LW_LOGW(MOD, "older logs not kept: %s", err);
+		/* Older logs move up first. If they could not, this run is added
+		 * to luwii.log (the last run's log, the one most wanted), after a
+		 * warning that waits in memory until the file is open. */
+		if (!rotated)
+			LW_LOGW(MOD, "older logs not moved up (%s): this run follows the last one in "
+			             "luwii.log", err);
+		snprintf(log_path, sizeof log_path, "%s/luwii.log", base);
+		log_file = fopen(log_path, rotated ? "w" : "a");
 	}
-	snprintf(log_path, sizeof log_path, "%s/luwii.log", base);
-	log_file = fopen(log_path, "w");
 	LW_LOGI(MOD, "LuWii on %s; files in %s", running_on_dolphin() ? "Dolphin" : "a Wii", base);
 	LW_LOGI(MOD, "started from %s",
 	        argc > 0 && argv[0] && argv[0][0] ? argv[0] : "a loader that gave no path");
@@ -546,17 +554,26 @@ int main(int argc, char **argv)
 				        lw_pixel_format_name(last.format));
 			else
 				LW_LOGE(MOD, "no frame produced after %lu frames", frame);
-			if (shot && !lw_wii_video_screenshot(shot))
+			if (shot && !lw_wii_video_screenshot(shot)) {
+				snprintf(exit_note, sizeof exit_note, "--frames %lu done, the screenshot failed",
+				         max_frames);
 				goto out;
-			if (!last.hashed)
+			}
+			if (!last.hashed) {
+				snprintf(exit_note, sizeof exit_note, "--frames %lu done, no frame produced",
+				         max_frames);
 				goto out;
+			}
 			lw_wii_video_show();
 			if (shot) {
 				char tv[PATH_MAX_LEN];
 
 				snprintf(tv, sizeof tv, "%s.tv.ppm", shot);
-				if (!lw_wii_video_screenshot_tv(tv))
+				if (!lw_wii_video_screenshot_tv(tv)) {
+					snprintf(exit_note, sizeof exit_note,
+					         "--frames %lu done, the TV screenshot failed", max_frames);
 					goto out;
+				}
 			}
 			break;
 		}

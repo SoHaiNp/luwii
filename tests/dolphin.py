@@ -204,6 +204,12 @@ def run_case(case, dol, runner, outdir):
         f.write(" ".join(option_args(case["options"])) + "\n")
     if case["tv"]:
         seed_old_logs(base)
+    else:
+        # Rotation that fails (the oldest name is a folder that cannot be
+        # deleted): the last run's log must survive, this run added to it.
+        with open(os.path.join(base, "luwii.log"), "w") as f:
+            f.write("old run 0\n")
+        os.makedirs(os.path.join(base, "luwii.4.log", "in-the-way"))
     proc, log = run_dolphin(dol)
     with open(os.path.join(outdir, case["name"] + ".log"), "w") as f:
         f.write(log)
@@ -217,13 +223,21 @@ def run_case(case, dol, runner, outdir):
         return ["no frame line in the program's log:\n" + log]
     if "frame " + m.group(1) != expected:
         problems.append(f"frame differs from Linux: Wii '{m.group(1)}', Linux '{expected}'")
-    noisy = ours_noisy(log)
+    expected_warning = "older logs not moved up"
+    noisy = [l for l in ours_noisy(log) if case["tv"] or expected_warning not in l]
     if noisy:
         problems.append("warnings or errors from LuWii:\n" + "\n".join(noisy))
     card_log = os.path.join(base, "luwii.log")
+    if not case["tv"]:
+        text = open(card_log).read() if os.path.isfile(card_log) else ""
+        if not text.startswith("old run 0\n") or expected_warning not in text:
+            problems.append("failed rotation: luwii.log should keep the last run and add this one "
+                            "after a warning")
     if not os.path.isfile(card_log) or "I frame " + m.group(1) not in open(card_log).read():
         problems.append("luwii.log on the SD card is missing or lacks the frame line")
     problems += exit_problems(log, f"--frames {FRAMES} done")
+    if os.path.isfile(card_log) and "I exit: --frames" not in open(card_log).read():
+        problems.append("luwii.log on the SD card lacks the exit line (what a real Wii session reads)")
     if case["tv"]:
         problems += rotation_problems(base)
         # Dolphin's default controllers (the test profile sets none): an
@@ -278,7 +292,8 @@ def run_case(case, dol, runner, outdir):
             elif not tv_mismatches(tv, efb, x0, y0, scale, game_w, game_h, shift=1):
                 problems.append("negative control: the TV picture matched one block off")
     summary = (f"frame hash as on Linux, sound played at the game's speed, framebuffer {len(efb[0])}x{len(efb)} with a {scale}x "
-               f"picture equal to the reference" + (", TV picture in place, older logs moved up" if case["tv"] else "")
+               f"picture equal to the reference" + (", TV picture in place, older logs moved up" if case["tv"]
+                  else ", a failed log rotation keeping the last log")
                + "; exit reason logged")
     return problems or summary
 
