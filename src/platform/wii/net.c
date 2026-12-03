@@ -28,6 +28,9 @@
 #define NET_UP_TRIES 32
 #define NET_UP_TIMEOUTS 2
 #define UP_SLICE_MS 50
+/* Stopping while the bring-up is being aborted: libogc waits for the IOS
+ * call in progress (link status, DHCP), which answers within seconds. */
+#define ABORT_WAIT_MS 15000
 /* At most one IOS call per recv and send: libogc splits larger ones into
  * 32 KB blocks (NET_HEAP_SIZE / 2 in network_wii.c), and when a later block
  * answers "try again" it returns that and drops the count of what earlier
@@ -53,11 +56,17 @@ static uint32_t clock_ms(void)
 	return (uint32_t)ticks_to_millisecs(gettime());
 }
 
+/* The time counts from when the label changed (a recv every 50 ms keeps
+ * "receiving" and its start). */
 static void set_doing(const char *what)
 {
+	if (doing == what)
+		return;
 	doing_since = clock_ms();
 	doing = what;
 }
+
+static const char aborting_up[] = "aborting the network bring-up";
 
 /* ---- log lock -------------------------------------------------------------- */
 
@@ -320,7 +329,7 @@ static s32 net_init_once(struct lw_http_wii *h)
 		return 0; /* already up: no callback comes */
 	while (!w.done) {
 		if (lw_http_queue_is_closed(&h->queue)) {
-			set_doing("aborting the network bring-up");
+			set_doing(aborting_up);
 			net_deinit(); /* aborts, and waits until libogc's chain ends */
 			return -ECANCELED;
 		}
@@ -431,6 +440,18 @@ bool lw_http_wii_stop(struct lw_http_wii *h, unsigned wait_ms)
 	/* The main thread sleeping lets the (lower) worker run and end. */
 	while (!h->finished && clock_ms() - start < wait_ms)
 		usleep(10 * 1000);
+	/* Aborting the bring-up waits for the IOS call in progress to answer;
+	 * leaving then would let libogc's callback run (and free memory) in
+	 * the middle of the exit. It does answer: wait for it, longer. */
+	if (!h->finished && doing == aborting_up) {
+		LW_LOGW(MOD, "the network bring-up is still being aborted after %u ms: waiting up to "
+		             "%u ms more", wait_ms, ABORT_WAIT_MS);
+		while (!h->finished && doing == aborting_up && clock_ms() - start < wait_ms + ABORT_WAIT_MS)
+			usleep(10 * 1000);
+		/* Aborted: a moment for the worker to return. */
+		for (uint32_t t = clock_ms(); !h->finished && clock_ms() - t < 500;)
+			usleep(10 * 1000);
+	}
 	h->running = false;
 	if (!h->finished) {
 		/* Left as it is: its lock, the queue and the network stay, since

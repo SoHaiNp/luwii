@@ -94,26 +94,36 @@ static uint32_t clock_ms(void)
 static uint32_t log_synced_ms;
 
 /* Before the log file is open, lines wait (the first ones are kept if the
- * buffer fills). Each write is synced to the card (fsync: libfat writes a
- * file's size there only on close or sync, so a Wii forced off would leave
- * an empty log otherwise). The caller holds the log lock: log_sink is called with it
+ * buffer fills). sync: the main thread between frames (start, every 5 s,
+ * closing steps) also syncs to the card (fsync: libfat writes a file's size
+ * there only on close or sync, so a Wii forced off would leave an empty
+ * log otherwise); a flush from log_sink (a full buffer, an error line, any
+ * thread, maybe mid-frame) does not, as a sync can take tens of ms. The caller holds the log lock: log_sink is called with it
  * (core/log.c), and log_flush takes it, since another thread (the network
  * worker, platform/wii/net.c) may be adding lines meanwhile. */
-static void log_flush_locked(void)
+static bool log_unsynced;
+
+static void log_flush_locked(bool sync)
 {
-	if (!log_file || !log_used)
+	if (!log_file)
 		return;
-	fwrite(log_buffer, 1, log_used, log_file);
-	fflush(log_file);
-	fsync(fileno(log_file));
-	log_used = 0;
-	log_synced_ms = clock_ms();
+	if (log_used) {
+		fwrite(log_buffer, 1, log_used, log_file);
+		fflush(log_file);
+		log_used = 0;
+		log_unsynced = true;
+	}
+	if (sync && log_unsynced) {
+		fsync(fileno(log_file));
+		log_unsynced = false;
+		log_synced_ms = clock_ms();
+	}
 }
 
 static void log_flush(void)
 {
 	lw_log_lock();
-	log_flush_locked();
+	log_flush_locked(true);
 	lw_log_unlock();
 }
 
@@ -139,14 +149,14 @@ static void log_sink(void *user, const char *line)
 	(void)user;
 	SYS_Report("%s\n", line);
 	if (len + 1 > sizeof log_buffer - log_used)
-		log_flush_locked();
+		log_flush_locked(false);
 	if (len + 1 <= sizeof log_buffer - log_used) {
 		memcpy(log_buffer + log_used, line, len);
 		log_buffer[log_used + len] = '\n';
 		log_used += len + 1;
 	}
 	if (line_level(line) == 'E')
-		log_flush_locked();
+		log_flush_locked(false);
 }
 
 static void on_reset(u32 irq, void *ctx)
@@ -379,7 +389,7 @@ int main(int argc, char **argv)
 	unsigned long max_frames = 0, frame = 0, late = 0, refreshes = 0, skipped = 0;
 	unsigned passed = 1;
 	bool core_debug = false, wait = true, audio_ok, use_ra = true, ra_on = false;
-	bool power_cut = false;
+	bool power_cut = false, stall = false;
 	char *args_text;
 	void *data = NULL;
 	size_t size = 0;
@@ -490,6 +500,7 @@ int main(int argc, char **argv)
 				goto out_log;
 			}
 			lw_http_wii_test_stall((unsigned)ms);
+			stall = true;
 		} else {
 			LW_LOGE(MOD, "unknown argument %s", arg);
 			LW_LOGI(MOD, "%s", usage_text);
@@ -497,8 +508,8 @@ int main(int argc, char **argv)
 			goto out_log;
 		}
 	}
-	if (power_cut && !max_frames) {
-		show_error(wait, "--test-power-cut needs --frames.");
+	if ((power_cut || stall) && !max_frames) {
+		show_error(wait, "--test-power-cut and --test-net-stall need --frames.");
 		goto out_log;
 	}
 	if (shot && !max_frames) {
@@ -654,7 +665,7 @@ out_log:
 	LW_LOGI(MOD, "exit: %s%s", exit_note[0] ? exit_note : "unknown reason",
 	        power_pressed ? "; turning the Wii off" : "; back to the loader");
 	lw_log_lock();
-	log_flush_locked();
+	log_flush_locked(false); /* fclose writes the size */
 	if (log_file)
 		fclose(log_file);
 	log_file = NULL;

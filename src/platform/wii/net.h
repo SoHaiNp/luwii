@@ -49,8 +49,10 @@ struct lw_http_wii {
  * not start. */
 bool lw_http_wii_start(struct lw_http_wii *h, const struct lw_http_config *config);
 /* Cancels the waiting requests and waits up to wait_ms for the worker (a
- * request in progress stops within ~100 ms, bringing the network up is
- * aborted within ~100 ms; a DNS lookup in progress cannot be interrupted),
+ * request in progress stops within ~100 ms; aborting the network bring-up
+ * waits for the IOS call in progress, so while it is being aborted the
+ * wait goes on up to 15 s more, with a warning; a DNS lookup in progress
+ * cannot be interrupted),
  * then delivers the cancelled answers, shuts the network down and logs the
  * time: true. If the worker is still busy after wait_ms, a warning saying
  * what it is doing, and false: it is left running and nothing of it may be

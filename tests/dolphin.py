@@ -431,7 +431,8 @@ def run_power_cut(dol, outdir):
     """The Wii turned off in the middle of a game, the log never closed
     (--test-power-cut), as a Wii forced off (#63): the log on the card must
     hold what was logged until the last 5 s sync, including a line from
-    after the game started, and nothing logged after it."""
+    after the game started (the Wii Remote, ~0.5 s in, after the write
+    made before the game loop), and no exit line."""
     base = fresh_card()
     shutil.copy(os.path.join(acid2.ROMS, "dmg-acid2", "dmg-acid2.gb"), os.path.join(base, "roms"))
     with open(os.path.join(base, "args.txt"), "w") as f:
