@@ -7,7 +7,12 @@
 #   make test        build them and run the automated tests
 #   make core-wii    compile src/core with devkitPPC (needs DEVKITPPC; from
 #                    the host: tools/build.sh . core-wii)
-#   make clean       remove build/linux and build/wii (not the core libraries)
+#   make SANITIZE=1  the same programs (and `make SANITIZE=1 test`) with
+#                    AddressSanitizer and UndefinedBehaviorSanitizer, the core
+#                    included, in build/linux-san/: any memory error or
+#                    undefined behaviour stops the program with a report
+#   make clean       remove build/linux, build/linux-san and build/wii (not
+#                    the core libraries)
 #
 # `make` also writes compile_commands.json (git-ignored) for editors: the
 # flags of every C file of ours, Linux and Wii, so VS Code needs no profile
@@ -18,7 +23,11 @@
 # warning: it never fails the build.
 #
 #   CORE=<name>      core to link (default: gambatte)
-#   LUWII_CFLAGS     extra compiler and linker flags (e.g. sanitizers)
+#   LUWII_CFLAGS     extra compiler and linker flags (for sanitizers, use
+#                    SANITIZE=1 instead: it keeps them out of build/linux)
+#
+# Changing SANITIZE's flags or LUWII_CFLAGS rebuilds the objects and the core
+# (a stamp file in build/<platform>/ records them).
 #
 # The core library comes from tools/build-core.sh, which this Makefile runs
 # when the library is missing. After updating a core, run it again by hand.
@@ -27,9 +36,43 @@
 
 CORE ?= gambatte
 
+# Sanitizer builds go to their own folders, so they never mix with the normal
+# objects. tools/build-core.sh gets the same flags through LUWII_SAN_FLAGS.
+# float-cast-overflow is not part of GCC's "undefined" group.
+ifeq ($(SANITIZE),1)
+PLATFORM  := linux-san
+SAN_FLAGS := -fsanitize=address,undefined,float-cast-overflow -fno-sanitize-recover=all \
+             -fno-omit-frame-pointer
+export LUWII_SAN_FLAGS := $(SAN_FLAGS)
+# Stop at the first error, with stack traces; tests/lsan.supp lists leaks in
+# system libraries (not ours) that LeakSanitizer reports at exit. Options the
+# user already set come first; ours come last, so they win.
+export ASAN_OPTIONS  := $(if $(ASAN_OPTIONS),$(ASAN_OPTIONS):)halt_on_error=1:detect_leaks=1
+export UBSAN_OPTIONS := $(if $(UBSAN_OPTIONS),$(UBSAN_OPTIONS):)halt_on_error=1:print_stacktrace=1
+export LSAN_OPTIONS  := $(if $(LSAN_OPTIONS),$(LSAN_OPTIONS):)suppressions=$(CURDIR)/tests/lsan.supp:print_suppressions=0
+else ifeq ($(SANITIZE),)
+PLATFORM  := linux
+SAN_FLAGS :=
+else
+$(error SANITIZE must be 1 or unset, not "$(SANITIZE)")
+endif
+OUT        := build/$(PLATFORM)
+LINK_FLAGS := $(SAN_FLAGS) $(LUWII_CFLAGS)
+TEST_OUT   := build/test-output$(if $(SAN_FLAGS),-san)
+
+# Rebuild when the flags change: the stamp is rewritten only when they differ.
+FLAGS_STAMP := $(OUT)/.flags
+FLAGS_NOW   := $(strip $(SAN_FLAGS) $(LUWII_CFLAGS))
+FLAGS_OLD   := $(if $(wildcard $(FLAGS_STAMP)),[$(strip $(file < $(FLAGS_STAMP)))],missing)
+ifneq ([$(FLAGS_NOW)],$(FLAGS_OLD))
+$(shell mkdir -p $(OUT))
+$(file > $(FLAGS_STAMP),$(FLAGS_NOW))
+endif
+
 WARNINGS := -Wall -Wextra -Wpedantic -Wshadow -Wstrict-prototypes \
             -Wmissing-prototypes -Wformat=2
-CFLAGS   := -std=c99 -O2 -g $(WARNINGS) $(LUWII_CFLAGS)
+BASE_CFLAGS := -std=c99 -O2 -g $(WARNINGS) $(LUWII_CFLAGS)
+CFLAGS      := $(BASE_CFLAGS) $(SAN_FLAGS)
 CPPFLAGS := -Isrc -Ithird_party -MMD -MP
 
 CORE_SRC     := $(wildcard src/core/*.c)
@@ -39,54 +82,56 @@ SDL2_SRC     := $(wildcard src/platform/sdl2/*.c) $(CLI_SRC)
 
 # ---- Linux ---------------------------------------------------------------
 
-LINUX_BIN := build/linux/luwii-headless-$(CORE)
-SDL2_BIN  := build/linux/luwii-sdl2-$(CORE)
-LINUX_LIB := build/lib/linux/lib$(CORE)_libretro.a
-LINUX_COMMON_LIB := build/lib/linux/lib$(CORE)_libretro_common.a
-LINUX_OBJ := $(patsubst %.c,build/linux/obj/%.o,$(CORE_SRC) $(HEADLESS_SRC))
-SDL2_OBJ  := $(patsubst %.c,build/linux/obj/%.o,$(CORE_SRC) $(SDL2_SRC))
+LINUX_BIN := $(OUT)/luwii-headless-$(CORE)
+SDL2_BIN  := $(OUT)/luwii-sdl2-$(CORE)
+LINUX_LIB := build/lib/$(PLATFORM)/lib$(CORE)_libretro.a
+LINUX_COMMON_LIB := build/lib/$(PLATFORM)/lib$(CORE)_libretro_common.a
+LINUX_OBJ := $(patsubst %.c,$(OUT)/obj/%.o,$(CORE_SRC) $(HEADLESS_SRC))
+SDL2_OBJ  := $(patsubst %.c,$(OUT)/obj/%.o,$(CORE_SRC) $(SDL2_SRC))
 CORE_LIBS := $(LINUX_LIB) $(LINUX_COMMON_LIB)
 
 # SDL2 headers as system headers (-isystem): their warnings are not ours.
 SDL2_CFLAGS := $(patsubst -I%,-isystem %,$(shell pkg-config --cflags sdl2 2>/dev/null))
 SDL2_LIBS   := $(shell pkg-config --libs sdl2 2>/dev/null)
 
-UNIT_TESTS := build/linux/test_audio_ring
+UNIT_TESTS := $(OUT)/test_audio_ring
 
 .PHONY: all test core-wii clean compile-commands
-all: $(LINUX_BIN) $(SDL2_BIN) compile_commands.json
+# The editor database describes the normal build only.
+all: $(LINUX_BIN) $(SDL2_BIN) $(if $(SAN_FLAGS),,compile_commands.json)
 
 # Linked with the C++ driver: the cores are C++ (libstdc++).
 $(LINUX_BIN): $(LINUX_OBJ) $(CORE_LIBS)
-	$(CXX) $(LUWII_CFLAGS) -o $@ $(LINUX_OBJ) $(CORE_LIBS) -lm
+	$(CXX) $(LINK_FLAGS) -o $@ $(LINUX_OBJ) $(CORE_LIBS) -lm
 
 $(SDL2_BIN): $(SDL2_OBJ) $(CORE_LIBS)
-	$(CXX) $(LUWII_CFLAGS) -o $@ $(SDL2_OBJ) $(CORE_LIBS) $(SDL2_LIBS) -lm
+	$(CXX) $(LINK_FLAGS) -o $@ $(SDL2_OBJ) $(CORE_LIBS) $(SDL2_LIBS) -lm
 
-build/linux/obj/src/platform/sdl2/%.o: CPPFLAGS += $(SDL2_CFLAGS)
-build/linux/obj/src/platform/sdl2/%.o: | sdl2-check
+$(OUT)/obj/src/platform/sdl2/%.o: CPPFLAGS += $(SDL2_CFLAGS)
+$(OUT)/obj/src/platform/sdl2/%.o: | sdl2-check
 
 .PHONY: sdl2-check
 sdl2-check:
 	@pkg-config --exists sdl2 || { echo "SDL2 not found: install libsdl2-dev (Debian, Ubuntu, Pop!_OS)" >&2; exit 1; }
 
-build/linux/test_audio_ring: build/linux/obj/tests/unit/test_audio_ring.o build/linux/obj/src/core/audio_ring.o
-	$(CC) $(LUWII_CFLAGS) -o $@ $^
+$(OUT)/test_audio_ring: $(OUT)/obj/tests/unit/test_audio_ring.o $(OUT)/obj/src/core/audio_ring.o
+	$(CC) $(LINK_FLAGS) -o $@ $^
 
-build/linux/obj/%.o: %.c
+$(OUT)/obj/%.o: %.c $(FLAGS_STAMP)
 	@mkdir -p $(dir $@)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
 # Both libraries come from one run of the script.
-$(LINUX_LIB) $(LINUX_COMMON_LIB) &:
-	tools/build-core.sh $(CORE) linux
+$(LINUX_LIB) $(LINUX_COMMON_LIB) &: $(FLAGS_STAMP)
+	tools/build-core.sh $(CORE) $(PLATFORM)
 
 # The SDL2 check runs with SDL's dummy video and audio drivers: no window
 # opens and no sound plays; the picture goes through SDL's software renderer
-# and is read back from the window.
+# and is read back from the window. Images go to build/test-output (or
+# build/test-output-san), so the two kinds of run do not overwrite each other.
 test: $(LINUX_BIN) $(SDL2_BIN) $(UNIT_TESTS)
 	@for t in $(UNIT_TESTS); do $$t || exit 1; done
-	python3 tests/acid2.py --runner $(LINUX_BIN) --sdl2 $(SDL2_BIN)
+	python3 tests/acid2.py --runner $(LINUX_BIN) --sdl2 $(SDL2_BIN) --out $(TEST_OUT)
 
 # ---- Editor support ----------------------------------------------------------
 
@@ -98,11 +143,14 @@ COMPILE_DB_CMD = python3 tools/compile-commands.py --out compile_commands.json \
                  $(LINUX_BIN) $(SDL2_BIN) $(UNIT_TESTS) \
                  || echo "warning: compile_commands.json not written (needs Python 3)" >&2
 
+# It describes the normal build only.
+NO_SAN_DB = $(if $(SAN_FLAGS),$(error compile_commands.json describes the normal build: run without SANITIZE))
+
 compile_commands.json: Makefile tools/compile-commands.py $(SRC_DIRS) $(IDE_STAMP)
-	@$(COMPILE_DB_CMD)
+	@$(NO_SAN_DB)$(COMPILE_DB_CMD)
 
 compile-commands:
-	@$(COMPILE_DB_CMD)
+	@$(NO_SAN_DB)$(COMPILE_DB_CMD)
 
 # ---- Wii (compile check of the platform-independent code) -----------------
 
@@ -115,10 +163,10 @@ core-wii: $(WII_OBJ)
 build/wii/obj/%.o: %.c
 	@test -n "$(DEVKITPPC)" || { echo "DEVKITPPC is not set (use: tools/build.sh . core-wii)" >&2; exit 1; }
 	@mkdir -p $(dir $@)
-	$(WII_CC) $(WII_FLAGS) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
+	$(WII_CC) $(WII_FLAGS) $(CPPFLAGS) $(BASE_CFLAGS) -c $< -o $@
 
 clean:
-	rm -rf build/linux build/wii
+	rm -rf build/linux build/linux-san build/wii
 
 -include $(sort $(LINUX_OBJ:.o=.d) $(SDL2_OBJ:.o=.d) $(WII_OBJ:.o=.d)) \
-         build/linux/obj/tests/unit/test_audio_ring.d
+         $(OUT)/obj/tests/unit/test_audio_ring.d

@@ -48,3 +48,25 @@ jobs:
           name: test-output
           path: build/test-output/
           if-no-files-found: ignore
+
+  # The same tests with AddressSanitizer and UndefinedBehaviorSanitizer, the
+  # core included: a memory error, undefined behaviour or leak fails the job.
+  sanitizers:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Install SDL2
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libsdl2-dev
+      - name: Build the core and the programs with ASan and UBSan
+        run: make SANITIZE=1
+      - name: Test with the sanitizers on
+        run: make SANITIZE=1 test
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: test-output-san
+          path: build/test-output-san/
+          if-no-files-found: ignore

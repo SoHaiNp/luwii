@@ -329,8 +329,12 @@ def run_case(case, runner, sdl2, outdir, tmpdir):
     ppm = os.path.join(tmpdir, case["name"] + ".ppm")
     env = None
     if case.get("sdl2"):
-        cmd = [sdl2, "--fast", "--no-audio", "--frames", str(FRAMES), "--screenshot", ppm]
-        cmd += ["--fullscreen"] if case.get("fullscreen") else ["--scale", str(SDL2_SCALE)]
+        # The full-screen cases keep the sound on (SDL's dummy audio driver),
+        # so the audio path and its callback thread run too, under the
+        # sanitizers in `make SANITIZE=1 test`.
+        cmd = [sdl2, "--fast", "--frames", str(FRAMES), "--screenshot", ppm]
+        cmd += (["--fullscreen"] if case.get("fullscreen")
+                else ["--no-audio", "--scale", str(SDL2_SCALE)])
         env = dict(os.environ, SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy")
     else:
         cmd = [runner, "--frames", str(FRAMES), "--dump", ppm]
