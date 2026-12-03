@@ -18,10 +18,9 @@
 
 #include "core/frontend.h"
 #include "core/log.h"
+#include "platform/common/cli.h"
 
 #define MOD "run"
-#define MAX_OPTIONS 32
-#define MAX_ROM_SIZE (64u * 1024 * 1024)
 #define MAX_FRAMES 10000000ul /* about 46 hours of emulated time at 60 fps */
 
 struct frame {
@@ -192,41 +191,6 @@ static int dump_ppm(const struct frame *fr, const char *path)
 	return ok;
 }
 
-static void *read_file(const char *path, size_t *size)
-{
-	FILE *f = fopen(path, "rb");
-	unsigned char *data = NULL;
-	long len;
-
-	if (!f) {
-		LW_LOGE(MOD, "cannot open %s: %s", path, strerror(errno));
-		return NULL;
-	}
-	if (fseek(f, 0, SEEK_END) != 0 || (len = ftell(f)) < 0 || fseek(f, 0, SEEK_SET) != 0) {
-		LW_LOGE(MOD, "cannot get the size of %s", path);
-		goto out;
-	}
-	if (len == 0 || (unsigned long)len > MAX_ROM_SIZE) {
-		LW_LOGE(MOD, "%s: unexpected size %ld bytes", path, len);
-		goto out;
-	}
-	data = malloc((size_t)len);
-	if (!data) {
-		LW_LOGE(MOD, "out of memory reading %s", path);
-		goto out;
-	}
-	if (fread(data, 1, (size_t)len, f) != (size_t)len) {
-		LW_LOGE(MOD, "short read on %s", path);
-		free(data);
-		data = NULL;
-		goto out;
-	}
-	*size = (size_t)len;
-out:
-	fclose(f);
-	return data;
-}
-
 static void usage(FILE *out)
 {
 	fprintf(out,
@@ -239,22 +203,9 @@ static void usage(FILE *out)
 	        "  --core-debug      show the core's debug log lines\n");
 }
 
-/* A plain decimal count from 0 to MAX_FRAMES (no sign, no spaces). */
-static int parse_count(const char *s, unsigned long *out)
-{
-	char *end;
-
-	if (*s < '0' || *s > '9')
-		return 0;
-	errno = 0;
-	*out = strtoul(s, &end, 10);
-	return errno == 0 && !*end && *out <= MAX_FRAMES;
-}
-
 int main(int argc, char **argv)
 {
-	static char option_buf[MAX_OPTIONS][256];
-	struct lw_option_setting options[MAX_OPTIONS];
+	static struct lw_cli_options options;
 	struct lw_frontend_config config;
 	struct lw_platform platform;
 	struct lw_av_info av;
@@ -295,28 +246,18 @@ int main(int argc, char **argv)
 		}
 		a++;
 		if (strcmp(arg, "--frames") == 0) {
-			if (!parse_count(val, &frames) || frames == 0) {
+			if (!lw_cli_parse_count(val, MAX_FRAMES, &frames) || frames == 0) {
 				fprintf(stderr, "bad --frames: %s\n", val);
 				return 2;
 			}
 		} else if (strcmp(arg, "--hash-every") == 0) {
-			if (!parse_count(val, &hash_every)) {
+			if (!lw_cli_parse_count(val, MAX_FRAMES, &hash_every)) {
 				fprintf(stderr, "bad --hash-every: %s\n", val);
 				return 2;
 			}
 		} else if (strcmp(arg, "--option") == 0) {
-			char *eq;
-			size_t n = config.option_count;
-
-			if (n == MAX_OPTIONS || strlen(val) >= sizeof option_buf[0] ||
-			    !(eq = strchr(strcpy(option_buf[n], val), '=')) || eq == option_buf[n]) {
-				fprintf(stderr, "bad --option (KEY=VALUE, at most %d): %s\n", MAX_OPTIONS, val);
+			if (!lw_cli_add_option(&options, val))
 				return 2;
-			}
-			*eq = '\0';
-			options[n].key = option_buf[n];
-			options[n].value = eq + 1;
-			config.option_count = n + 1;
 		} else if (strcmp(arg, "--dump") == 0) {
 			dump = val;
 		} else if (strcmp(arg, "--system-dir") == 0) {
@@ -331,7 +272,8 @@ int main(int argc, char **argv)
 		usage(stderr);
 		return 2;
 	}
-	config.options = options;
+	config.options = options.settings;
+	config.option_count = options.count;
 
 	memset(&platform, 0, sizeof platform);
 	platform.user = &fr;
@@ -341,7 +283,7 @@ int main(int argc, char **argv)
 
 	if (!lw_frontend_init(&platform, &config))
 		return 1;
-	if (!(data = read_file(rom, &size)) || !lw_frontend_load(rom, data, size))
+	if (!(data = lw_cli_read_file(rom, &size)) || !lw_frontend_load(rom, data, size))
 		goto out;
 
 	/* Allocate once, outside the frame loop. */

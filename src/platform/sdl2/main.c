@@ -1,0 +1,413 @@
+/* Linux SDL2 frontend: window, audio, keyboard and game controller.
+ *
+ * Each frame: handle window events, run the core for one frame (it uploads
+ * the picture, queues audio and reads the buttons through the callbacks),
+ * draw, then wait. Waiting follows the audio device: the emulation produces
+ * audio at the core's rate and waits whenever more than the target latency
+ * is queued, so it runs at the speed the sound plays. Without audio it
+ * follows a timer at the core's frame rate. No vsync: the two clocks
+ * (display 60 Hz, Game Boy 59.73 Hz) would fight; an occasional torn frame
+ * is the price for now.
+ *
+ * Keys: arrows = D-pad, X = A, Z = B, S = X, A = Y, Q = L, W = R,
+ * Enter = Start, Right Shift or Backspace = Select; F11 = full screen,
+ * Esc = quit. A game controller works too (first one found).
+ */
+#include "platform/sdl2/sdl2.h"
+
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "core/frontend.h"
+#include "core/log.h"
+#include "platform/common/cli.h"
+
+#define MOD "sdl"
+#define MAX_FRAMES 10000000ul
+#define MAX_SCALE 10ul
+#define DEFAULT_SCALE 4ul
+
+struct video {
+	SDL_Window *window;
+	SDL_Renderer *renderer;
+	SDL_Texture *texture;
+	enum lw_pixel_format format;
+	unsigned tex_w, tex_h; /* texture size = the core's maximum geometry */
+	unsigned w, h;         /* size of the last frame */
+	bool bad_frame_logged;
+};
+
+static Uint64 t0;
+
+static uint32_t clock_ms(void)
+{
+	return (uint32_t)((SDL_GetPerformanceCounter() - t0) * 1000 / SDL_GetPerformanceFrequency());
+}
+
+static void log_to_stderr(void *user, const char *line)
+{
+	(void)user;
+	fprintf(stderr, "%s\n", line);
+}
+
+static Uint32 sdl_format(enum lw_pixel_format f)
+{
+	switch (f) {
+	case LW_PIXEL_XRGB8888:
+		return SDL_PIXELFORMAT_RGB888; /* SDL2's name for XRGB8888 */
+	case LW_PIXEL_RGB565:
+		return SDL_PIXELFORMAT_RGB565;
+	default:
+		return SDL_PIXELFORMAT_RGB555; /* 0RGB1555 */
+	}
+}
+
+/* lw_platform.video: copy the frame into the streaming texture. */
+static void on_video(void *user, const void *pixels, unsigned width, unsigned height,
+                     size_t pitch, enum lw_pixel_format format)
+{
+	struct video *v = user;
+	SDL_Rect rect;
+
+	if (!pixels)
+		return; /* duplicate frame: the texture still holds it */
+	if (format != v->format || width > v->tex_w || height > v->tex_h) {
+		if (!v->bad_frame_logged)
+			LW_LOGE(MOD, "frame %ux%u (format %d) does not fit the %ux%u texture (format %d)",
+			        width, height, (int)format, v->tex_w, v->tex_h, (int)v->format);
+		v->bad_frame_logged = true;
+		return;
+	}
+	rect.x = rect.y = 0;
+	rect.w = (int)width;
+	rect.h = (int)height;
+	SDL_UpdateTexture(v->texture, &rect, pixels, (int)pitch);
+	if (width != v->w || height != v->h) {
+		v->w = width;
+		v->h = height;
+		SDL_RenderSetLogicalSize(v->renderer, (int)width, (int)height);
+	}
+}
+
+static void draw(struct video *v)
+{
+	SDL_Rect src;
+
+	src.x = src.y = 0;
+	src.w = (int)v->w;
+	src.h = (int)v->h;
+	SDL_SetRenderDrawColor(v->renderer, 0, 0, 0, 255);
+	SDL_RenderClear(v->renderer);
+	if (v->w)
+		SDL_RenderCopy(v->renderer, v->texture, &src, NULL);
+}
+
+/* Reads back what the window shows (call between draw and present) and
+ * writes it as a binary PPM. Lets tests check the whole video path. */
+static bool screenshot(struct video *v, const char *path)
+{
+	int w, h;
+	unsigned char *rgb;
+	FILE *f;
+	bool ok;
+
+	if (SDL_GetRendererOutputSize(v->renderer, &w, &h) != 0)
+		return false;
+	rgb = malloc((size_t)w * (size_t)h * 3);
+	if (!rgb)
+		return false;
+	ok = SDL_RenderReadPixels(v->renderer, NULL, SDL_PIXELFORMAT_RGB24, rgb, w * 3) == 0;
+	if (!ok)
+		LW_LOGE(MOD, "cannot read the window back: %s", SDL_GetError());
+	f = ok ? fopen(path, "wb") : NULL;
+	if (ok && !f)
+		LW_LOGE(MOD, "cannot write %s: %s", path, strerror(errno));
+	if (f) {
+		fprintf(f, "P6\n%d %d\n255\n", w, h);
+		ok = fwrite(rgb, 3, (size_t)w * (size_t)h, f) == (size_t)w * (size_t)h;
+		ok = fclose(f) == 0 && ok;
+	} else {
+		ok = false;
+	}
+	free(rgb);
+	if (ok)
+		LW_LOGI(MOD, "window (%dx%d) saved to %s", w, h, path);
+	return ok;
+}
+
+static bool open_video(struct video *v, const char *title, const struct lw_av_info *av,
+                       unsigned long scale, bool fullscreen)
+{
+	Uint32 flags = SDL_WINDOW_RESIZABLE | (fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
+
+	v->format = lw_frontend_pixel_format();
+	v->tex_w = av->max_width;
+	v->tex_h = av->max_height;
+	SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "nearest");
+	v->window = SDL_CreateWindow(title, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
+	                             (int)(av->base_width * scale), (int)(av->base_height * scale),
+	                             flags);
+	if (!v->window) {
+		LW_LOGE(MOD, "cannot open a window: %s", SDL_GetError());
+		return false;
+	}
+	v->renderer = SDL_CreateRenderer(v->window, -1, 0);
+	if (!v->renderer) {
+		LW_LOGE(MOD, "cannot create a renderer: %s", SDL_GetError());
+		return false;
+	}
+	v->texture = SDL_CreateTexture(v->renderer, sdl_format(v->format),
+	                               SDL_TEXTUREACCESS_STREAMING, (int)v->tex_w, (int)v->tex_h);
+	if (!v->texture) {
+		LW_LOGE(MOD, "cannot create a %ux%u texture: %s", v->tex_w, v->tex_h, SDL_GetError());
+		return false;
+	}
+	/* Whole multiples of the game's size only: every Game Boy pixel becomes
+	 * the same square of screen pixels, with black bars around if needed. */
+	SDL_RenderSetLogicalSize(v->renderer, (int)av->base_width, (int)av->base_height);
+	SDL_RenderSetIntegerScale(v->renderer, SDL_TRUE);
+	{
+		SDL_RendererInfo info;
+
+		if (SDL_GetRendererInfo(v->renderer, &info) == 0)
+			LW_LOGI(MOD, "video: %s, renderer %s, window %lux scale",
+			        SDL_GetCurrentVideoDriver(), info.name, scale);
+	}
+	return true;
+}
+
+static void close_video(struct video *v)
+{
+	if (v->texture)
+		SDL_DestroyTexture(v->texture);
+	if (v->renderer)
+		SDL_DestroyRenderer(v->renderer);
+	if (v->window)
+		SDL_DestroyWindow(v->window);
+}
+
+/* Timer pacing: sleep until the next frame is due. If more than a quarter
+ * of a second behind (the window was dragged, the machine stalled), start
+ * over from now instead of running fast to catch up. */
+static void wait_timer(double fps, Uint64 *next)
+{
+	Uint64 freq = SDL_GetPerformanceFrequency();
+	Uint64 now = SDL_GetPerformanceCounter();
+
+	if (*next == 0)
+		*next = now;
+	*next += (Uint64)(freq / fps);
+	if (now > *next + freq / 4) {
+		*next = now;
+		return;
+	}
+	while ((now = SDL_GetPerformanceCounter()) < *next) {
+		Uint64 ms = (*next - now) * 1000 / freq;
+		if (ms > 1)
+			SDL_Delay((Uint32)(ms - 1));
+	}
+}
+
+static const char *base_name(const char *path)
+{
+	const char *slash = strrchr(path, '/');
+
+	return slash ? slash + 1 : path;
+}
+
+static void usage(FILE *out)
+{
+	fprintf(out,
+	        "usage: luwii-sdl2 [options] <rom>\n"
+	        "  --scale N           window size in multiples of the game picture (1-10, default 4)\n"
+	        "  --fullscreen        start in full screen (F11 toggles)\n"
+	        "  --option KEY=VAL    set a core option (repeatable; unknown keys or values fail)\n"
+	        "  --system-dir DIR    directory for BIOS files (default: none)\n"
+	        "  --no-audio          no sound; pace frames by timer\n"
+	        "  --audio-latency MS  audio queue target, 16-250 (default 64)\n"
+	        "  --core-debug        show the core's debug log lines\n"
+	        "for tests:\n"
+	        "  --frames N          quit after N frames\n"
+	        "  --fast              do not wait between frames\n"
+	        "  --screenshot FILE   save what the window shows after the last frame (PPM)\n"
+	        "keys: arrows, X = A, Z = B, S = X, A = Y, Q = L, W = R, Enter = Start,\n"
+	        "      Right Shift or Backspace = Select, F11 = full screen, Esc = quit\n");
+}
+
+int main(int argc, char **argv)
+{
+	static struct lw_cli_options options;
+	struct lw_frontend_config config;
+	struct lw_platform platform;
+	struct lw_core_info info;
+	struct lw_av_info av;
+	struct video video;
+	unsigned long scale = DEFAULT_SCALE, max_frames = 0, latency = LW_AUDIO_LATENCY_DEFAULT_MS;
+	unsigned long frame = 0;
+	bool fullscreen = false, use_audio = true, fast = false, running = true, audio_ok;
+	const char *rom = NULL, *shot = NULL;
+	char title[256];
+	void *data = NULL;
+	size_t size = 0;
+	Uint64 next_frame = 0, start;
+	int status = 1;
+	int a;
+
+	SDL_SetMainReady();
+	t0 = SDL_GetPerformanceCounter();
+	lw_log_init(clock_ms, log_to_stderr, NULL);
+	memset(&config, 0, sizeof config);
+	memset(&video, 0, sizeof video);
+
+	for (a = 1; a < argc; a++) {
+		const char *arg = argv[a];
+		const char *val = a + 1 < argc ? argv[a + 1] : NULL;
+		bool takes_value = true;
+
+		if (strcmp(arg, "-h") == 0 || strcmp(arg, "--help") == 0) {
+			usage(stdout);
+			return 0;
+		} else if (strcmp(arg, "--fullscreen") == 0) {
+			fullscreen = true, takes_value = false;
+		} else if (strcmp(arg, "--no-audio") == 0) {
+			use_audio = false, takes_value = false;
+		} else if (strcmp(arg, "--fast") == 0) {
+			fast = true, takes_value = false;
+		} else if (strcmp(arg, "--core-debug") == 0) {
+			config.log_core_debug = true, takes_value = false;
+		} else if (arg[0] != '-') {
+			if (rom) {
+				usage(stderr);
+				return 2;
+			}
+			rom = arg, takes_value = false;
+		}
+		if (!takes_value)
+			continue;
+		if (!val) {
+			fprintf(stderr, "%s needs a value\n", arg);
+			return 2;
+		}
+		a++;
+		if (strcmp(arg, "--scale") == 0) {
+			if (!lw_cli_parse_count(val, MAX_SCALE, &scale) || scale == 0) {
+				fprintf(stderr, "bad --scale (1-%lu): %s\n", MAX_SCALE, val);
+				return 2;
+			}
+		} else if (strcmp(arg, "--audio-latency") == 0) {
+			if (!lw_cli_parse_count(val, LW_AUDIO_LATENCY_MAX_MS, &latency) || latency < 16) {
+				fprintf(stderr, "bad --audio-latency (16-%d): %s\n", LW_AUDIO_LATENCY_MAX_MS, val);
+				return 2;
+			}
+		} else if (strcmp(arg, "--frames") == 0) {
+			if (!lw_cli_parse_count(val, MAX_FRAMES, &max_frames) || max_frames == 0) {
+				fprintf(stderr, "bad --frames: %s\n", val);
+				return 2;
+			}
+		} else if (strcmp(arg, "--option") == 0) {
+			if (!lw_cli_add_option(&options, val))
+				return 2;
+		} else if (strcmp(arg, "--system-dir") == 0) {
+			config.system_dir = val;
+		} else if (strcmp(arg, "--screenshot") == 0) {
+			shot = val;
+		} else {
+			fprintf(stderr, "unknown option %s\n", arg);
+			usage(stderr);
+			return 2;
+		}
+	}
+	if (!rom) {
+		usage(stderr);
+		return 2;
+	}
+	if (shot && !max_frames) {
+		fprintf(stderr, "--screenshot needs --frames\n");
+		return 2;
+	}
+	config.options = options.settings;
+	config.option_count = options.count;
+
+	if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER | (use_audio ? SDL_INIT_AUDIO : 0)) != 0) {
+		LW_LOGE(MOD, "SDL_Init failed: %s", SDL_GetError());
+		return 1;
+	}
+
+	memset(&platform, 0, sizeof platform);
+	platform.user = &video;
+	platform.video = on_video;
+	platform.audio = lw_sdl_audio_push;
+	platform.input_poll = lw_sdl_input_poll;
+	platform.input_state = lw_sdl_input_state;
+	if (!lw_frontend_init(&platform, &config))
+		goto out_sdl;
+	if (!(data = lw_cli_read_file(rom, &size)) || !lw_frontend_load(rom, data, size))
+		goto out;
+
+	lw_frontend_av_info(&av);
+	lw_frontend_core_info(&info);
+	snprintf(title, sizeof title, "LuWii - %s (%s)", base_name(rom), info.name);
+	if (!open_video(&video, title, &av, scale, fullscreen))
+		goto out;
+	audio_ok = use_audio && lw_sdl_audio_open(av.sample_rate, (unsigned)latency);
+
+	start = SDL_GetPerformanceCounter();
+	while (running) {
+		SDL_Event e;
+
+		while (SDL_PollEvent(&e)) {
+			if (e.type == SDL_QUIT) {
+				running = false;
+			} else if (e.type == SDL_KEYDOWN && !e.key.repeat) {
+				if (e.key.keysym.scancode == SDL_SCANCODE_ESCAPE) {
+					running = false;
+				} else if (e.key.keysym.scancode == SDL_SCANCODE_F11) {
+					fullscreen = !fullscreen;
+					SDL_SetWindowFullscreen(video.window,
+					                        fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
+				}
+			} else {
+				lw_sdl_input_event(&e);
+			}
+		}
+		if (!running)
+			break;
+
+		lw_frontend_run_frame();
+		frame++;
+		draw(&video);
+		if (max_frames && frame == max_frames) {
+			if (shot && !screenshot(&video, shot))
+				goto out;
+			running = false;
+		}
+		SDL_RenderPresent(video.renderer);
+
+		if (fast)
+			continue;
+		if (audio_ok && !lw_sdl_audio_wait()) {
+			LW_LOGW(MOD, "the audio device stopped consuming; pacing by timer");
+			audio_ok = false;
+		}
+		if (!audio_ok)
+			wait_timer(av.fps, &next_frame);
+	}
+	{
+		double secs = (double)(SDL_GetPerformanceCounter() - start) / SDL_GetPerformanceFrequency();
+
+		LW_LOGI(MOD, "%lu frames in %.2f s (%.2f fps; the core asks for %.2f)", frame, secs,
+		        secs > 0 ? frame / secs : 0.0, av.fps);
+	}
+	status = 0;
+out:
+	lw_sdl_audio_close();
+	lw_sdl_input_close();
+	close_video(&video);
+	lw_frontend_deinit();
+	free(data);
+out_sdl:
+	SDL_Quit();
+	return status;
+}

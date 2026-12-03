@@ -88,6 +88,9 @@ void lw_frontend_core_info(struct lw_core_info *out);
 bool lw_frontend_load(const char *path, const void *data, size_t size);
 /* Valid after a successful load; the core may change it while running. */
 void lw_frontend_av_info(struct lw_av_info *out);
+/* The pixel format the core asked for. Cores set it while loading, so after
+ * a successful load it is known before the first frame. */
+enum lw_pixel_format lw_frontend_pixel_format(void);
 void lw_frontend_run_frame(void);
 /* Core memory (RETRO_MEMORY_SAVE_RAM, RETRO_MEMORY_SYSTEM_RAM, ...), for
  * rcheevos. NULL with *size 0 if the core does not expose it. */

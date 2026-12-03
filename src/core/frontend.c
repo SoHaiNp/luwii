@@ -423,6 +423,11 @@ void lw_frontend_av_info(struct lw_av_info *out)
 	out->sample_rate = fe.av.timing.sample_rate;
 }
 
+enum lw_pixel_format lw_frontend_pixel_format(void)
+{
+	return fe.pixel_format;
+}
+
 void lw_frontend_run_frame(void)
 {
 	if (fe.loaded)
