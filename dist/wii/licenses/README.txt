@@ -16,8 +16,8 @@ It is built from these parts, each under its own license:
   Gambatte (Game Boy core)         GPL-2.0-only   Gambatte-GPL-2.0.txt
     its audio resampler blipper    MIT            blipper-MIT.txt
     its copy of libretro-common    MIT            libretro-common.txt
-    (its GPL-3.0 cc_resampler.c is replaced by LuWii's own, MIT, at build
-    time: cores/overrides/gambatte in the source)
+    (its GPL-3.0 cc_resampler.c and .h are replaced by LuWii's own, MIT, at
+    build time: cores/overrides/gambatte in the source)
   libogc (video, the AESND audio mixer, GameCube controllers, system;
     version in SOURCE.txt)         zlib, BSD for RTEMS parts   libogc.txt
     video.c, wiisd.c, gcsd.c       BSD-3-Clause   libogc-bsd-files.txt

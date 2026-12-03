@@ -166,7 +166,7 @@ $(OUT)/test_pace: $(OUT)/obj/tests/unit/test_pace.o $(OUT)/obj/src/core/pace.o
 # Our replacement for Gambatte's GPL-3.0 cc_resampler.c (THIRD_PARTY.md).
 CC_RESAMPLER := cores/overrides/gambatte/libgambatte/libretro/cc_resampler.c
 $(OUT)/obj/tests/unit/test_cc_resampler.o $(OUT)/obj/$(CC_RESAMPLER:.c=.o): \
-  CPPFLAGS += -Icores/gambatte/libgambatte/libretro
+  CPPFLAGS += -Icores/overrides/gambatte/libgambatte/libretro
 $(OUT)/test_cc_resampler: $(OUT)/obj/tests/unit/test_cc_resampler.o $(OUT)/obj/$(CC_RESAMPLER:.c=.o)
 	$(CC) $(LINK_FLAGS) -o $@ $^
 
@@ -257,7 +257,8 @@ wii: $(WII_DOL) $(WII_APP)/boot.dol $(WII_APP)/meta.xml wii-licenses wii-source
 # and THIRD_PARTY.md, #50). SOURCE.txt names the commit, the submodules and
 # the toolchain it was built from; it also goes into the source archive,
 # where tools/build-core.sh reads the core's version without git.
-IN_GIT := $(shell git rev-parse --git-dir >/dev/null 2>&1 && echo yes)
+# (Our own .git, not that of a folder this one was unpacked into.)
+IN_GIT := $(if $(wildcard .git),yes)
 wii-licenses:
 	rm -rf $(WII_APP)/licenses && mkdir -p $(WII_APP)/licenses
 	cp dist/wii/licenses/*.txt $(WII_APP)/licenses/
@@ -272,7 +273,7 @@ ifeq ($(IN_GIT),yes)
 	    's/.*_V_STRING[^"]*"\([^"]*\)".*/\1/p' $(DEVKITPRO)/libogc/include/ogc/libversion.h)"; \
 	} > $(WII_APP)/licenses/SOURCE.txt
 	@test -z "$$(git status --porcelain)" || \
-	  echo "warning: uncommitted changes or untracked files; they are not in the source archive" >&2
+	  echo "warning: uncommitted changes (archived as they are now) or untracked files (not archived)" >&2
 else
 	@if [ -f SOURCE.txt ]; then cp SOURCE.txt $(WII_APP)/licenses/SOURCE.txt; \
 	else echo "Built outside git: source unknown" > $(WII_APP)/licenses/SOURCE.txt; fi

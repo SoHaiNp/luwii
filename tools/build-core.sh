@@ -74,7 +74,8 @@ fi
 mkdir -p "$WORK" "$OUT"
 printf '%s' "$EXTRA" > "$WORK/.luwii-flags"
 # Copy the sources (no .git); keep timestamps so rebuilds are incremental.
-if git -C "$SRC" rev-parse --git-dir >/dev/null 2>&1; then
+# The submodule's own .git (a file in a submodule), not an outer repository's.
+if [ -e "$SRC/.git" ]; then
 	(cd "$SRC" && git ls-files -z) | rsync -a --from0 --files-from=- "$SRC/" "$WORK/"
 	VERSION=$(git -C "$SRC" rev-parse --short HEAD)
 else
@@ -83,8 +84,15 @@ else
 		"$REPO/SOURCE.txt" 2>/dev/null || true)
 	VERSION=${VERSION:-unknown}
 fi
+# Copied only where they differ, with a fresh time, so the core's make
+# rebuilds what uses them even after a branch switch restored older times.
 if [ -d "$REPO/cores/overrides/$CORE" ]; then
-	rsync -a "$REPO/cores/overrides/$CORE/" "$WORK/"
+	(cd "$REPO/cores/overrides/$CORE" && find . -type f) | while read -r f; do
+		cmp -s "$REPO/cores/overrides/$CORE/$f" "$WORK/$f" || {
+			mkdir -p "$(dirname "$WORK/$f")"
+			cp "$REPO/cores/overrides/$CORE/$f" "$WORK/$f"
+		}
+	done
 fi
 
 # Second pass over the core's Makefile, with STATIC_LINKING=0 so that its
