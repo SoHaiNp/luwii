@@ -1,0 +1,122 @@
+/* Audio on the Wii: libogc's AESND runs a mixer on the console's DSP, which
+ * resamples each voice to the hardware's 48 kHz. We use one stereo voice in
+ * streaming mode, played at the core's rate (32768 Hz for the Game Boy)
+ * nudged by core/pace.h; the DSP does the resampling.
+ *
+ * The emulation pushes into a ring buffer (core/audio_ring.h); the voice's
+ * callback, which AESND calls from the DSP interrupt whenever it has taken
+ * all of the last block, pops the next block from it. The ring is not
+ * thread-safe, so the main thread turns interrupts off around its calls
+ * (a few microseconds). Missing audio becomes silence and is counted.
+ */
+#include "platform/wii/wii.h"
+
+#include <string.h>
+
+#include <aesndlib.h>
+#include <gccore.h>
+#include <ogc/machine/processor.h> /* _CPU_ISR_Disable */
+
+#include "core/audio_ring.h"
+#include "core/log.h"
+
+#define MOD "aud"
+#define RING_FRAMES 4096 /* 125 ms at 32768 Hz; a power of two */
+#define TARGET_FRAMES 2048
+/* AESND copies 1152 bytes at a time into its own buffer: a block that size
+ * (288 stereo frames, 9 ms) is taken in one go. */
+#define BLOCK_FRAMES 288
+
+static int16_t ring_storage[RING_FRAMES * 2];
+static struct lw_audio_ring ring;
+static int16_t block[BLOCK_FRAMES * 2] ATTRIBUTE_ALIGN(32);
+static AESNDPB *voice;
+static double core_rate;
+static bool playing;
+
+/* DSP interrupt: the voice has taken the previous block. AESND copies the
+ * block before it calls here again, so one block is enough. */
+static void on_voice(AESNDPB *pb, u32 state, void *arg)
+{
+	(void)arg;
+	if (state != VOICE_STATE_STREAM)
+		return;
+	lw_audio_ring_pop(&ring, block, BLOCK_FRAMES);
+	AESND_SetVoiceBuffer(pb, block, sizeof block);
+}
+
+bool lw_wii_audio_open(double rate)
+{
+	if (!(rate > 1000 && rate < 96000)) {
+		LW_LOGE(MOD, "unusable sample rate %.1f Hz: no sound", rate);
+		return false;
+	}
+	lw_audio_ring_init(&ring, ring_storage, RING_FRAMES);
+	core_rate = rate;
+	AESND_Init();
+	voice = AESND_AllocateVoiceWithArg(on_voice, NULL);
+	if (!voice) {
+		LW_LOGE(MOD, "no AESND voice: no sound");
+		return false;
+	}
+	memset(block, 0, sizeof block);
+	AESND_SetVoiceFormat(voice, VOICE_STEREO16);
+	AESND_SetVoiceFrequency(voice, (f32)rate);
+	AESND_SetVoiceStream(voice, true);
+	AESND_SetVoiceBuffer(voice, block, sizeof block);
+	/* Stopped until the ring holds TARGET_FRAMES (lw_wii_audio_update). */
+	LW_LOGI(MOD, "AESND: %.0f Hz stereo, resampled to 48 kHz by the DSP; buffer %d ms",
+	        rate, (int)(TARGET_FRAMES * 1000 / rate));
+	return true;
+}
+
+size_t lw_wii_audio_push(void *user, const int16_t *frames, size_t count)
+{
+	u32 level;
+
+	(void)user;
+	if (!voice)
+		return count;
+	_CPU_ISR_Disable(level);
+	lw_audio_ring_push(&ring, frames, count);
+	_CPU_ISR_Restore(level);
+	return count; /* what does not fit is dropped and counted */
+}
+
+void lw_wii_audio_update(const struct lw_pace *pace)
+{
+	u32 level;
+	size_t fill;
+
+	if (!voice)
+		return;
+	_CPU_ISR_Disable(level);
+	fill = lw_audio_ring_fill(&ring);
+	_CPU_ISR_Restore(level);
+	if (!playing && fill >= TARGET_FRAMES) {
+		AESND_SetVoiceStop(voice, false);
+		playing = true;
+	}
+	AESND_SetVoiceFrequency(voice, (f32)lw_pace_audio_rate(pace, core_rate, fill, TARGET_FRAMES));
+}
+
+void lw_wii_audio_close(void)
+{
+	u32 level;
+	unsigned long dropped, missing, played;
+
+	if (!voice)
+		return;
+	AESND_SetVoiceStop(voice, true);
+	_CPU_ISR_Disable(level);
+	dropped = ring.dropped;
+	missing = ring.missing;
+	played = (unsigned long)ring.read; /* frames taken by the DSP, silence not counted */
+	_CPU_ISR_Restore(level);
+	AESND_FreeVoice(voice);
+	voice = NULL;
+	AESND_Pause(true);
+	LW_LOGI(MOD, "audio played %lu ms, dropped %lu ms, missing (silence) %lu ms",
+	        (unsigned long)(played * 1000 / core_rate), (unsigned long)(dropped * 1000 / core_rate),
+	        (unsigned long)(missing * 1000 / core_rate));
+}

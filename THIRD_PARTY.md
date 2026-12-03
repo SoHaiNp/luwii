@@ -6,7 +6,9 @@ Components used or planned, with their licenses. A component is listed under **I
 
 | Component | Used for | License | Source |
 |---|---|---|---|
-| libogc | Wii hardware library (video, input, SD, network) | zlib, with BSD-licensed RTEMS portions | https://github.com/devkitPro/libogc |
+| libogc | Wii hardware library (video, GameCube controllers, SD, network); its AESND audio mixer (`libaesnd`) | zlib, with BSD-licensed RTEMS portions | https://github.com/devkitPro/libogc |
+| wiiuse (libogc's copy, `libwiiuse`) | Wii Remote and Classic Controller (`WPAD`) | mixed: `wpad.c` zlib; several files (`classic.c`, `dynamics.c`, `wiiboard.c`, `guitar_hero_3.c`) **GPL-3.0-or-later**; others carry no notice. See "Combining licenses" | https://github.com/devkitPro/libogc/tree/master/wiiuse |
+| lwBT (libogc's copy, `libbte`) | Bluetooth stack under the Wii Remote | BSD-3-Clause | https://github.com/devkitPro/libogc/tree/master/lwbt |
 | libfat | FAT filesystem on SD/USB | BSD-3-Clause | https://github.com/devkitPro/libfat |
 | devkitPPC / newlib | toolchain and C library | GPL (toolchain, does not apply to output); newlib: BSD-style | https://devkitpro.org |
 | Gambatte (libretro) | Game Boy / Game Boy Color core, `cores/gambatte` submodule | GPL-2.0-only | https://github.com/libretro/gambatte-libretro |
@@ -23,6 +25,7 @@ Components used or planned, with their licenses. A component is listed under **I
 - MIT and zlib components can be linked with any core.
 - Each core is linked into its own `.dol`, which is then covered by that core's license.
 - Cores with non-commercial licenses (for example Snes9x and Genesis Plus GX) are incompatible with the GPL and are never linked into the same binary as GPL code.
+- **Open question (found with #11): the Wii `.dol` with Gambatte.** It links Gambatte (GPL-2.0-only) and libogc's wiiuse, parts of which are GPL-3.0-or-later. The two licenses cannot be combined in one binary that is shared with others, so the Gambatte `.dol` is not distributed (CI builds it without uploading it) until this is settled. Building it and running it on one's own console is not affected. Tracked in its own issue.
 
 ## Spleen license
 

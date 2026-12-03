@@ -2,7 +2,7 @@
 
 A homebrew emulation hub for the Nintendo Wii with [RetroAchievements](https://retroachievements.org) support, built **without RetroArch**: our own frontend, libretro cores linked statically, and [`rcheevos`](https://github.com/RetroAchievements/rcheevos) for achievements.
 
-> **Status: pre-alpha.** Game Boy and Game Boy Color games are playable **on Linux** (SDL2 window, sound, keyboard or controller), and the frontend passes the dmg-acid2 and cgb-acid2 picture tests. Nothing runs on the Wii yet: the Wii backend is milestone M3.
+> **Status: pre-alpha.** Game Boy and Game Boy Color games are playable **on Linux** (SDL2 window, sound, keyboard or controller), with RetroAchievements, and **in Dolphin** (the Wii program: picture, sound and controllers; no achievements on the Wii yet, they need its network layer, #12). The frontend passes the dmg-acid2 and cgb-acid2 picture tests on both. Not yet tried on a real Wii.
 
 ## Goals
 
@@ -44,7 +44,9 @@ tools/build-core.sh gambatte linux          # -> build/lib/linux/libgambatte_lib
 make                                        # -> build/linux/luwii-headless-gambatte, luwii-sdl2-gambatte, compile_commands.json
 make test                                   # unit, HTTP and picture tests (Python 3, no extra packages)
 make SANITIZE=1 test                        # the same, with ASan and UBSan, core included
-tools/build.sh . core-wii                   # compile src/core for the Wii (portability check)
+tools/build.sh . wii                        # -> build/wii/luwii-gambatte.dol and build/wii/apps/luwii/ (Homebrew Channel)
+tools/build.sh . core-wii                   # only compile src/core for the Wii (portability check)
+make test-dolphin                           # the Wii program in Dolphin against the acid2 references (local only)
 ```
 
 Cores are built out of tree, from a copy under `build/cores/`, so the submodules stay clean. Each core also yields `lib<core>_libretro_common.a`, the core's own copy of libretro-common: statically linked cores expect the frontend to provide it. The Linux build uses the host compiler; `LUWII_CFLAGS` adds flags such as sanitizers. `make` runs `tools/build-core.sh` when the core library is missing.
@@ -60,7 +62,7 @@ build/linux/luwii-sdl2-gambatte --log-level debug game.gb          # everything
 LUWII_LOG=warn,http=debug build/linux/luwii-sdl2-gambatte game.gb  # quiet, but all of the HTTP traffic
 ```
 
-Modules: `fe` (frontend), `core` (the emulator core), `run` (the headless runner), `sdl` (the window, and SDL's own messages), `inp` (input), `aud` (audio), `http`, `cli`; names are matched in any case, and a name with spaces or other punctuation is refused. Passwords and tokens are redacted at every level. The last 64 lines are also kept in memory for crash reports. On the Wii the same setting will come from the configuration file on the SD card.
+Modules: `fe` (frontend), `core` (the emulator core), `run` (the headless runner), `sdl` (the window, and SDL's own messages), `inp` (input), `aud` (audio), `http`, `cli`; on the Wii, `wii` (the program), `gx` (video) and `aud`; names are matched in any case, and a name with spaces or other punctuation is refused. Passwords and tokens are redacted at every level. The last 64 lines are also kept in memory for crash reports. On the Wii the same setting goes in `luwii/args.txt` on the SD card (`--log-level debug`).
 
 ## Testing
 
@@ -77,11 +79,13 @@ build/linux/luwii-headless-gambatte --frames 300 --hash-every 60 \
     --option gambatte_gb_hwmode=GB --dump frame.ppm tests/roms/dmg-acid2/dmg-acid2.gb
 ```
 
-It prints `frame <n> <hash> <w>x<h> <format>` for the hashed frames. The hash is computed from pixel values with the unused bits masked, not from memory bytes, so it does not depend on byte order: the same picture should give the same hash on a PC and on the Wii (not yet checked on a Wii). A core option with an unknown name or value is an error, never a silent fallback to the default.
+It prints `frame <n> <hash> <w>x<h> <format>` for the hashed frames. The hash is computed from pixel values with the unused bits masked, not from memory bytes, so it does not depend on byte order: the Wii program in Dolphin gives the same hash as the PC (`make test-dolphin`). A core option with an unknown name or value is an error, never a silent fallback to the default.
 
 `LUWII_IMAGE` selects another image (default: `devkitpro/devkitppc:latest`).
 
 The **achievements test** (`tests/cheevos_live.py`) runs both programs against a stand-in for the RetroAchievements server on 127.0.0.1, which speaks the same API with achievements made up for dmg-acid2 (no real achievement data), with `HOME` pointed at the output folder so a real stored account is never used. It checks a password login (the token saved with mode 0600, neither secret in any output), a wrong password, a session with the token (the game found by its hash, casual unlocks sent), unlocks whose first attempts fail (retried and sent before exit), twenty achievements earned in one frame (more requests than the HTTP queue holds), unlocks that never get through (a clean exit; under `make SANITIZE=1 test`, also without a leak), an unknown game, a refused token and an unreachable server (the game still runs), and the SDL2 program with and without `--no-achievements` (in its screenshot, the unlock's popup must be in its place, pixel for pixel as in `tests/osd`, and absent without achievements). Achievements whose memory condition is false must never be sent: one compares a byte with the wrong letter, another the right bytes in the wrong byte order (2- and 4-byte reads); that shows the game's memory is really read, in the right order.
+
+The **Dolphin test** (`make test-dolphin`, `tests/dolphin.py`; local only, as it needs the Dolphin Flatpak and takes about half a minute) builds the Wii program and runs dmg-acid2 and cgb-acid2 in Dolphin for 300 frames, with a Dolphin profile and virtual SD card of its own (`~/.var/app/org.DolphinEmu.dolphin-emu/data/luwii-test`, emptied for each case). It checks that the frame's hash equals the PC's; that the GPU framebuffer, read back by the program, holds the game at the largest whole scale (3x on 640x480), centred on black, equal to the reference pixel for pixel; that what the TV gets (the XFB) has the same colours in place (grey case); that the DSP played the game's sound at the game's speed, none dropped or missing; that the log on the SD card was written, with no warning from LuWii; and that without a game the program says so and exits. Negative controls: one changed framebuffer pixel, and the TV picture compared one block off. Not covered: the controllers (by hand, below) and a real Wii's timing. The unit tests also cover the Wii's pure C parts on Linux: the 4x4 texture tiles (`test_tile`), the pacing and audio rate (`test_pace`) and `args.txt` (`test_args`).
 
 The **on-screen notes test** (`tests/unit/test_osd.c`) checks the popup's queue (order, unlocks first, a full queue) and timing, its place on several screen sizes (one line on narrow ones) (as in the visual prototype on 640x480), long titles cut with "..." while the points stay, accented and typographic characters, and compares the drawn popup with reference images in `tests/osd/` (checked by eye when they were made).
 
@@ -120,20 +124,36 @@ build/linux/luwii-sdl2-gambatte roms/<game>.gb
 
 These are RetroArch's default keys (plus Backspace as a second Select), by physical position: the same on US and ABNT2 keyboards. The first game controller found also works, mapped by button position on every pad, Nintendo layouts included: bottom button = B, right = A. The picture is scaled by whole multiples only (`--scale N`, default 4; the window can be resized), so pixels stay square and sharp. The emulation follows the audio clock: it waits whenever more than 64 ms of sound is queued (`--audio-latency`), and a timer at 105% of the game's frame rate keeps it from running fast when the core makes little sound. If the audio device stops taking sound for 250 ms, playback restarts; after three such stalls the sound is turned off. With `--no-audio`, or without a usable audio device, the timer alone paces the game. There is no vsync for now, so an occasional torn frame is possible. Battery saves are not written yet: progress is lost on exit. `--help` lists every option.
 
-**In Dolphin** (Flatpak `org.DolphinEmu.dolphin-emu`):
+**In Dolphin** (Flatpak `org.DolphinEmu.dolphin-emu`): put a game in the virtual SD card's `luwii/roms/` folder, then
 
 ```sh
+mkdir -p ~/.var/app/org.DolphinEmu.dolphin-emu/data/luwii-dev/sd/luwii/roms
+cp roms/<game>.gb ~/.var/app/org.DolphinEmu.dolphin-emu/data/luwii-dev/sd/luwii/roms/
+tools/build.sh . wii
+tools/run-dolphin.sh build/wii/luwii-gambatte.dol 600     # at most 10 minutes
 tools/run-dolphin.sh spikes/m0-hello/m0-hello.dol 40
-LUWII_GDB_PORT=2345 tools/run-dolphin.sh spikes/m0-hello/m0-hello.dol 120   # wait for gdb
+LUWII_GDB_PORT=2345 tools/run-dolphin.sh build/wii/luwii-gambatte.dol 600   # wait for gdb
 ```
 
-The script uses its own Dolphin profile, a virtual SD card backed by a folder, and prints the program's log (OSREPORT). Dolphin uses the host's network stack, so network bugs specific to the Wii do not reproduce there.
+The script uses its own Dolphin profile, a virtual SD card backed by a folder, and prints the program's log (OSREPORT) when Dolphin closes. Its graphics settings are the console's (native resolution, the TV framebuffer in the console's memory), so what the program reads back is what it drew. Dolphin uses the host's network stack, so network bugs specific to the Wii do not reproduce there.
+
+The Wii program plays the first `.gb`, `.gbc` or `.dmg` in `luwii/roms/` (alphabetical order), on the SD card or, if the SD card has no `luwii/` folder, on a USB drive. Arguments go in `luwii/args.txt` (words separated by spaces or lines, `"quotes"` for names with spaces, `#` comments) or come from the loader (`meta.xml`, wiiload): a ROM path, `--option KEY=VALUE`, `--log-level`. The log is written to `luwii/luwii.log` and to the debug output (Dolphin's OSREPORT, a USB Gecko). `luwii/system/` is the core's BIOS folder; battery saves are not written yet (#30). The picture is a whole multiple of the game's size (3x on 640x480), centred, in the console's own video mode (480i, 480p or PAL, from the Wii's settings). The game runs one frame per TV refresh (0.35% faster than a real Game Boy on 60 Hz, which nobody notices) with the sound following it; on a 50 Hz TV it keeps its own speed and some frames are not shown.
+
+| Controller | D-pad | A | B | Start | Select | Quit |
+|---|---|---|---|---|---|---|
+| Wii Remote, sideways | D-pad | 2 | 1 | + | − | HOME |
+| Classic Controller | D-pad or left stick | a | b | + | − | HOME |
+| GameCube controller | D-pad or stick | A | B | Start | Z | Start + Z for a second |
+
+The Classic's x / y / L / R / ZL / ZR and the GameCube's X / Y / L / R are the RetroPad's X / Y / L / R (/ L2 / R2). The console's Reset button also quits; Power turns the Wii off.
 
 **On a Wii** with the Homebrew Channel open:
 
 ```sh
-WII_IP=<wii-ip> tools/send-wii.sh spikes/m0-hello/m0-hello.dol
+WII_IP=<wii-ip> tools/send-wii.sh build/wii/luwii-gambatte.dol
 ```
+
+Or copy `build/wii/apps/luwii/` to `apps/luwii/` on the SD card: it shows up in the Homebrew Channel.
 
 ## RetroAchievements
 
