@@ -152,6 +152,45 @@ def tv_mismatches(tv, efb, x0, y0, scale, game_w, game_h, shift=0):
     return bad
 
 
+def exit_problems(log, want):
+    """The log's start and end lines for validation on a real Wii (#60, #61):
+    where it was started from, its arguments, the controllers and why it
+    closed (want: the start of the reason)."""
+    problems = []
+    for line in ("I started from ", "I loader arguments: ", "I args.txt arguments: "):
+        if line not in log:
+            problems.append(f"no '{line.strip()}' line in the log")
+    m = re.search(r"\] I exit: (.*)", log)
+    if not m:
+        problems.append("no 'exit:' line in the log")
+    elif not m.group(1).startswith(want) or not m.group(1).endswith("; back to the loader"):
+        problems.append(f"exit reason '{m.group(1)}', expected '{want}...; back to the loader'")
+    if "[pad ] I no controller was used" not in log:
+        problems.append("no 'no controller was used' line (nobody pressed anything)")
+    return problems
+
+
+def seed_old_logs(base):
+    """Five earlier logs: after a run, the four latest moved up one, the
+    oldest gone."""
+    for n in range(5):
+        name = "luwii.log" if n == 0 else f"luwii.{n}.log"
+        with open(os.path.join(base, name), "w") as f:
+            f.write(f"old run {n}\n")
+
+
+def rotation_problems(base):
+    problems = []
+    for n in range(1, 5):
+        path = os.path.join(base, f"luwii.{n}.log")
+        got = open(path).read() if os.path.isfile(path) else None
+        if got != f"old run {n - 1}\n":
+            problems.append(f"luwii.{n}.log holds {got!r}, expected the run before's")
+    if os.path.exists(os.path.join(base, "luwii.5.log")):
+        problems.append("luwii.5.log exists: only 5 logs are kept")
+    return problems
+
+
 def run_case(case, dol, runner, outdir):
     rom = os.path.join(acid2.ROMS, case["rom"])
     acid2.check_sha256(case["rom"])
@@ -163,6 +202,14 @@ def run_case(case, dol, runner, outdir):
     with open(os.path.join(base, "args.txt"), "w") as f:
         f.write(f"# written by tests/dolphin.py\n--frames {FRAMES} --screenshot sd:/luwii/shot.ppm\n")
         f.write(" ".join(option_args(case["options"])) + "\n")
+    if case["tv"]:
+        seed_old_logs(base)
+    else:
+        # Rotation that fails (the oldest name is a folder that cannot be
+        # deleted): the last run's log must survive, this run added to it.
+        with open(os.path.join(base, "luwii.log"), "w") as f:
+            f.write("old run 0\n")
+        os.makedirs(os.path.join(base, "luwii.4.log", "in-the-way"))
     proc, log = run_dolphin(dol)
     with open(os.path.join(outdir, case["name"] + ".log"), "w") as f:
         f.write(log)
@@ -176,12 +223,28 @@ def run_case(case, dol, runner, outdir):
         return ["no frame line in the program's log:\n" + log]
     if "frame " + m.group(1) != expected:
         problems.append(f"frame differs from Linux: Wii '{m.group(1)}', Linux '{expected}'")
-    noisy = ours_noisy(log)
+    expected_warning = "older logs not moved up"
+    noisy = [l for l in ours_noisy(log) if case["tv"] or expected_warning not in l]
     if noisy:
         problems.append("warnings or errors from LuWii:\n" + "\n".join(noisy))
     card_log = os.path.join(base, "luwii.log")
+    if not case["tv"]:
+        text = open(card_log).read() if os.path.isfile(card_log) else ""
+        if not text.startswith("old run 0\n") or expected_warning not in text:
+            problems.append("failed rotation: luwii.log should keep the last run and add this one "
+                            "after a warning")
     if not os.path.isfile(card_log) or "I frame " + m.group(1) not in open(card_log).read():
         problems.append("luwii.log on the SD card is missing or lacks the frame line")
+    problems += exit_problems(log, f"--frames {FRAMES} done")
+    if os.path.isfile(card_log) and "I exit: --frames" not in open(card_log).read():
+        problems.append("luwii.log on the SD card lacks the exit line (what a real Wii session reads)")
+    if case["tv"]:
+        problems += rotation_problems(base)
+        # Dolphin's default controllers (the test profile sets none): an
+        # emulated Wii Remote 1 and a GameCube controller in port 1.
+        for line in ("[pad ] I Wii Remote 1 connected, with ", "[pad ] I GameCube controller in port 1 connected"):
+            if line not in log:
+                problems.append(f"no '{line}' line: controllers not logged")
     m2 = re.search(r"(\d+) refreshes, (\d+) missed", log)
     if not m2:
         problems.append("no refresh count in the log")
@@ -229,7 +292,9 @@ def run_case(case, dol, runner, outdir):
             elif not tv_mismatches(tv, efb, x0, y0, scale, game_w, game_h, shift=1):
                 problems.append("negative control: the TV picture matched one block off")
     summary = (f"frame hash as on Linux, sound played at the game's speed, framebuffer {len(efb[0])}x{len(efb)} with a {scale}x "
-               f"picture equal to the reference" + (", TV picture in place" if case["tv"] else ""))
+               f"picture equal to the reference" + (", TV picture in place, older logs moved up" if case["tv"]
+                  else ", a failed log rotation keeping the last log")
+               + "; exit reason logged")
     return problems or summary
 
 
@@ -288,6 +353,7 @@ def run_achievements(dol, outdir):
     noisy = ours_noisy(log)
     if noisy:
         problems.append("warnings or errors from LuWii:\n" + "\n".join(noisy))
+    problems += exit_problems(log, f"--frames {ACH_FRAMES} done")
     card_log_path = os.path.join(base, "luwii.log")
     card_log = open(card_log_path, errors="replace").read() if os.path.isfile(card_log_path) else ""
     for name, text in (("the program's log", log), ("luwii.log", card_log)):
@@ -357,7 +423,10 @@ def run_no_game(dol, outdir):
         return ["no 'No game found' line:\n" + log]
     if "timed out" in proc.stderr:
         return ["the program did not exit by itself"]
-    return "says 'No game found' and exits"
+    problems = exit_problems(log, 'after the error "No game found')
+    if "test mode: no wait" not in log:
+        problems.append("the exit line does not say the error did not wait (test mode)")
+    return problems or "says 'No game found' and exits, saying why in the log"
 
 
 def main():
