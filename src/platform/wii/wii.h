@@ -72,6 +72,11 @@ int16_t lw_wii_input_state(void *user, unsigned port, unsigned device, unsigned 
 /* HOME on the Wii Remote or the Classic, or Start + Z held for a second on
  * the GameCube controller (seen by the last poll). */
 bool lw_wii_input_quit(void);
+/* What asked to quit ("HOME on Wii Remote 1", ...), or NULL. */
+const char *lw_wii_input_quit_reason(void);
+/* At exit: a log line per controller of player 1 that was used, with its
+ * presses (sticks count as D-pad presses), or "no controller was used". */
+void lw_wii_input_report(void);
 
 /* ---- ra.c ------------------------------------------------------------- */
 

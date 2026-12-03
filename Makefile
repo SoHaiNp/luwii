@@ -118,7 +118,7 @@ SDL2_LIBS   := $(shell pkg-config --libs sdl2 2>/dev/null)
 
 UNIT_TESTS := $(OUT)/test_audio_ring $(OUT)/test_log $(OUT)/test_http $(OUT)/test_http_client \
               $(OUT)/test_pace $(OUT)/test_tile $(OUT)/test_args $(OUT)/test_cc_resampler \
-              $(OUT)/test_net_resolve $(OUT)/test_cheevos_account
+              $(OUT)/test_net_resolve $(OUT)/test_cheevos_account $(OUT)/test_log_rotate
 
 # Files of ours that tools/build-core.sh copies over the core's own (see
 # cores/overrides/), and the submodule's checked-out commit: the core is
@@ -186,6 +186,9 @@ $(OUT)/test_tile: $(OUT)/obj/tests/unit/test_tile.o $(OUT)/obj/src/platform/wii/
 	$(CC) $(LINK_FLAGS) -o $@ $^
 
 $(OUT)/test_args: $(OUT)/obj/tests/unit/test_args.o $(OUT)/obj/src/platform/wii/args.o
+	$(CC) $(LINK_FLAGS) -o $@ $^
+
+$(OUT)/test_log_rotate: $(OUT)/obj/tests/unit/test_log_rotate.o $(OUT)/obj/src/platform/wii/log_rotate.o
 	$(CC) $(LINK_FLAGS) -o $@ $^
 
 $(OUT)/test_http: $(OUT)/obj/tests/unit/test_http.o $(OUT)/obj/src/core/http.o

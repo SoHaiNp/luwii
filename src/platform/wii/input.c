@@ -12,21 +12,53 @@
  * Buttons go by their printed names (A is A), not by position. To quit:
  * HOME, or Start + Z held for a second on a GameCube controller, or the
  * console's Reset button.
+ *
+ * For validation on a real Wii, the log (module "pad") records each
+ * controller connected or disconnected (any port, with the Wii Remote's
+ * expansion), once the change has lasted half a second, never per frame;
+ * the quit button; and at exit, the controllers used, with their presses.
  */
 #include "platform/wii/wii.h"
 
 #include <gccore.h>
 #include <wiiuse/wpad.h>
 
+#include "core/log.h"
 #include "libretro/libretro.h"
+
+#define MOD "pad"
 
 #define STICK_THRESHOLD 48 /* of 127, GameCube stick */
 #define CLASSIC_STICK_MAG 0.5f
 #define QUIT_HOLD_POLLS 60 /* about a second */
+#define SETTLE_POLLS 30    /* a connection change must last this long */
+#define REMOTES 4
+#define GC_PORTS 4
+#define NOT_CONNECTED (-1)
 
 static uint16_t state;
 static bool quit;
+static const char *quit_reason;
 static unsigned gc_quit_polls;
+
+/* A port's connection: what the log last said, and a change waiting to
+ * last SETTLE_POLLS (libogc reports a moment's error as "not connected"). */
+struct port {
+	int logged;  /* NOT_CONNECTED, or the expansion (WPAD_EXP_*; 0 for GameCube) */
+	int pending;
+	unsigned polls;
+};
+
+static struct port remotes[REMOTES], gc_ports[GC_PORTS];
+
+/* Player 1's controllers: buttons last poll, presses so far. */
+static struct {
+	const char *name;
+	unsigned held;
+	unsigned long presses;
+} used[] = { { "Wii Remote 1 (sideways)", 0, 0 },
+	     { "Classic Controller on Wii Remote 1", 0, 0 },
+	     { "GameCube controller in port 1", 0, 0 } };
 
 struct map {
 	u32 from;
@@ -133,35 +165,136 @@ static unsigned gamecube_stick(void)
 	return s;
 }
 
+static const char *expansion_name(int exp)
+{
+	switch (exp) {
+	case WPAD_EXP_NONE:
+		return "with nothing attached";
+	case WPAD_EXP_NUNCHUK:
+		return "with a Nunchuk (not read)";
+	case WPAD_EXP_CLASSIC:
+		return "with a Classic Controller";
+	case WPAD_EXP_GUITARHERO3:
+		return "with a guitar (not read)";
+	case WPAD_EXP_WIIBOARD:
+		return "with a Balance Board (not read)";
+	default:
+		return "with an unknown expansion";
+	}
+}
+
+/* true when now (different from what was logged) has lasted SETTLE_POLLS. */
+static bool settled(struct port *p, int now)
+{
+	if (now == p->logged) {
+		p->pending = now;
+		p->polls = 0;
+		return false;
+	}
+	if (now != p->pending) {
+		p->pending = now;
+		p->polls = 0;
+	}
+	return ++p->polls >= SETTLE_POLLS;
+}
+
+static void watch_ports(u32 gc_connected)
+{
+	int i;
+
+	for (i = 0; i < REMOTES; i++) {
+		u32 type = 0;
+		int now = WPAD_Probe(i, &type) == WPAD_ERR_NONE ? (int)type : NOT_CONNECTED;
+		int was = remotes[i].logged;
+
+		if (!settled(&remotes[i], now))
+			continue;
+		if (now == NOT_CONNECTED)
+			LW_LOGI(MOD, "Wii Remote %d disconnected", i + 1);
+		else if (was == NOT_CONNECTED)
+			LW_LOGI(MOD, "Wii Remote %d connected, %s%s", i + 1, expansion_name(now),
+			        i ? "; only Wii Remote 1 plays" : "");
+		else
+			LW_LOGI(MOD, "Wii Remote %d now %s", i + 1, expansion_name(now));
+		remotes[i].logged = now;
+		remotes[i].polls = 0;
+	}
+	for (i = 0; i < GC_PORTS; i++) {
+		int now = gc_connected & (1u << i) ? 0 : NOT_CONNECTED;
+
+		if (!settled(&gc_ports[i], now))
+			continue;
+		if (now == NOT_CONNECTED)
+			LW_LOGI(MOD, "GameCube controller in port %d disconnected", i + 1);
+		else
+			LW_LOGI(MOD, "GameCube controller in port %d connected%s", i + 1,
+			        i ? "; only port 1 plays" : "");
+		gc_ports[i].logged = now;
+		gc_ports[i].polls = 0;
+	}
+}
+
+static unsigned bits(unsigned v)
+{
+	unsigned n = 0;
+
+	for (; v; v &= v - 1)
+		n++;
+	return n;
+}
+
+static void count_presses(size_t which, unsigned held)
+{
+	used[which].presses += bits(held & ~used[which].held);
+	used[which].held = held;
+}
+
 void lw_wii_input_init(void)
 {
+	int i;
+
 	WPAD_Init();
 	PAD_Init();
+	for (i = 0; i < REMOTES; i++)
+		remotes[i].logged = remotes[i].pending = NOT_CONNECTED;
+	for (i = 0; i < GC_PORTS; i++)
+		gc_ports[i].logged = gc_ports[i].pending = NOT_CONNECTED;
 }
 
 void lw_wii_input_poll(void *user)
 {
-	u32 remote, gc;
-	unsigned s;
+	u32 remote, gc, gc_connected;
+	unsigned s_remote, s_classic, s_gc;
 
 	(void)user;
 	WPAD_ScanPads();
-	PAD_ScanPads();
+	gc_connected = PAD_ScanPads();
+	watch_ports(gc_connected);
 	remote = WPAD_ButtonsHeld(0);
 	gc = PAD_ButtonsHeld(0);
-	s = apply(remote_sideways, sizeof remote_sideways / sizeof remote_sideways[0], remote);
-	s |= apply(classic, sizeof classic / sizeof classic[0], remote);
-	s |= classic_stick(WPAD_Data(0));
-	s |= apply(gamecube, sizeof gamecube / sizeof gamecube[0], gc);
-	s |= gamecube_stick();
-	state = (uint16_t)s;
+	s_remote = apply(remote_sideways, sizeof remote_sideways / sizeof remote_sideways[0], remote);
+	s_classic = apply(classic, sizeof classic / sizeof classic[0], remote);
+	s_classic |= classic_stick(WPAD_Data(0));
+	s_gc = apply(gamecube, sizeof gamecube / sizeof gamecube[0], gc);
+	s_gc |= gamecube_stick();
+	state = (uint16_t)(s_remote | s_classic | s_gc);
+	count_presses(0, s_remote);
+	count_presses(1, s_classic);
+	count_presses(2, s_gc);
 
 	if ((gc & (PAD_BUTTON_START | PAD_TRIGGER_Z)) == (PAD_BUTTON_START | PAD_TRIGGER_Z))
 		gc_quit_polls++;
 	else
 		gc_quit_polls = 0;
-	quit = (remote & (WPAD_BUTTON_HOME | WPAD_CLASSIC_BUTTON_HOME)) ||
-	       gc_quit_polls >= QUIT_HOLD_POLLS;
+	if (remote & WPAD_BUTTON_HOME)
+		quit_reason = "HOME on Wii Remote 1";
+	else if (remote & WPAD_CLASSIC_BUTTON_HOME)
+		quit_reason = "HOME on the Classic Controller";
+	else if (gc_quit_polls >= QUIT_HOLD_POLLS)
+		quit_reason = "Start + Z held on the GameCube controller";
+	else
+		quit_reason = NULL;
+	quit = quit_reason != NULL;
 }
 
 int16_t lw_wii_input_state(void *user, unsigned port, unsigned device, unsigned index,
@@ -178,4 +311,24 @@ int16_t lw_wii_input_state(void *user, unsigned port, unsigned device, unsigned 
 bool lw_wii_input_quit(void)
 {
 	return quit;
+}
+
+const char *lw_wii_input_quit_reason(void)
+{
+	return quit_reason;
+}
+
+void lw_wii_input_report(void)
+{
+	size_t i;
+	bool any = false;
+
+	for (i = 0; i < sizeof used / sizeof used[0]; i++) {
+		if (!used[i].presses)
+			continue;
+		LW_LOGI(MOD, "used: %s, %lu presses", used[i].name, used[i].presses);
+		any = true;
+	}
+	if (!any)
+		LW_LOGI(MOD, "no controller was used");
 }

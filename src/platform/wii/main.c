@@ -9,7 +9,10 @@
  *   system/       BIOS files (the core's system directory)
  *   saves/        the core's save directory (battery saves are #30)
  *   luwii.log     this run's log (also sent to the debug UART: OSREPORT in
- *                 Dolphin, a USB Gecko on the console)
+ *                 Dolphin, a USB Gecko on the console); the 4 before it are
+ *                 luwii.1.log (the last) to luwii.4.log. Each log says
+ *                 where the program was started from, its arguments, the
+ *                 controllers and why it closed.
  *   retroachievements.cfg
  *                 the RetroAchievements login (user and token, never the
  *                 password), copied from the PC after --ra-login there:
@@ -43,6 +46,7 @@
 #include "core/log.h"
 #include "platform/common/cli.h"
 #include "platform/wii/args.h"
+#include "platform/wii/log_rotate.h"
 
 #define MOD "wii"
 #define MAX_FRAMES 10000000ul
@@ -51,6 +55,7 @@
 #define PATH_MAX_LEN 512
 #define ERROR_WAIT_MS 30000
 #define LOG_BUFFER_BYTES 16384
+#define LOG_KEEP 5 /* luwii.log and luwii.1.log to luwii.4.log */
 
 static u64 t0;
 static FILE *log_file;
@@ -61,6 +66,9 @@ static char log_buffer[LOG_BUFFER_BYTES];
 static size_t log_used;
 static bool video_ok;
 static volatile bool reset_pressed, power_pressed;
+static volatile s32 power_remote = -1; /* the Wii Remote whose Power was pressed */
+/* Why the program closes, for the log's last lines. */
+static char exit_note[256];
 
 /* The last frame, for the test mode's hash (the texture holds it tiled). */
 static struct {
@@ -136,8 +144,46 @@ static void on_power(void)
 
 static void on_remote_power(s32 chan)
 {
-	(void)chan;
+	power_remote = chan;
 	power_pressed = true;
+}
+
+/* The button that asks to close (console, Wii Remote or controller), or
+ * NULL. */
+static const char *quit_button(void)
+{
+	static char text[48];
+
+	if (power_pressed) {
+		if (power_remote < 0)
+			return "the console's Power button";
+		snprintf(text, sizeof text, "the Power button of Wii Remote %d", (int)power_remote + 1);
+		return text;
+	}
+	if (reset_pressed)
+		return "the console's Reset button";
+	return lw_wii_input_quit_reason();
+}
+
+/* One log line with the words, quoted when they hold a space. */
+static void log_words(const char *what, char **words, size_t n)
+{
+	char text[512];
+	size_t used = 0, i;
+
+	text[0] = '\0';
+	for (i = 0; i < n && used < sizeof text; i++) {
+		const char *q = strchr(words[i], ' ') || !words[i][0] ? "\"" : "";
+		int len = snprintf(text + used, sizeof text - used, "%s%s%s%s", i ? " " : "", q,
+		                   words[i], q);
+
+		if (len < 0)
+			break;
+		used += (size_t)len;
+	}
+	if (used >= sizeof text)
+		memcpy(text + sizeof text - 4, "...", 4);
+	LW_LOGI(MOD, "%s: %s", what, n ? text : "none");
 }
 
 static bool running_on_dolphin(void)
@@ -233,10 +279,14 @@ static char *read_args_file(const char *base)
 static void show_error(bool wait, const char *what)
 {
 	uint32_t start = clock_ms();
+	const char *closed;
 
 	LW_LOGE(MOD, "%s", what);
-	if (!wait || !video_ok)
+	if (!wait || !video_ok) {
+		snprintf(exit_note, sizeof exit_note, "after the error \"%s\" (%s)", what,
+		         wait ? "no video to show it" : "test mode: no wait");
 		return;
+	}
 	lw_wii_video_text();
 	printf("LuWii\n\n%s\n\nSee luwii/luwii.log on the SD card.\n\n"
 	       "Press HOME (or Reset) to go back.\n", what);
@@ -246,6 +296,9 @@ static void show_error(bool wait, const char *what)
 			break;
 		VIDEO_WaitVSync();
 	}
+	closed = quit_button();
+	snprintf(exit_note, sizeof exit_note, "after the error \"%s\", closed by %s", what,
+	         closed ? closed : "nobody: the message timed out");
 }
 
 static void on_video(void *user, const void *pixels, unsigned width, unsigned height,
@@ -322,14 +375,24 @@ int main(int argc, char **argv)
 		show_error(true, "No SD card or USB drive (with a luwii folder) found.");
 		goto out_log;
 	}
+	{
+		char err[PATH_MAX_LEN * 2 + 64];
+
+		/* Older logs move up first (a warning, waiting in memory, if not). */
+		if (!lw_log_rotate(base, "luwii", LOG_KEEP, err, sizeof err))
+			LW_LOGW(MOD, "older logs not kept: %s", err);
+	}
 	snprintf(log_path, sizeof log_path, "%s/luwii.log", base);
 	log_file = fopen(log_path, "w");
 	LW_LOGI(MOD, "LuWii on %s; files in %s", running_on_dolphin() ? "Dolphin" : "a Wii", base);
+	LW_LOGI(MOD, "started from %s",
+	        argc > 0 && argv[0] && argv[0][0] ? argv[0] : "a loader that gave no path");
 	log_memory("at start");
 
 	/* Words from the loader, then from args.txt. */
 	for (i = 1; argc > 0 && i < (size_t)argc && nwords < MAX_WORDS; i++)
 		words[nwords++] = argv[i];
+	log_words("loader arguments", words, nwords);
 	if (argc > 0 && (size_t)argc - 1 > MAX_WORDS) {
 		show_error(true, "Too many arguments from the loader.");
 		goto out_log;
@@ -340,6 +403,7 @@ int main(int argc, char **argv)
 		                 "unclosed quote).");
 		goto out_log;
 	}
+	log_words("args.txt arguments", words + nwords, file_words);
 	nwords += file_words;
 
 	/* The test arguments first: they decide whether errors wait. */
@@ -468,6 +532,7 @@ int main(int argc, char **argv)
 		lw_wii_video_draw();
 		if (max_frames && frame == max_frames) {
 			end = gettime(); /* the run, without the screenshots */
+			snprintf(exit_note, sizeof exit_note, "--frames %lu done", max_frames);
 			lw_wii_audio_close(); /* its statistics, before the pause they make */
 			if (last.pixels && !last.hashed) {
 				last.hash = lw_frame_hash(last.pixels, last.width, last.height, last.pitch,
@@ -508,6 +573,8 @@ int main(int argc, char **argv)
 		             "%lu refreshes, %lu missed, %lu frames not shown",
 		        frame, secs, secs > 0 ? frame / secs : 0.0, av.fps, refreshes, late, skipped);
 	}
+	if (!exit_note[0] && quit_button())
+		snprintf(exit_note, sizeof exit_note, "%s", quit_button());
 	status = 0;
 out:
 	lw_wii_audio_close();
@@ -518,8 +585,9 @@ out:
 	free(data);
 	log_memory("at exit");
 out_log:
-	if (power_pressed)
-		LW_LOGI(MOD, "power button: turning the Wii off");
+	lw_wii_input_report();
+	LW_LOGI(MOD, "exit: %s%s", exit_note[0] ? exit_note : "unknown reason",
+	        power_pressed ? "; turning the Wii off" : "; back to the loader");
 	lw_log_lock();
 	log_flush_locked();
 	if (log_file)
