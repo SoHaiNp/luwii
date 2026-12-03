@@ -1,13 +1,19 @@
-# Frontend builds. The Wii backend (a .dol) arrives with #11; for now the
-# Wii target only compiles src/core, to keep it portable.
+# Frontend builds.
 #
 #   make             Linux programs -> build/linux/luwii-headless-gambatte (no
 #                    window, for tests) and build/linux/luwii-sdl2-gambatte
 #                    (window, sound, keyboard and controller; needs libsdl2-dev)
 #   make test        build them and run the automated tests (no network: the
 #                    HTTP test talks to a server it starts on 127.0.0.1)
-#   make core-wii    compile src/core with devkitPPC (needs DEVKITPPC; from
-#                    the host: tools/build.sh . core-wii)
+#   make wii         the Wii program -> build/wii/luwii-gambatte.dol, and the
+#                    same as a Homebrew Channel app in build/wii/apps/luwii/
+#                    with its licenses/ and luwii-source.tar.gz, the source
+#                    it was built from, submodules included, which ship with
+#                    it (GPL-2.0) (needs DEVKITPPC; from the host:
+#                    tools/build.sh . wii)
+#   make core-wii    only compile src/core with devkitPPC (a portability check)
+#   make test-dolphin  run the Wii program in Dolphin (Flatpak) against the
+#                    acid2 references; local only, not in CI (tests/dolphin.py)
 #   make SANITIZE=1  the same programs (and `make SANITIZE=1 test`) with
 #                    AddressSanitizer and UndefinedBehaviorSanitizer, the core
 #                    included, in build/linux-san/: any memory error or
@@ -108,12 +114,19 @@ RC_CFLAGS := -std=gnu99 -O2 -g -w $(LUWII_CFLAGS) $(SAN_FLAGS)
 SDL2_CFLAGS := $(patsubst -I%,-isystem %,$(shell pkg-config --cflags sdl2 2>/dev/null))
 SDL2_LIBS   := $(shell pkg-config --libs sdl2 2>/dev/null)
 
-UNIT_TESTS := $(OUT)/test_audio_ring $(OUT)/test_log $(OUT)/test_http $(OUT)/test_http_client
+UNIT_TESTS := $(OUT)/test_audio_ring $(OUT)/test_log $(OUT)/test_http $(OUT)/test_http_client \
+              $(OUT)/test_pace $(OUT)/test_tile $(OUT)/test_args $(OUT)/test_cc_resampler
+
+# Files of ours that tools/build-core.sh copies over the core's own (see
+# cores/overrides/), and the submodule's checked-out commit: the core is
+# rebuilt when either changes.
+CORE_OVERRIDES := $(shell find cores/overrides/$(CORE) -type f 2>/dev/null)
+CORE_HEAD      := $(wildcard .git/modules/cores/$(CORE)/HEAD)
 HTTP_LIVE  := $(OUT)/test_http_live
 HTTP_CORE_OBJ := $(patsubst %.c,$(OUT)/obj/%.o,src/core/http.c src/core/http_client.c \
                    src/core/http_queue.c src/core/log.c)
 
-.PHONY: all test core-wii clean compile-commands
+.PHONY: all test core-wii wii wii-licenses wii-source test-dolphin clean compile-commands
 # The editor database describes the normal build only.
 all: $(LINUX_BIN) $(SDL2_BIN) $(if $(SAN_FLAGS),,compile_commands.json)
 
@@ -147,6 +160,23 @@ $(OUT)/test_log: $(OUT)/obj/tests/unit/test_log.o $(OUT)/obj/src/core/log.o
 $(OUT)/test_osd: $(OUT)/obj/tests/unit/test_osd.o $(OUT)/obj/src/core/osd.o $(OUT)/obj/src/core/font_8x16.o
 	$(CC) $(LINK_FLAGS) -o $@ $^
 
+$(OUT)/test_pace: $(OUT)/obj/tests/unit/test_pace.o $(OUT)/obj/src/core/pace.o
+	$(CC) $(LINK_FLAGS) -o $@ $^ -lm
+
+# Our replacement for Gambatte's GPL-3.0 cc_resampler.c (THIRD_PARTY.md).
+CC_RESAMPLER := cores/overrides/gambatte/libgambatte/libretro/cc_resampler.c
+$(OUT)/obj/tests/unit/test_cc_resampler.o $(OUT)/obj/$(CC_RESAMPLER:.c=.o): \
+  CPPFLAGS += -Icores/overrides/gambatte/libgambatte/libretro
+$(OUT)/test_cc_resampler: $(OUT)/obj/tests/unit/test_cc_resampler.o $(OUT)/obj/$(CC_RESAMPLER:.c=.o)
+	$(CC) $(LINK_FLAGS) -o $@ $^
+
+# Pure C parts of the Wii backend, tested on Linux.
+$(OUT)/test_tile: $(OUT)/obj/tests/unit/test_tile.o $(OUT)/obj/src/platform/wii/tile.o
+	$(CC) $(LINK_FLAGS) -o $@ $^
+
+$(OUT)/test_args: $(OUT)/obj/tests/unit/test_args.o $(OUT)/obj/src/platform/wii/args.o
+	$(CC) $(LINK_FLAGS) -o $@ $^
+
 $(OUT)/test_http: $(OUT)/obj/tests/unit/test_http.o $(OUT)/obj/src/core/http.o
 	$(CC) $(LINK_FLAGS) -o $@ $^
 
@@ -165,7 +195,7 @@ $(OUT)/obj/%.o: %.c $(FLAGS_STAMP)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
 # Both libraries come from one run of the script.
-$(LINUX_LIB) $(LINUX_COMMON_LIB) &: $(FLAGS_STAMP)
+$(LINUX_LIB) $(LINUX_COMMON_LIB) &: $(FLAGS_STAMP) $(CORE_OVERRIDES) $(CORE_HEAD)
 	tools/build-core.sh $(CORE) $(PLATFORM)
 
 # The SDL2 check runs with SDL's dummy video and audio drivers: no window
@@ -198,14 +228,98 @@ compile_commands.json: Makefile tools/compile-commands.py $(SRC_DIRS) $(IDE_STAM
 compile-commands:
 	@$(NO_SAN_DB)$(COMPILE_DB_CMD)
 
-# ---- Wii (compile check of the platform-independent code) -----------------
+# ---- Wii --------------------------------------------------------------------
 
 WII_CC    := $(DEVKITPPC)/bin/powerpc-eabi-gcc
+WII_CXX   := $(DEVKITPPC)/bin/powerpc-eabi-g++
+WII_AR    := $(DEVKITPPC)/bin/powerpc-eabi-ar
 WII_FLAGS := -DGEKKO -mrvl -mcpu=750 -meabi -mhard-float
 WII_OBJ   := $(patsubst %.c,build/wii/obj/%.o,$(CORE_SRC))
 WII_RC_OBJ := $(patsubst %.c,build/wii/obj/%.o,$(RC_SRC))
+# The platform: src/platform/wii and the argument helpers (cli.c).
+WII_PLAT_SRC := $(wildcard src/platform/wii/*.c) src/platform/common/cli.c
+WII_PLAT_OBJ := $(patsubst %.c,build/wii/obj/%.o,$(WII_PLAT_SRC))
+# src/core as a library: only the modules the program uses are linked (no
+# achievements or network yet: #12).
+WII_CORE_A := build/wii/libluwii_core.a
+WII_LIB    := build/lib/wii/lib$(CORE)_libretro.a
+WII_COMMON_LIB := build/lib/wii/lib$(CORE)_libretro_common.a
+WII_ELF    := build/wii/luwii-$(CORE).elf
+WII_DOL    := build/wii/luwii-$(CORE).dol
+WII_APP    := build/wii/apps/luwii
+WII_SYSLIBS := -L$(DEVKITPRO)/libogc/lib/wii -laesnd -lfat -lwiiuse -lbte -logc -lm
 
 core-wii: $(WII_OBJ) $(WII_RC_OBJ)
+
+wii: $(WII_DOL) $(WII_APP)/boot.dol $(WII_APP)/meta.xml wii-licenses wii-source
+
+# Everything shipped with the .dol must carry these (see licenses/README.txt
+# and THIRD_PARTY.md, #50). SOURCE.txt names the commit, the submodules and
+# the toolchain it was built from; it also goes into the source archive,
+# where tools/build-core.sh reads the core's version without git.
+# (Our own .git, not that of a folder this one was unpacked into.)
+IN_GIT := $(if $(wildcard .git),yes)
+wii-licenses:
+	rm -rf $(WII_APP)/licenses && mkdir -p $(WII_APP)/licenses
+	cp dist/wii/licenses/*.txt $(WII_APP)/licenses/
+	cp LICENSE $(WII_APP)/licenses/LuWii-MIT.txt
+	cp cores/$(CORE)/COPYING $(WII_APP)/licenses/Gambatte-GPL-2.0.txt
+ifeq ($(IN_GIT),yes)
+	{ echo "Built from https://github.com/SoHaiNp/luwii"; \
+	  echo "commit $$(git rev-parse HEAD)$$(test -z "$$(git status --porcelain)" || \
+	    echo ' (with uncommitted changes or untracked files)')"; \
+	  echo "submodules:"; git submodule status --recursive; \
+	  echo "toolchain: $$($(WII_CC) --version | head -1); libogc $$(sed -n \
+	    's/.*_V_STRING[^"]*"\([^"]*\)".*/\1/p' $(DEVKITPRO)/libogc/include/ogc/libversion.h)"; \
+	} > $(WII_APP)/licenses/SOURCE.txt
+	@test -z "$$(git status --porcelain)" || \
+	  echo "warning: uncommitted changes (archived as they are now) or untracked files (not archived)" >&2
+else
+	@if [ -f SOURCE.txt ]; then cp SOURCE.txt $(WII_APP)/licenses/SOURCE.txt; \
+	else echo "Built outside git: source unknown" > $(WII_APP)/licenses/SOURCE.txt; fi
+endif
+
+# The exact source: every tracked file, submodules included, and SOURCE.txt,
+# next to the .dol (GPL-2.0 section 3). Outside git (e.g. built from this
+# archive) there is nothing to list: it is skipped.
+wii-source: wii-licenses
+ifeq ($(IN_GIT),yes)
+	git ls-files --recurse-submodules -z | \
+	  tar --null -T - --transform 's,^,luwii-source/,' -czf $(WII_APP)/luwii-source.tar.gz \
+	    -C $(WII_APP)/licenses SOURCE.txt
+else
+	@echo "not a git checkout: no source archive made" >&2
+endif
+
+build/wii/obj/src/platform/wii/%.o: CPPFLAGS += -isystem $(DEVKITPRO)/libogc/include
+
+$(WII_CORE_A): $(WII_OBJ)
+	rm -f $@ && $(WII_AR) rcs $@ $^
+
+$(WII_LIB) $(WII_COMMON_LIB) &: $(CORE_OVERRIDES) $(CORE_HEAD)
+	tools/build-core.sh $(CORE) wii
+
+# Linked with the C++ driver: the core is C++.
+$(WII_ELF): $(WII_PLAT_OBJ) $(WII_CORE_A) $(WII_LIB) $(WII_COMMON_LIB)
+	$(WII_CXX) $(WII_FLAGS) -Wl,-Map,$@.map -o $@ $(WII_PLAT_OBJ) $(WII_CORE_A) \
+	  $(WII_LIB) $(WII_COMMON_LIB) $(WII_SYSLIBS)
+
+$(WII_DOL): $(WII_ELF)
+	$(DEVKITPRO)/tools/bin/elf2dol $< $@
+
+$(WII_APP)/boot.dol: $(WII_DOL)
+	@mkdir -p $(dir $@)
+	cp $< $@
+
+$(WII_APP)/meta.xml: dist/wii/meta.xml
+	@mkdir -p $(dir $@)
+	cp $< $@
+
+# Local only: needs the Dolphin Flatpak and builds the Wii program through
+# Docker (tools/build.sh), so it is not part of `make test`.
+test-dolphin: $(LINUX_BIN)
+	tools/build.sh . wii
+	python3 tests/dolphin.py --dol $(WII_DOL) --runner $(LINUX_BIN) --out $(TEST_OUT)/dolphin
 
 build/wii/obj/$(RC_DIR)/%.o: $(RC_DIR)/%.c
 	@test -n "$(DEVKITPPC)" || { echo "DEVKITPPC is not set (use: tools/build.sh . core-wii)" >&2; exit 1; }
@@ -221,7 +335,8 @@ build/wii/obj/%.o: %.c
 clean:
 	rm -rf build/linux build/linux-san build/wii
 
--include $(sort $(LINUX_OBJ:.o=.d) $(SDL2_OBJ:.o=.d) $(WII_OBJ:.o=.d) $(HTTP_CORE_OBJ:.o=.d) \
+-include $(sort $(LINUX_OBJ:.o=.d) $(SDL2_OBJ:.o=.d) $(WII_OBJ:.o=.d) $(WII_PLAT_OBJ:.o=.d) \
+                $(HTTP_CORE_OBJ:.o=.d) \
                 $(RC_OBJ:.o=.d) $(WII_RC_OBJ:.o=.d)) \
          $(wildcard $(OUT)/obj/tests/*.d $(OUT)/obj/tests/unit/*.d \
-                    $(OUT)/obj/src/platform/common/http_posix.d)
+                    $(OUT)/obj/src/platform/common/http_posix.d $(OUT)/obj/src/platform/wii/*.d)

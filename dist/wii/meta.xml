@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<app version="1">
+  <name>LuWii</name>
+  <coder>LuWii contributors</coder>
+  <version>0.1.0</version>
+  <short_description>Game Boy, with RetroAchievements to come</short_description>
+  <long_description>Plays the first game in luwii/roms on the SD card (.gb or .gbc). Arguments can also go in luwii/args.txt. HOME goes back to the Homebrew Channel. Source and instructions: https://github.com/SoHaiNp/luwii</long_description>
+</app>

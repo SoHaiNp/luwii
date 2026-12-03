@@ -19,7 +19,13 @@
 # its copy of libretro-common in LIBRETRO_COMM_DIR (the libretro convention).
 # The core's own Makefile builds in its source tree, so the submodule is
 # copied to build/cores/<core>/<platform>/ and built there; the submodule
-# stays clean.
+# stays clean. Files under cores/overrides/<core>/ are then copied over the
+# copy: our replacements for core files we must not ship (for Gambatte, its
+# GPL-3.0 cc_resampler.c; THIRD_PARTY.md).
+#
+# Works without git too (from the source archive that ships with the Wii
+# program): the whole folder is copied, and the core's version is read
+# from SOURCE.txt at the top of the archive.
 #
 # Output, in build/lib/<platform>/:
 #   lib<core>_libretro.a         the core
@@ -68,8 +74,26 @@ fi
 mkdir -p "$WORK" "$OUT"
 printf '%s' "$EXTRA" > "$WORK/.luwii-flags"
 # Copy the sources (no .git); keep timestamps so rebuilds are incremental.
-(cd "$SRC" && git ls-files -z) | rsync -a --from0 --files-from=- "$SRC/" "$WORK/"
-VERSION=$(git -C "$SRC" rev-parse --short HEAD)
+# The submodule's own .git (a file in a submodule), not an outer repository's.
+if [ -e "$SRC/.git" ]; then
+	(cd "$SRC" && git ls-files -z) | rsync -a --from0 --files-from=- "$SRC/" "$WORK/"
+	VERSION=$(git -C "$SRC" rev-parse --short HEAD)
+else
+	rsync -a --exclude=.git "$SRC/" "$WORK/"
+	VERSION=$(awk -v p="cores/$CORE" '$2 == p { sub(/^[-+ ]/, "", $1); print substr($1, 1, 7) }' \
+		"$REPO/SOURCE.txt" 2>/dev/null || true)
+	VERSION=${VERSION:-unknown}
+fi
+# Copied only where they differ, with a fresh time, so the core's make
+# rebuilds what uses them even after a branch switch restored older times.
+if [ -d "$REPO/cores/overrides/$CORE" ]; then
+	(cd "$REPO/cores/overrides/$CORE" && find . -type f) | while read -r f; do
+		cmp -s "$REPO/cores/overrides/$CORE/$f" "$WORK/$f" || {
+			mkdir -p "$(dirname "$WORK/$f")"
+			cp "$REPO/cores/overrides/$CORE/$f" "$WORK/$f"
+		}
+	done
+fi
 
 # Second pass over the core's Makefile, with STATIC_LINKING=0 so that its
 # object list includes libretro-common: build only those objects (with the

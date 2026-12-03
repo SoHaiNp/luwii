@@ -37,6 +37,18 @@ GDBPort = ${LUWII_GDB_PORT:--1}
 ConfirmStop = False
 DebugModeEnabled = $DEBUGMODE
 INI
+# Graphics as on the console, so a program can read back what it drew (the
+# tests' screenshots): native resolution, the CPU's reads of the GPU's
+# framebuffer (EFB) answered, and the TV framebuffer (XFB) written to the
+# console's memory instead of kept on the PC's GPU only.
+cat > "$USERDIR/Config/GFX.ini" <<INI
+[Settings]
+InternalResolution = 1
+[Hacks]
+EFBAccessEnable = True
+XFBToTextureEnable = False
+ImmediateXFBEnable = False
+INI
 cat > "$USERDIR/Config/Logger.ini" <<INI
 [Options]
 Verbosity = 4

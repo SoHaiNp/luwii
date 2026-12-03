@@ -17,6 +17,7 @@
 #include <time.h>
 
 #include "core/cheevos.h"
+#include "core/frame_hash.h"
 #include "core/frontend.h"
 #include "core/log.h"
 #include "platform/common/cli.h"
@@ -51,28 +52,11 @@ static void log_to_stderr(void *user, const char *line)
 	fprintf(stderr, "%s\n", line);
 }
 
-static unsigned bytes_per_pixel(enum lw_pixel_format f)
-{
-	return f == LW_PIXEL_XRGB8888 ? 4 : 2;
-}
-
-static const char *format_name(enum lw_pixel_format f)
-{
-	switch (f) {
-	case LW_PIXEL_XRGB8888:
-		return "xrgb8888";
-	case LW_PIXEL_RGB565:
-		return "rgb565";
-	default:
-		return "0rgb1555";
-	}
-}
-
 static void on_video(void *user, const void *pixels, unsigned width, unsigned height,
                      size_t pitch, enum lw_pixel_format format)
 {
 	struct frame *fr = user;
-	size_t row = (size_t)width * bytes_per_pixel(format);
+	size_t row = (size_t)width * lw_pixel_bytes(format);
 	unsigned y;
 
 	fr->video_calls++;
@@ -103,39 +87,6 @@ static int16_t on_input_state(void *user, unsigned port, unsigned device,
 {
 	(void)user, (void)port, (void)device, (void)index, (void)id;
 	return 0;
-}
-
-/* Reads one pixel as an integer, whatever the host byte order, without the
- * bits the format leaves unused (cores may leave garbage there). */
-static uint32_t pixel_at(const struct frame *fr, size_t i)
-{
-	if (fr->format == LW_PIXEL_XRGB8888) {
-		uint32_t p;
-		memcpy(&p, fr->pixels + i * 4, 4);
-		return p & 0x00FFFFFFu;
-	} else {
-		uint16_t p;
-		memcpy(&p, fr->pixels + i * 2, 2);
-		return fr->format == LW_PIXEL_0RGB1555 ? p & 0x7FFFu : p;
-	}
-}
-
-/* FNV-1a 64 over the pixel values, each fed little-endian, so a Wii (big
- * endian) and a PC produce the same hash for the same picture. */
-static uint64_t frame_hash(const struct frame *fr)
-{
-	uint64_t h = 0xcbf29ce484222325ull;
-	size_t n = (size_t)fr->width * fr->height, i;
-	unsigned bytes = bytes_per_pixel(fr->format), b;
-
-	for (i = 0; i < n; i++) {
-		uint32_t p = pixel_at(fr, i);
-		for (b = 0; b < bytes; b++) {
-			h ^= (p >> (8 * b)) & 0xFF;
-			h *= 0x100000001b3ull;
-		}
-	}
-	return h;
 }
 
 static void to_rgb888(const struct frame *fr, uint32_t p, unsigned char rgb[3])
@@ -182,7 +133,16 @@ static int dump_ppm(const struct frame *fr, const char *path)
 	fprintf(f, "P6\n%u %u\n255\n", fr->width, fr->height);
 	for (i = 0; i < n; i++) {
 		unsigned char rgb[3];
-		to_rgb888(fr, pixel_at(fr, i), rgb);
+		uint32_t p;
+
+		if (fr->format == LW_PIXEL_XRGB8888) {
+			memcpy(&p, fr->pixels + i * 4, 4);
+		} else {
+			uint16_t v;
+			memcpy(&v, fr->pixels + i * 2, 2);
+			p = v;
+		}
+		to_rgb888(fr, p, rgb);
 		fwrite(rgb, 1, 3, f);
 	}
 	ok = !ferror(f);
@@ -338,8 +298,9 @@ int main(int argc, char **argv)
 				LW_LOGE(MOD, "no frame produced after %lu frames", i);
 				goto out;
 			}
-			printf("frame %lu %016llx %ux%u %s\n", i, (unsigned long long)frame_hash(&fr),
-			       fr.width, fr.height, format_name(fr.format));
+			printf("frame %lu %016llx %ux%u %s\n", i, (unsigned long long)lw_frame_hash(fr.pixels, fr.width, fr.height,
+			               (size_t)fr.width * lw_pixel_bytes(fr.format), fr.format),
+			       fr.width, fr.height, lw_pixel_format_name(fr.format));
 		}
 	}
 	LW_LOGI(MOD, "%lu frames: %lu video calls (%lu dupes), %.1f audio frames per frame",

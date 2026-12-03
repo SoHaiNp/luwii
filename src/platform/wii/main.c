@@ -1,0 +1,496 @@
+/* Wii frontend (libogc): runs one game, from the SD card (or a USB drive),
+ * in the TV's own rhythm: one picture per vertical blank, the core's frames
+ * paced by core/pace.h, the sound following (audio.c).
+ *
+ * Files, in luwii/ on the SD card (or on USB if the SD has no luwii/):
+ *   args.txt      arguments, as on the PC (see usage); optional
+ *   roms/         games: without a ROM argument, the first one in
+ *                 alphabetical order is played
+ *   system/       BIOS files (the core's system directory)
+ *   saves/        the core's save directory (battery saves are #30)
+ *   luwii.log     this run's log (also sent to the debug UART: OSREPORT in
+ *                 Dolphin, a USB Gecko on the console)
+ *
+ * Arguments come from the loader first (the Homebrew Channel's meta.xml,
+ * wiiload), then from args.txt; a ROM given twice is an error.
+ *
+ * To quit: HOME (Wii Remote or Classic), Start + Z held on a GameCube
+ * controller, or the console's Reset button: back to the loader. The
+ * console's Power button (or a Wii Remote's) turns the Wii off.
+ */
+#include "platform/wii/wii.h"
+
+#include <dirent.h>
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <sys/stat.h>
+
+#include <fat.h>
+#include <gccore.h>
+#include <ogc/lwp_watchdog.h>
+#include <wiiuse/wpad.h>
+
+#include "core/frame_hash.h"
+#include "core/frontend.h"
+#include "core/log.h"
+#include "platform/common/cli.h"
+#include "platform/wii/args.h"
+
+#define MOD "wii"
+#define MAX_FRAMES 10000000ul
+#define MAX_WORDS 64
+#define ARGS_MAX_BYTES 4096
+#define PATH_MAX_LEN 512
+#define ERROR_WAIT_MS 30000
+#define LOG_BUFFER_BYTES 16384
+
+static u64 t0;
+static FILE *log_file;
+/* Log lines wait here and go to the SD card between frames' work only when
+ * the buffer fills, on an error line and at the end: a write to the SD card
+ * can take milliseconds, too long in the middle of a frame. */
+static char log_buffer[LOG_BUFFER_BYTES];
+static size_t log_used;
+static bool video_ok;
+static volatile bool reset_pressed, power_pressed;
+
+/* The last frame, for the test mode's hash (the texture holds it tiled). */
+static struct {
+	const void *pixels;
+	unsigned width, height;
+	size_t pitch;
+	enum lw_pixel_format format;
+	uint64_t hash;
+	bool hashed;
+} last;
+
+static uint32_t clock_ms(void)
+{
+	return (uint32_t)ticks_to_millisecs(gettime() - t0);
+}
+
+/* Before the log file is open, lines wait (the first ones are kept if the
+ * buffer fills). */
+static void log_flush(void)
+{
+	if (!log_file || !log_used)
+		return;
+	fwrite(log_buffer, 1, log_used, log_file);
+	fflush(log_file);
+	log_used = 0;
+}
+
+/* The level letter of a line from core/log.c: "[  12 ms] [mod ] E text". */
+static char line_level(const char *line)
+{
+	const char *p = strchr(line + 1, '[');
+
+	p = p ? strstr(p, "] ") : NULL;
+	return p ? p[2] : '\0';
+}
+
+static void log_sink(void *user, const char *line)
+{
+	size_t len = strlen(line);
+
+	(void)user;
+	SYS_Report("%s\n", line);
+	if (len + 1 > sizeof log_buffer - log_used)
+		log_flush();
+	if (len + 1 <= sizeof log_buffer - log_used) {
+		memcpy(log_buffer + log_used, line, len);
+		log_buffer[log_used + len] = '\n';
+		log_used += len + 1;
+	}
+	if (line_level(line) == 'E')
+		log_flush();
+}
+
+static void on_reset(u32 irq, void *ctx)
+{
+	(void)irq, (void)ctx;
+	reset_pressed = true;
+}
+
+static void on_power(void)
+{
+	power_pressed = true;
+}
+
+static void on_remote_power(s32 chan)
+{
+	(void)chan;
+	power_pressed = true;
+}
+
+static bool running_on_dolphin(void)
+{
+	s32 fd = IOS_Open("/dev/dolphin", IPC_OPEN_NONE);
+
+	if (fd < 0)
+		return false;
+	IOS_Close(fd);
+	return true;
+}
+
+static bool is_dir(const char *path)
+{
+	struct stat st;
+
+	return stat(path, &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+/* luwii/ on the SD card if it is there, else on USB, else made on the SD
+ * (with an empty roms/ folder, for the player to fill). */
+static const char *find_base(void)
+{
+	if (is_dir("sd:/luwii"))
+		return "sd:/luwii";
+	if (is_dir("usb:/luwii"))
+		return "usb:/luwii";
+	if (mkdir("sd:/luwii", 0777) == 0 || is_dir("sd:/luwii")) {
+		mkdir("sd:/luwii/roms", 0777);
+		return "sd:/luwii";
+	}
+	return NULL;
+}
+
+static bool has_rom_extension(const char *name)
+{
+	const char *dot = strrchr(name, '.');
+
+	return dot && (strcasecmp(dot, ".gb") == 0 || strcasecmp(dot, ".gbc") == 0 ||
+	               strcasecmp(dot, ".dmg") == 0);
+}
+
+/* The first ROM in base/roms, in alphabetical order (case ignored). */
+static bool first_rom(const char *base, char *out, size_t size)
+{
+	char dir[PATH_MAX_LEN], best[256] = "";
+	DIR *d;
+	struct dirent *e;
+
+	snprintf(dir, sizeof dir, "%s/roms", base);
+	d = opendir(dir);
+	if (!d)
+		return false;
+	while ((e = readdir(d)) != NULL) {
+		if (e->d_name[0] == '.' || !has_rom_extension(e->d_name) ||
+		    strlen(e->d_name) >= sizeof best)
+			continue;
+		if (!best[0] || strcasecmp(e->d_name, best) < 0)
+			strcpy(best, e->d_name);
+	}
+	closedir(d);
+	if (!best[0])
+		return false;
+	return snprintf(out, size, "%s/%s", dir, best) < (int)size;
+}
+
+/* base/args.txt, whole, NUL-terminated, in a static buffer (the words
+ * point into it); "" if there is none. NULL if it cannot be read. */
+static char *read_args_file(const char *base)
+{
+	static char text[ARGS_MAX_BYTES + 1];
+	char path[PATH_MAX_LEN];
+	FILE *f;
+	size_t n;
+
+	snprintf(path, sizeof path, "%s/args.txt", base);
+	f = fopen(path, "rb");
+	if (!f)
+		return errno == ENOENT ? text : NULL;
+	n = fread(text, 1, ARGS_MAX_BYTES + 1, f);
+	fclose(f);
+	if (n > ARGS_MAX_BYTES) {
+		LW_LOGE(MOD, "%s is longer than %d bytes", path, ARGS_MAX_BYTES);
+		return NULL;
+	}
+	text[n] = '\0';
+	LW_LOGI(MOD, "arguments from %s", path);
+	return text;
+}
+
+/* An error the player must see: on the screen (and in the log), until HOME
+ * or Reset, or ERROR_WAIT_MS. In test mode (wait false), only the log. */
+static void show_error(bool wait, const char *what)
+{
+	uint32_t start = clock_ms();
+
+	LW_LOGE(MOD, "%s", what);
+	if (!wait || !video_ok)
+		return;
+	lw_wii_video_text();
+	printf("LuWii\n\n%s\n\nSee luwii/luwii.log on the SD card.\n\n"
+	       "Press HOME (or Reset) to go back.\n", what);
+	while (!reset_pressed && !power_pressed && clock_ms() - start < ERROR_WAIT_MS) {
+		lw_wii_input_poll(NULL);
+		if (lw_wii_input_quit())
+			break;
+		VIDEO_WaitVSync();
+	}
+}
+
+static void on_video(void *user, const void *pixels, unsigned width, unsigned height,
+                     size_t pitch, enum lw_pixel_format format)
+{
+	lw_wii_video_frame(user, pixels, width, height, pitch, format);
+	if (pixels) {
+		last.pixels = pixels;
+		last.width = width;
+		last.height = height;
+		last.pitch = pitch;
+		last.format = format;
+		last.hashed = false;
+	}
+}
+
+/* The memory the heap has not claimed yet (an upper bound on what is left:
+ * memory freed back to the heap is not counted). */
+static void log_memory(const char *when)
+{
+	LW_LOGI(MOD, "memory not yet claimed %s: MEM1 %u KB, MEM2 %u KB", when,
+	        (unsigned)(((u32)SYS_GetArena1Hi() - (u32)SYS_GetArena1Lo()) / 1024),
+	        (unsigned)(((u32)SYS_GetArena2Hi() - (u32)SYS_GetArena2Lo()) / 1024));
+}
+
+static const char usage_text[] =
+	"arguments (luwii/args.txt, meta.xml or wiiload):\n"
+	"  [ROM]               the game (default: the first one in luwii/roms)\n"
+	"  --option KEY=VAL    set a core option (repeatable)\n"
+	"  --log-level SPEC    log detail, e.g. debug or warn,gx=debug\n"
+	"  --core-debug        the core's debug lines too\n"
+	"for tests:\n"
+	"  --frames N          quit after N frames, logging the last frame's hash\n"
+	"  --screenshot FILE   save the GPU framebuffer after the last frame (PPM),\n"
+	"                      and what the TV got as FILE.tv.ppm\n";
+
+int main(int argc, char **argv)
+{
+	static struct lw_cli_options options;
+	static char rom_path[PATH_MAX_LEN], system_dir[PATH_MAX_LEN], save_dir[PATH_MAX_LEN];
+	static char log_path[PATH_MAX_LEN];
+	char *words[MAX_WORDS];
+	size_t nwords = 0, file_words = 0, i;
+	struct lw_frontend_config config;
+	struct lw_platform platform;
+	struct lw_core_info info;
+	struct lw_av_info av;
+	struct lw_pace pace;
+	const char *base, *rom = NULL, *shot = NULL, *log_spec = NULL;
+	unsigned long max_frames = 0, frame = 0, late = 0, refreshes = 0, skipped = 0;
+	unsigned passed = 1;
+	bool core_debug = false, wait = true, audio_ok;
+	char *args_text;
+	void *data = NULL;
+	size_t size = 0;
+	u64 start, end = 0;
+	int status = 1;
+
+	t0 = gettime();
+	video_ok = lw_wii_video_init();
+	lw_wii_input_init();
+	SYS_SetResetCallback(on_reset);
+	SYS_SetPowerCallback(on_power);
+	WPAD_SetPowerButtonCallback(on_remote_power);
+	SYS_STDIO_Report(true); /* stdout and stderr to the debug UART too */
+	lw_log_init(clock_ms, log_sink, NULL);
+
+	if (!video_ok)
+		LW_LOGE(MOD, "no video mode: nothing can be shown");
+	if (!fatInitDefault() || !(base = find_base())) {
+		show_error(true, "No SD card or USB drive (with a luwii folder) found.");
+		goto out_log;
+	}
+	snprintf(log_path, sizeof log_path, "%s/luwii.log", base);
+	log_file = fopen(log_path, "w");
+	LW_LOGI(MOD, "LuWii on %s; files in %s", running_on_dolphin() ? "Dolphin" : "a Wii", base);
+	log_memory("at start");
+
+	/* Words from the loader, then from args.txt. */
+	for (i = 1; argc > 0 && i < (size_t)argc && nwords < MAX_WORDS; i++)
+		words[nwords++] = argv[i];
+	if (argc > 0 && (size_t)argc - 1 > MAX_WORDS) {
+		show_error(true, "Too many arguments from the loader.");
+		goto out_log;
+	}
+	args_text = read_args_file(base);
+	if (!args_text || !lw_args_split(args_text, words + nwords, MAX_WORDS - nwords, &file_words)) {
+		show_error(true, "luwii/args.txt cannot be read (too long, too many words, or an "
+		                 "unclosed quote).");
+		goto out_log;
+	}
+	nwords += file_words;
+
+	/* The test arguments first: they decide whether errors wait. */
+	for (i = 0; i < nwords; i++)
+		if (strcmp(words[i], "--frames") == 0)
+			wait = false;
+	for (i = 0; i < nwords; i++) {
+		const char *arg = words[i], *val = i + 1 < nwords ? words[i + 1] : NULL;
+
+		if (strcmp(arg, "--core-debug") == 0) {
+			core_debug = true;
+			continue;
+		} else if (arg[0] != '-') {
+			if (rom) {
+				show_error(wait, "More than one ROM given (in args.txt and by the loader?).");
+				goto out_log;
+			}
+			rom = arg;
+			continue;
+		}
+		if (!val) {
+			LW_LOGE(MOD, "%s needs a value", arg);
+			show_error(wait, "An argument is missing its value (see the log).");
+			goto out_log;
+		}
+		i++;
+		if (strcmp(arg, "--frames") == 0) {
+			if (!lw_cli_parse_count(val, MAX_FRAMES, &max_frames) || max_frames == 0) {
+				show_error(wait, "Bad --frames.");
+				goto out_log;
+			}
+		} else if (strcmp(arg, "--option") == 0) {
+			if (!lw_cli_add_option(&options, val)) {
+				show_error(wait, "Bad --option (see the log).");
+				goto out_log;
+			}
+		} else if (strcmp(arg, "--log-level") == 0) {
+			log_spec = val;
+		} else if (strcmp(arg, "--screenshot") == 0) {
+			shot = val;
+		} else {
+			LW_LOGE(MOD, "unknown argument %s", arg);
+			LW_LOGI(MOD, "%s", usage_text);
+			show_error(wait, "Unknown argument (see the log).");
+			goto out_log;
+		}
+	}
+	if (shot && !max_frames) {
+		show_error(wait, "--screenshot needs --frames.");
+		goto out_log;
+	}
+	if (!lw_cli_set_log_levels(log_spec, core_debug)) {
+		show_error(wait, "Bad --log-level (see the log).");
+		goto out_log;
+	}
+	if (!rom) {
+		if (!first_rom(base, rom_path, sizeof rom_path)) {
+			show_error(wait, "No game found: put a .gb, .gbc or .dmg file in luwii/roms.");
+			goto out_log;
+		}
+		rom = rom_path;
+	}
+
+	snprintf(system_dir, sizeof system_dir, "%s/system", base);
+	snprintf(save_dir, sizeof save_dir, "%s/saves", base);
+	mkdir(system_dir, 0777);
+	mkdir(save_dir, 0777);
+	memset(&config, 0, sizeof config);
+	config.system_dir = system_dir;
+	config.save_dir = save_dir;
+	config.options = options.settings;
+	config.option_count = options.count;
+	memset(&platform, 0, sizeof platform);
+	platform.video = on_video;
+	platform.audio = lw_wii_audio_push;
+	platform.input_poll = lw_wii_input_poll;
+	platform.input_state = lw_wii_input_state;
+	if (!lw_frontend_init(&platform, &config)) {
+		show_error(wait, "The emulator did not start (see the log).");
+		goto out_log;
+	}
+	if (!(data = lw_cli_read_file(rom, &size)) || !lw_frontend_load(rom, data, size)) {
+		show_error(wait, "The game could not be loaded (see the log).");
+		goto out;
+	}
+	lw_frontend_av_info(&av);
+	lw_frontend_core_info(&info);
+	LW_LOGI(MOD, "%s %s: %s, %ux%u, %.4f fps, %.0f Hz", info.name, info.version, rom,
+	        av.base_width, av.base_height, av.fps, av.sample_rate);
+	if (!video_ok || !lw_wii_video_start(&av, lw_frontend_pixel_format()) ||
+	    !lw_pace_init(&pace, av.fps, lw_wii_video_refresh_hz())) {
+		show_error(wait, "The video could not start (see the log).");
+		goto out;
+	}
+	LW_LOGI(MOD, "pacing: %s", pace.locked ? "one frame per refresh, sound following"
+	                                       : "the game's own speed, some frames not shown");
+	audio_ok = lw_wii_audio_open(av.sample_rate);
+	log_memory("with the game loaded");
+	log_flush();
+
+	start = gettime();
+	while (!reset_pressed && !power_pressed) {
+		unsigned n = lw_pace_frames(&pace, passed), k;
+
+		for (k = 0; k < n && !(max_frames && frame == max_frames); k++) {
+			lw_frontend_run_frame();
+			frame++;
+		}
+		skipped += n > 1 ? n - 1 : 0;
+		if (lw_wii_input_quit())
+			break;
+		if (audio_ok)
+			lw_wii_audio_update(&pace);
+		lw_wii_video_draw();
+		if (max_frames && frame == max_frames) {
+			end = gettime(); /* the run, without the screenshots */
+			lw_wii_audio_close(); /* its statistics, before the pause they make */
+			if (last.pixels && !last.hashed) {
+				last.hash = lw_frame_hash(last.pixels, last.width, last.height, last.pitch,
+				                          last.format);
+				last.hashed = true;
+			}
+			/* The same line as the headless runner prints, for tests/dolphin.py. */
+			if (last.hashed)
+				LW_LOGI(MOD, "frame %lu %016llx %ux%u %s", frame,
+				        (unsigned long long)last.hash, last.width, last.height,
+				        lw_pixel_format_name(last.format));
+			else
+				LW_LOGE(MOD, "no frame produced after %lu frames", frame);
+			if (shot && !lw_wii_video_screenshot(shot))
+				goto out;
+			if (!last.hashed)
+				goto out;
+			lw_wii_video_show();
+			if (shot) {
+				char tv[PATH_MAX_LEN];
+
+				snprintf(tv, sizeof tv, "%s.tv.ppm", shot);
+				if (!lw_wii_video_screenshot_tv(tv))
+					goto out;
+			}
+			break;
+		}
+		passed = lw_wii_video_show();
+		refreshes += passed;
+		late += passed > 1 ? passed - 1 : 0;
+	}
+	{
+		double secs = (double)ticks_to_microsecs((end ? end : gettime()) - start) / 1e6;
+
+		LW_LOGI(MOD, "%lu frames in %.2f s (%.2f fps; the core asks for %.2f); "
+		             "%lu refreshes, %lu missed, %lu frames not shown",
+		        frame, secs, secs > 0 ? frame / secs : 0.0, av.fps, refreshes, late, skipped);
+	}
+	status = 0;
+out:
+	lw_wii_audio_close();
+	lw_frontend_deinit();
+	free(data);
+	log_memory("at exit");
+out_log:
+	if (power_pressed)
+		LW_LOGI(MOD, "power button: turning the Wii off");
+	log_flush();
+	if (log_file)
+		fclose(log_file);
+	log_file = NULL;
+	if (power_pressed)
+		SYS_ResetSystem(SYS_POWEROFF, 0, 0);
+	return status;
+}

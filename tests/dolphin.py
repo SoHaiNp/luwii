@@ -1,0 +1,255 @@
+#!/usr/bin/env python3
+"""Runs the Wii program in Dolphin (the Flatpak) and checks it against the PC
+and the acid2 references:
+
+  - the same frame: the hash of frame 300 equals the headless runner's on
+    Linux (core, frontend and byte order on a big-endian machine);
+  - the picture: the GPU framebuffer (read back by the program) holds the
+    game at the largest whole scale, centred on black, every Game Boy pixel
+    one uniform block, equal to the acid2 reference (as tests/acid2.py
+    checks the SDL2 window); and what the TV gets (the XFB, back to RGB)
+    has the same colours in the middle of each block, so the copy to the TV
+    framebuffer is in place too;
+  - the log: no warning or error from LuWii, the log file on the SD card
+    written, a refresh for every frame;
+  - with no game on the card, the program says so and exits.
+
+Negative controls show the picture checks can fail: one changed pixel in
+the framebuffer, and the TV picture compared one block off.
+
+Dolphin runs with a profile of its own, inside the Flatpak's folder
+(~/.var/app/org.DolphinEmu.dolphin-emu/data/luwii-test): its virtual SD card
+is emptied for each case, so nothing of the development profile (or of
+yours) is touched. Not part of `make test` (it needs Dolphin and takes about
+half a minute): run it with `make test-dolphin`, or
+
+    python3 tests/dolphin.py --dol build/wii/luwii-gambatte.dol \\
+        --runner build/linux/luwii-headless-gambatte --out build/test-output/dolphin
+
+Python standard library only.
+"""
+import argparse
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(REPO, "tests"))
+import acid2  # noqa: E402  (read_ppm, read_png, find_picture, downscale, compare)
+
+APP = "org.DolphinEmu.dolphin-emu"
+PROFILE = os.path.expanduser(f"~/.var/app/{APP}/data/luwii-test")
+FRAMES = 300
+DOLPHIN_SECONDS = 120
+TV_TOLERANCE = 12  # per channel: YUV 4:2:2 and back loses a little
+FILL_RANGE = (0.5, 1.5)  # of the target, at the end (measured: 1.19 and 1.23); gross errors only
+OUR_MODULES = ("wii", "gx", "aud", "pad", "fe")
+
+# tests/acid2.py's two matching cases, with its core options. The TV check
+# is for the grey one only: 4:2:2 shares colour between pixel pairs.
+CASES = [dict(c, tv=c["name"] == "dmg-acid2",
+              options=dict(acid2.COMMON_OPTIONS, **c["options"]))
+         for c in acid2.CASES if c["name"] in ("dmg-acid2", "cgb-acid2")]
+
+
+def fresh_card():
+    """The test profile's SD card, empty, with luwii/roms; returns luwii/."""
+    sd = os.path.join(PROFILE, "sd")
+    if os.path.realpath(sd).startswith(os.path.realpath(PROFILE) + os.sep) and os.path.isdir(sd):
+        shutil.rmtree(sd)
+    base = os.path.join(sd, "luwii")
+    os.makedirs(os.path.join(base, "roms"))
+    return base
+
+
+def run_dolphin(dol):
+    env = dict(os.environ, LUWII_DOLPHIN_PROFILE=PROFILE)
+    proc = subprocess.run([os.path.join(REPO, "tools", "run-dolphin.sh"), dol, str(DOLPHIN_SECONDS)],
+                          capture_output=True, text=True, env=env, timeout=DOLPHIN_SECONDS + 60)
+    out = proc.stdout
+    log = out.split("== program log (OSREPORT)\n", 1)[-1].split("== Dolphin warnings", 1)[0]
+    return proc, log
+
+
+def option_args(options):
+    return [w for k, v in options.items() for w in ("--option", f"{k}={v}")]
+
+
+def headless_hash(runner, rom, options):
+    proc = subprocess.run([runner, "--frames", str(FRAMES)] + option_args(options) + [rom],
+                          capture_output=True, text=True, timeout=120)
+    lines = proc.stdout.strip().splitlines()
+    if proc.returncode != 0 or not lines:
+        raise RuntimeError(f"headless runner failed: {proc.stderr}")
+    return lines[-1]
+
+
+def ours_noisy(log):
+    """LuWii's own warnings and errors (not the core's)."""
+    noisy = []
+    for line in log.splitlines():
+        m = re.match(r"\[\s*\d+ ms\] \[(\w+)\s*\] ([EW]) ", line)
+        if m and m.group(1) in OUR_MODULES:
+            noisy.append(line)
+    return noisy
+
+
+def audio_problems(log):
+    """The DSP played the game's sound at the game's speed: FRAMES frames
+    make FRAMES / 59.7275 s of sound, less what was still buffered at the
+    end (the 62 ms target, give or take a block); none dropped, next to
+    none missing, the buffer never refilled, and its fill at the end near
+    the target (FILL_RANGE)."""
+    m = re.search(r"audio played (\d+) ms, dropped (\d+) ms, missing \(silence\) (\d+) ms; "
+                  r"(\d+) refills; buffer at (\d+) of (\d+) frames", log)
+    if not m:
+        return ["no audio statistics in the log"]
+    played, dropped, missing, refills, fill, target = map(int, m.groups())
+    produced = FRAMES / 59.7275 * 1000
+    problems = []
+    if not produced - 150 <= played <= produced - 20:
+        problems.append(f"audio: played {played} ms of the {produced:.0f} ms the game made")
+    if dropped or missing > 5 or refills:
+        problems.append(f"audio: {dropped} ms dropped, {missing} ms missing, {refills} refills")
+    if not FILL_RANGE[0] * target <= fill <= FILL_RANGE[1] * target:
+        problems.append(f"audio: buffer at {fill} frames at the end, target {target}")
+    return problems
+
+
+def tv_mismatches(tv, efb, x0, y0, scale, game_w, game_h, shift=0):
+    """Game pixels whose middle in the TV picture differs from the
+    framebuffer's colour (shift: compare one block off, for the control)."""
+    bad = []
+    mid = scale // 2
+    for gy in range(game_h):
+        for gx in range(game_w - shift):
+            ex, ey = x0 + gx * scale + mid, y0 + gy * scale + mid
+            want = efb[ey][ex + shift * scale]
+            got = tv[ey][ex]
+            if any(abs(a - b) > TV_TOLERANCE for a, b in zip(got, want)):
+                bad.append((gx, gy, got, want))
+    return bad
+
+
+def run_case(case, dol, runner, outdir):
+    rom = os.path.join(acid2.ROMS, case["rom"])
+    acid2.check_sha256(case["rom"])
+    acid2.check_sha256(case["reference"])
+    expected = headless_hash(runner, rom, case["options"])
+
+    base = fresh_card()
+    shutil.copy(rom, os.path.join(base, "roms"))
+    with open(os.path.join(base, "args.txt"), "w") as f:
+        f.write(f"# written by tests/dolphin.py\n--frames {FRAMES} --screenshot sd:/luwii/shot.ppm\n")
+        f.write(" ".join(option_args(case["options"])) + "\n")
+    proc, log = run_dolphin(dol)
+    with open(os.path.join(outdir, case["name"] + ".log"), "w") as f:
+        f.write(log)
+    problems = []
+    if proc.returncode != 0:
+        return [f"run-dolphin.sh failed ({proc.returncode}):\n{proc.stdout}\n{proc.stderr}"]
+    if "timed out" in proc.stderr:
+        problems.append("the program did not exit by itself")
+    m = re.search(r"\] I frame (\d+ \S+ \S+ \S+)", log)
+    if not m:
+        return ["no frame line in the program's log:\n" + log]
+    if "frame " + m.group(1) != expected:
+        problems.append(f"frame differs from Linux: Wii '{m.group(1)}', Linux '{expected}'")
+    noisy = ours_noisy(log)
+    if noisy:
+        problems.append("warnings or errors from LuWii:\n" + "\n".join(noisy))
+    card_log = os.path.join(base, "luwii.log")
+    if not os.path.isfile(card_log) or "I frame " + m.group(1) not in open(card_log).read():
+        problems.append("luwii.log on the SD card is missing or lacks the frame line")
+    m2 = re.search(r"(\d+) refreshes, (\d+) missed", log)
+    if not m2:
+        problems.append("no refresh count in the log")
+    elif int(m2.group(1)) < FRAMES - 2:
+        problems.append(f"only {m2.group(1)} refreshes for {FRAMES} frames")
+    problems += audio_problems(log)
+
+    efb_path, tv_path = os.path.join(base, "shot.ppm"), os.path.join(base, "shot.ppm.tv.ppm")
+    if not os.path.isfile(efb_path) or not os.path.isfile(tv_path):
+        return problems + ["the screenshots were not written"]
+    efb, tv = acid2.read_ppm(efb_path), acid2.read_ppm(tv_path)
+    acid2.write_png(os.path.join(outdir, case["name"] + "-efb.png"), efb)
+    acid2.write_png(os.path.join(outdir, case["name"] + "-tv.png"), tv)
+    reference = acid2.read_png(os.path.join(acid2.ROMS, case["reference"]))
+    game_w, game_h = len(reference[0]), len(reference)
+    try:
+        picture, scale = acid2.find_picture(efb, game_w, game_h)
+        game = acid2.downscale(picture, scale)
+    except ValueError as e:
+        return problems + [f"framebuffer: {e}"]
+    bad, first, _ = acid2.compare(game, reference, case["compare"])
+    if bad:
+        problems.append(f"framebuffer: {bad} pixels differ from the reference; first: " + "; ".join(first))
+    else:
+        mutated, (x, y) = acid2.mutate_one_pixel(game, reference, case["compare"])
+        mbad, _, _ = acid2.compare(mutated, reference, case["compare"])
+        if mbad != 1:
+            problems.append(f"negative control: a one-pixel change gave {mbad} mismatches, not 1")
+    x0, y0 = (len(efb[0]) - game_w * scale) // 2, (len(efb) - game_h * scale) // 2
+    if case["tv"]:
+        if len(tv) != len(efb) or len(tv[0]) != len(efb[0]):
+            problems.append(f"TV picture {len(tv[0])}x{len(tv)}, framebuffer {len(efb[0])}x{len(efb)}")
+        else:
+            off = tv_mismatches(tv, efb, x0, y0, scale, game_w, game_h)
+            if off:
+                gx, gy, got, want = off[0]
+                problems.append(f"TV picture: {len(off)} game pixels off; first ({gx},{gy}) "
+                                f"got {got} want {want}")
+            elif not tv_mismatches(tv, efb, x0, y0, scale, game_w, game_h, shift=1):
+                problems.append("negative control: the TV picture matched one block off")
+    summary = (f"frame hash as on Linux, sound played at the game's speed, framebuffer {len(efb[0])}x{len(efb)} with a {scale}x "
+               f"picture equal to the reference" + (", TV picture in place" if case["tv"] else ""))
+    return problems or summary
+
+
+def run_no_game(dol, outdir):
+    base = fresh_card()
+    with open(os.path.join(base, "args.txt"), "w") as f:
+        f.write(f"--frames {FRAMES}\n")
+    proc, log = run_dolphin(dol)
+    with open(os.path.join(outdir, "no-game.log"), "w") as f:
+        f.write(log)
+    if proc.returncode != 0:
+        return [f"run-dolphin.sh failed ({proc.returncode})"]
+    if "No game found" not in log:
+        return ["no 'No game found' line:\n" + log]
+    if "timed out" in proc.stderr:
+        return ["the program did not exit by itself"]
+    return "says 'No game found' and exits"
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--dol", required=True, help="build/wii/luwii-gambatte.dol")
+    ap.add_argument("--runner", required=True, help="build/linux/luwii-headless-gambatte")
+    ap.add_argument("--out", required=True, help="folder for logs and pictures")
+    opts = ap.parse_args()
+    if shutil.which("flatpak") is None or subprocess.run(
+            ["flatpak", "info", APP], capture_output=True).returncode != 0:
+        print(f"dolphin: the {APP} Flatpak is not installed")
+        return 1
+    os.makedirs(opts.out, exist_ok=True)
+    dol = os.path.abspath(opts.dol)
+    results = [(c["name"], run_case(c, dol, opts.runner, opts.out)) for c in CASES]
+    results.append(("no-game", run_no_game(dol, opts.out)))
+    failed = 0
+    for name, result in results:
+        if isinstance(result, str):
+            print(f"PASS {name}: {result}")
+        else:
+            failed += 1
+            print(f"FAIL {name}:")
+            for p in result:
+                print("  - " + p)
+    print(f"{len(results) - failed}/{len(results)} passed; logs and pictures in {opts.out}")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

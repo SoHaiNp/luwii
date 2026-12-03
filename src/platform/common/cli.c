@@ -16,14 +16,14 @@ bool lw_cli_add_option(struct lw_cli_options *opts, const char *arg)
 	char *eq;
 
 	if (n == LW_CLI_MAX_OPTIONS || strlen(arg) >= sizeof opts->text[0]) {
-		fprintf(stderr, "bad --option (at most %d, each under %u characters): %s\n",
+		LW_LOGE(MOD, "bad --option (at most %d, each under %u characters): %s",
 		        LW_CLI_MAX_OPTIONS, (unsigned)sizeof opts->text[0], arg);
 		return false;
 	}
 	strcpy(opts->text[n], arg);
 	eq = strchr(opts->text[n], '=');
 	if (!eq || eq == opts->text[n]) {
-		fprintf(stderr, "bad --option (KEY=VALUE): %s\n", arg);
+		LW_LOGE(MOD, "bad --option (KEY=VALUE): %s", arg);
 		return false;
 	}
 	*eq = '\0';
@@ -49,12 +49,12 @@ bool lw_cli_set_log_levels(const char *cli_spec, bool core_debug)
 	const char *spec = cli_spec ? cli_spec : getenv("LUWII_LOG");
 
 	if (!lw_log_set_levels(spec)) {
-		fprintf(stderr, "bad %s (e.g. debug, or warn,http=debug): %s\n",
+		LW_LOGE(MOD, "bad %s (e.g. debug, or warn,http=debug): %s",
 		        cli_spec ? "--log-level" : "LUWII_LOG", spec);
 		return false;
 	}
 	if (core_debug && !lw_log_set_module_level("core", 'D')) {
-		fprintf(stderr, "--core-debug: too many log level rules\n");
+		LW_LOGE(MOD, "--core-debug: too many log level rules");
 		return false;
 	}
 	return true;
