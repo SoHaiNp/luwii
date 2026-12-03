@@ -1,0 +1,6 @@
+# LeakSanitizer suppressions for `make SANITIZE=1 test`.
+#
+# Only for leaks inside system libraries we do not control (SDL's drivers,
+# X11, audio servers), never for our code or a core. One per line:
+#   leak:<library or function name>
+# Empty for now: SDL 2.30 with the dummy drivers reports no leaks.

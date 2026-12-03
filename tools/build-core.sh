@@ -6,6 +6,8 @@
 #   platform  wii   -> built in the devkitPPC Docker image (or directly when
 #                      DEVKITPPC is set, e.g. inside the CI container)
 #             linux -> built with the host compiler
+#             linux-san -> the same, with AddressSanitizer and
+#                      UndefinedBehaviorSanitizer (for make SANITIZE=1)
 #   LUWII_IMAGE   devkitPPC image (default: devkitpro/devkitppc:latest)
 #   LUWII_CFLAGS  extra C/C++ flags for the linux build (e.g. sanitizers)
 #
@@ -34,6 +36,8 @@ SRC=$REPO/cores/$CORE
 WORK=$REPO/build/cores/$CORE/$PLATFORM
 OUT=$REPO/build/lib/$PLATFORM
 IMAGE=${LUWII_IMAGE:-devkitpro/devkitppc:latest}
+# Must match SAN_FLAGS in the Makefile.
+SAN_FLAGS="-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer"
 
 [ -f "$SRC/Makefile.libretro" ] || {
 	echo "no $SRC/Makefile.libretro (run: git submodule update --init)" >&2
@@ -69,18 +73,20 @@ wii)
 	run_wii "${MAKE_WII[@]}" STATIC_LINKING=0 --eval="$COMMON_RULE" luwii-common
 	LIB=$WORK/${CORE}_libretro_wii.a
 	;;
-linux)
+linux | linux-san)
 	# Extra flags go through the environment: on the make command line they
 	# would override the Makefile's own "+=" assignments.
 	MAKE_LINUX=(make -C "$WORK" -f Makefile.libretro platform=unix
 		GIT_VERSION="\" $VERSION\"" -j"$(nproc)")
-	export CFLAGS="${LUWII_CFLAGS:-}" CXXFLAGS="${LUWII_CFLAGS:-}"
+	EXTRA="${LUWII_CFLAGS:-}"
+	[ "$PLATFORM" = linux-san ] && EXTRA="$SAN_FLAGS $EXTRA"
+	export CFLAGS="$EXTRA" CXXFLAGS="$EXTRA"
 	"${MAKE_LINUX[@]}" STATIC_LINKING=1 TARGET="${CORE}_libretro_linux.a"
 	"${MAKE_LINUX[@]}" STATIC_LINKING=0 --eval="$COMMON_RULE" luwii-common
 	LIB=$WORK/${CORE}_libretro_linux.a
 	;;
 *)
-	echo "unknown platform: $PLATFORM (wii, linux)" >&2
+	echo "unknown platform: $PLATFORM (wii, linux, linux-san)" >&2
 	exit 1
 	;;
 esac
