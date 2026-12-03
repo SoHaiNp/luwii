@@ -50,7 +50,7 @@ static void test_locked(void)
 
 	lw_pace_init(&p, GB_FPS, NTSC_HZ);
 	for (i = 0; i < 10000; i++)
-		ok &= lw_pace_frames(&p) == 1;
+		ok &= lw_pace_frames(&p, 1) == 1;
 	CHECK(ok);
 }
 
@@ -64,7 +64,7 @@ static void test_free_50hz(void)
 
 	lw_pace_init(&p, GB_FPS, 50.0);
 	for (i = 0; i < refreshes; i++) {
-		unsigned n = lw_pace_frames(&p);
+		unsigned n = lw_pace_frames(&p, 1);
 		total += n;
 		twos += n == 2;
 		zeros += n == 0;
@@ -85,7 +85,7 @@ static void test_free_faster_display(void)
 
 	lw_pace_init(&p, 50.0, 60.0);
 	for (i = 0; i < 6000; i++) {
-		unsigned n = lw_pace_frames(&p);
+		unsigned n = lw_pace_frames(&p, 1);
 		total += n;
 		zeros += n == 0;
 	}
@@ -93,18 +93,44 @@ static void test_free_faster_display(void)
 	CHECK(zeros > 0);
 }
 
-/* Behind by many frames: at most 2 run, the rest is forgotten, the
- * fraction kept. */
+/* Behind by many frames: at most 2 run, 3 (and the fraction) are kept
+ * as owed, the rest is forgotten. */
 static void test_no_catch_up(void)
 {
 	struct lw_pace p;
 
 	lw_pace_init(&p, GB_FPS, 50.0);
 	p.due = 10.25;
-	CHECK(lw_pace_frames(&p) == 2);
-	CHECK(p.due >= 0 && p.due < 1);
-	/* 10.25 + 1.19455 -> kept 2 + 0.44455, ran 2: 0.44455 left. */
-	CHECK(near(p.due, 0.25 + GB_FPS / 50.0 - 1, 1e-9));
+	CHECK(lw_pace_frames(&p, 1) == 2);
+	/* 10.25 + 1.19455 -> kept 3 + 0.44455, ran 2: 1.44455 left. */
+	CHECK(near(p.due, 0.25 + GB_FPS / 50.0, 1e-9));
+}
+
+/* Free at 50 Hz with every third refresh missed: the game time of the
+ * missed refreshes is run on the next one, so the game keeps its speed;
+ * locked, a missed refresh is not made up. */
+static void test_missed_refreshes(void)
+{
+	struct lw_pace p;
+	unsigned long total = 0;
+	unsigned refreshes = 0;
+	int i;
+
+	lw_pace_init(&p, GB_FPS, 50.0);
+	for (i = 0; refreshes < 50 * 600; i++) { /* ten minutes: 1, 1, 2, 1, 1, 2... */
+		unsigned passed = i % 3 == 2 ? 2 : 1;
+		unsigned n = lw_pace_frames(&p, passed);
+		total += n;
+		refreshes += passed;
+		CHECK(n <= LW_PACE_MAX_FRAMES);
+	}
+	CHECK(near((double)total, GB_FPS * 600, 1.0));
+	/* Zero counts as one. */
+	lw_pace_init(&p, GB_FPS, 50.0);
+	p.due = 0.9;
+	CHECK(lw_pace_frames(&p, 0) == 2);
+	lw_pace_init(&p, GB_FPS, NTSC_HZ);
+	CHECK(lw_pace_frames(&p, 3) == 1);
 }
 
 static void test_audio_rate(void)
@@ -163,6 +189,7 @@ int main(void)
 	test_free_50hz();
 	test_free_faster_display();
 	test_no_catch_up();
+	test_missed_refreshes();
 	test_audio_rate();
 	test_closed_loop();
 	if (failures) {

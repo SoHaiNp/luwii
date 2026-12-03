@@ -30,6 +30,7 @@
 #define LW_PACE_LOCK_RANGE 0.02    /* +-2% */
 #define LW_PACE_AUDIO_ADJUST 0.005 /* +-0.5% */
 #define LW_PACE_MAX_FRAMES 2       /* per refresh, when free */
+#define LW_PACE_MAX_OWED 4         /* frames owed beyond this are forgotten */
 
 struct lw_pace {
 	double core_fps, display_hz;
@@ -41,9 +42,14 @@ struct lw_pace {
 bool lw_pace_init(struct lw_pace *pace, double core_fps, double display_hz);
 
 /* At each refresh: how many core frames to run before drawing (0 to
- * LW_PACE_MAX_FRAMES; always 1 when locked). Behind by more than that (the
- * machine was busy), the rest is forgotten rather than caught up. */
-unsigned lw_pace_frames(struct lw_pace *pace);
+ * LW_PACE_MAX_FRAMES; always 1 when locked). refreshes is how many display
+ * refreshes passed since the last call (1 normally, more after a late
+ * frame; 0 counts as 1): when free, the game time of all of them is owed.
+ * Behind by LW_PACE_MAX_OWED or more (the machine was busy), the excess
+ * is forgotten rather than caught up. When locked, a missed refresh is lost
+ * game time (the audio rate makes up for the sound). Owed: up to
+ * LW_PACE_MAX_OWED frames are carried to the next refreshes. */
+unsigned lw_pace_frames(struct lw_pace *pace, unsigned refreshes);
 
 /* The rate to play the core's audio at, in Hz: the core's sample rate,
  * times the speed-up when locked, nudged by the buffer fill (in audio

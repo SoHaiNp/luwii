@@ -44,6 +44,7 @@ PROFILE = os.path.expanduser(f"~/.var/app/{APP}/data/luwii-test")
 FRAMES = 300
 DOLPHIN_SECONDS = 120
 TV_TOLERANCE = 12  # per channel: YUV 4:2:2 and back loses a little
+FILL_RANGE = (0.5, 1.5)  # of the target, at the end (measured: 1.19 and 1.23); gross errors only
 OUR_MODULES = ("wii", "gx", "aud", "pad", "fe")
 
 # tests/acid2.py's two matching cases, with its core options. The TV check
@@ -99,17 +100,21 @@ def audio_problems(log):
     """The DSP played the game's sound at the game's speed: FRAMES frames
     make FRAMES / 59.7275 s of sound, less what was still buffered at the
     end (the 62 ms target, give or take a block); none dropped, next to
-    none missing."""
-    m = re.search(r"audio played (\d+) ms, dropped (\d+) ms, missing \(silence\) (\d+) ms", log)
+    none missing, the buffer never refilled, and its fill at the end near
+    the target (FILL_RANGE)."""
+    m = re.search(r"audio played (\d+) ms, dropped (\d+) ms, missing \(silence\) (\d+) ms; "
+                  r"(\d+) refills; buffer at (\d+) of (\d+) frames", log)
     if not m:
         return ["no audio statistics in the log"]
-    played, dropped, missing = map(int, m.groups())
+    played, dropped, missing, refills, fill, target = map(int, m.groups())
     produced = FRAMES / 59.7275 * 1000
     problems = []
     if not produced - 150 <= played <= produced - 20:
         problems.append(f"audio: played {played} ms of the {produced:.0f} ms the game made")
-    if dropped or missing > 5:
-        problems.append(f"audio: {dropped} ms dropped, {missing} ms missing")
+    if dropped or missing > 5 or refills:
+        problems.append(f"audio: {dropped} ms dropped, {missing} ms missing, {refills} refills")
+    if not FILL_RANGE[0] * target <= fill <= FILL_RANGE[1] * target:
+        problems.append(f"audio: buffer at {fill} frames at the end, target {target}")
     return problems
 
 
@@ -145,6 +150,8 @@ def run_case(case, dol, runner, outdir):
     problems = []
     if proc.returncode != 0:
         return [f"run-dolphin.sh failed ({proc.returncode}):\n{proc.stdout}\n{proc.stderr}"]
+    if "timed out" in proc.stderr:
+        problems.append("the program did not exit by itself")
     m = re.search(r"\] I frame (\d+ \S+ \S+ \S+)", log)
     if not m:
         return ["no frame line in the program's log:\n" + log]

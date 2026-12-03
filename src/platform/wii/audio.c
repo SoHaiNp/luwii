@@ -33,6 +33,7 @@ static int16_t block[BLOCK_FRAMES * 2] ATTRIBUTE_ALIGN(32);
 static AESNDPB *voice;
 static double core_rate;
 static bool playing;
+static unsigned long last_missing, refills;
 
 /* DSP interrupt: the voice has taken the previous block. AESND copies the
  * block before it calls here again, so one block is enough. */
@@ -88,11 +89,27 @@ void lw_wii_audio_update(const struct lw_pace *pace)
 	u32 level;
 	size_t fill;
 
+	unsigned long missing;
+
 	if (!voice)
 		return;
 	_CPU_ISR_Disable(level);
 	fill = lw_audio_ring_fill(&ring);
+	missing = ring.missing;
 	_CPU_ISR_Restore(level);
+	/* Ran dry (a slow frame, a late refresh): rather than play on with an
+	 * almost empty buffer, crackling for seconds, stop and refill to the
+	 * target, as at the start. */
+	if (playing && missing != last_missing) {
+		AESND_SetVoiceStop(voice, true);
+		_CPU_ISR_Disable(level);
+		memset(block, 0, sizeof block); /* not the cut-short block again */
+		_CPU_ISR_Restore(level);
+		playing = false;
+		refills++;
+		LW_LOGD(MOD, "audio ran dry; refilling");
+	}
+	last_missing = missing;
 	if (!playing && fill >= TARGET_FRAMES) {
 		AESND_SetVoiceStop(voice, false);
 		playing = true;
@@ -104,6 +121,7 @@ void lw_wii_audio_close(void)
 {
 	u32 level;
 	unsigned long dropped, missing, played;
+	size_t fill;
 
 	if (!voice)
 		return;
@@ -112,11 +130,14 @@ void lw_wii_audio_close(void)
 	dropped = ring.dropped;
 	missing = ring.missing;
 	played = (unsigned long)ring.read; /* frames taken by the DSP, silence not counted */
+	fill = lw_audio_ring_fill(&ring);
 	_CPU_ISR_Restore(level);
 	AESND_FreeVoice(voice);
 	voice = NULL;
 	AESND_Pause(true);
-	LW_LOGI(MOD, "audio played %lu ms, dropped %lu ms, missing (silence) %lu ms",
+	LW_LOGI(MOD, "audio played %lu ms, dropped %lu ms, missing (silence) %lu ms; "
+	             "%lu refills; buffer at %lu of %d frames",
 	        (unsigned long)(played * 1000 / core_rate), (unsigned long)(dropped * 1000 / core_rate),
-	        (unsigned long)(missing * 1000 / core_rate));
+	        (unsigned long)(missing * 1000 / core_rate), refills, (unsigned long)fill,
+	        TARGET_FRAMES);
 }

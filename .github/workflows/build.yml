@@ -23,8 +23,8 @@ jobs:
       - name: Compile the platform-independent frontend for Wii
         run: make core-wii
       # Built, not uploaded: the .dol joins Gambatte (GPL-2.0-only) and
-      # libogc's wiiuse (parts GPL-3.0-or-later), which cannot be shared
-      # as one binary until that is settled (see THIRD_PARTY.md).
+      # libogc's wiiuse (GPL-3.0 with a linking exception); not shared
+      # until the maintainer settles #50 (see THIRD_PARTY.md).
       - name: Build the Wii program (.dol)
         run: make wii
       - uses: actions/upload-artifact@v4

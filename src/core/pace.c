@@ -14,15 +14,19 @@ bool lw_pace_init(struct lw_pace *pace, double core_fps, double display_hz)
 	return true;
 }
 
-unsigned lw_pace_frames(struct lw_pace *pace)
+unsigned lw_pace_frames(struct lw_pace *pace, unsigned refreshes)
 {
 	unsigned n;
 
 	if (pace->locked)
 		return 1;
-	pace->due += pace->core_fps / pace->display_hz;
-	if (pace->due >= LW_PACE_MAX_FRAMES + 1)
-		pace->due -= (unsigned)pace->due - LW_PACE_MAX_FRAMES; /* keep the fraction */
+	if (refreshes == 0)
+		refreshes = 1;
+	if (refreshes > LW_PACE_MAX_FRAMES + 1)
+		refreshes = LW_PACE_MAX_FRAMES + 1; /* more is forgotten anyway */
+	pace->due += refreshes * (pace->core_fps / pace->display_hz);
+	if (pace->due >= LW_PACE_MAX_OWED) /* keep LW_PACE_MAX_OWED - 1 and the fraction */
+		pace->due -= (unsigned)pace->due - (LW_PACE_MAX_OWED - 1);
 	n = (unsigned)pace->due;
 	if (n > LW_PACE_MAX_FRAMES)
 		n = LW_PACE_MAX_FRAMES;

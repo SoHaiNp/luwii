@@ -66,6 +66,7 @@ bool lw_wii_video_init(void)
 	VIDEO_ClearFrameBuffer(rmode, xfb[0], COLOR_BLACK);
 	VIDEO_ClearFrameBuffer(rmode, xfb[1], COLOR_BLACK);
 	VIDEO_SetNextFramebuffer(xfb[0]);
+	current_xfb = 1; /* the first copy goes to the one not on screen */
 	VIDEO_SetBlack(false);
 	VIDEO_Flush();
 	VIDEO_WaitVSync();
