@@ -24,8 +24,10 @@ Cases:
     HTTP queue holds, all sent, none reported as a failure;
   - every unlock request fails: the program still exits cleanly after its
     5 s wait (under `make SANITIZE=1 test`, also without a leak);
-  - the SDL2 program (SDL's dummy drivers): achievements on by default
-    with an account, the unlock shown in the window title;
+  - the SDL2 program (SDL's dummy drivers, in real time): achievements on
+    by default with an account, the unlock's popup on screen in its
+    screenshot, pixel for pixel as drawn by test_osd (tests/osd), and no
+    popup with --no-achievements;
   - an unknown game, a refused token and an unreachable server: the game
     still runs, achievements off.
 Every request must carry our User-Agent; no log shows the password or the
@@ -194,6 +196,45 @@ def free_port():
     return port
 
 
+def popup_pixels(path):
+    """Pixels of the popup's gold (the border and heading) in a PPM
+    screenshot, and the screenshot's size."""
+    data = open(path, "rb").read()
+    head = data.split(b"\n", 3)
+    w, h = map(int, head[1].split())
+    px = head[3]
+    gold = bytes((0xFC, 0xA0, 0x44))
+    where = [i // 3 for i in range(0, len(px), 3) if px[i:i + 3] == gold]
+    return [(i % w, i // w) for i in where], w, h
+
+
+def read_ppm(path):
+    data = open(path, "rb").read()
+    head = data.split(b"\n", 3)
+    w, h = map(int, head[1].split())
+    return w, h, head[3]
+
+
+def popup_matches(shot, ref, x0, y0):
+    """The reference popup (tests/osd, drawn by test_osd) is in the
+    screenshot at (x0, y0), pixel for pixel; its corners (the stand-in
+    colour, transparent) are skipped. Returns the number of differing
+    pixels."""
+    sw, sh, spx = read_ppm(shot)
+    rw, rh, rpx = read_ppm(ref)
+    standin = bytes((0x20, 0x30, 0x40))
+    bad = 0
+    for y in range(rh):
+        for x in range(rw):
+            r = rpx[(y * rw + x) * 3:(y * rw + x) * 3 + 3]
+            if r == standin:
+                continue
+            sx, sy = x0 + x, y0 + y
+            if sx >= sw or sy >= sh or spx[(sy * sw + sx) * 3:(sy * sw + sx) * 3 + 3] != r:
+                bad += 1
+    return bad
+
+
 def secrets_in(text):
     return [s for s in SECRETS if s in text]
 
@@ -336,6 +377,8 @@ def main():
         keep_log("bad-token", p)
         check(p.returncode == 0 and "frame 60 " in p.stdout, "bad token: did not run")
         check("login failed" in p.stderr, "bad token: no 'login failed' line")
+        check("Achievements unavailable" not in p.stderr,
+              "bad token: a second message for the same failed login")
         check(not awarded(), "bad token: an award was sent")
 
         # 7. No server at all: runs, achievements off, in reasonable time.
@@ -345,13 +388,17 @@ def main():
                                               "--ra-account", account, "--frames", "60"] + debug + [ROM])
         keep_log("no-server", p)
         check(p.returncode == 0 and "frame 60 " in p.stdout, "no server: did not run")
+        check("Achievements unavailable" not in p.stderr,
+              "no server: a second message for the same failed login")
         check(time.monotonic() - t0 < 30, "no server: took %.0f s" % (time.monotonic() - t0))
 
         # 8. Twenty more achievements earned in the same frame: more requests
         # than the HTTP queue's 8 slots; they wait their turn, none fails.
+        # At the default log level: a normal session, start to exit, logs no
+        # warning or error (none from rc_client at exit either).
         state.reset(many=True)
         p = run(opts.runner, home=home, args=["--achievements", "--ra-host", host, "--ra-account", account,
-                                              "--frames", "300"] + debug + [ROM])
+                                              "--frames", "300", ROM])
         keep_log("many", p)
         check(p.returncode == 0, "many: exit %d" % p.returncode)
         check(granted() == sorted([ACH_OK, ACH_WIDE] + MANY) and len(awarded()) == 22,
@@ -359,6 +406,9 @@ def main():
               % (len(granted()), len(awarded())))
         check("Offline" not in p.stderr and "refused" not in p.stderr,
               "many: a request was refused or the client went offline")
+        noisy = [l for l in p.stderr.splitlines()
+                 if ("[ra  ]" in l or "[http]" in l) and ("] W " in l or "] E " in l)]
+        check(not noisy, "many: warnings in a normal session:\n" + "\n".join(noisy))
 
         # 9. Every unlock request fails: the program waits its 5 s, then exits
         # cleanly (the sanitizer build also checks that nothing leaks).
@@ -376,26 +426,55 @@ def main():
         # the window's title (and the log).
         if opts.sdl2:
             state.reset()
+            # In real time (no --fast): 240 frames take 4 s. The unlock (after
+            # 60 frames) cuts the login note short after 1 s and shows for
+            # 4 s, so it is on screen at the last frame.
+            shot = os.path.join(opts.out, "sdl2.ppm")
             p = run(opts.sdl2, home=home,
-                    args=["--fast", "--no-audio", "--frames", "300", "--ra-host", host,
-                          "--ra-account", account] + debug + [ROM],
+                    args=["--no-audio", "--frames", "240", "--screenshot", shot,
+                          "--ra-host", host, "--ra-account", account] + debug + [ROM],
                     extra_env={"SDL_VIDEODRIVER": "dummy", "SDL_AUDIODRIVER": "dummy"})
             keep_log("sdl2", p)
             check(p.returncode == 0, "sdl2: exit %d:\n%s" % (p.returncode, p.stderr[-3000:]))
             check(granted() == [ACH_OK, ACH_WIDE], "sdl2: granted %r" % granted())
             check("Unlocked: Test unlock (5 points)" in p.stderr, "sdl2: no 'Unlocked' line")
+            # The unlock's popup on screen, exactly as drawn by test_osd, in
+            # its place (640x576 window: 40 px from the left, 32 from the
+            # bottom), and nothing gold elsewhere.
+            ref = os.path.join(REPO, "tests", "osd", "unlock-test-640x576.ppm")
+            if os.path.exists(shot):
+                bad = popup_matches(shot, ref, 40, 576 - 32 - 66)
+                check(bad == 0, "sdl2: the unlock popup is not in the screenshot (%d pixels differ)" % bad)
+                gold, w, h = popup_pixels(shot)
+                check(all(40 <= x < 340 and h - 32 - 66 <= y < h - 32 for x, y in gold),
+                      "sdl2: gold pixels outside the popup's box (%dx%d window)" % (w, h))
+                # Negative control: a reference with half its pixels changed
+                # does not compare equal.
+                login_ref = os.path.join(opts.out, "changed-reference.ppm")
+                rw, rh, rpx = read_ppm(ref)
+                with open(login_ref, "wb") as f:
+                    f.write(b"P6\n%d %d\n255\n" % (rw, rh) + rpx[:len(rpx) // 2] + bytes(len(rpx) - len(rpx) // 2))
+                check(popup_matches(shot, login_ref, 40, 576 - 32 - 66) > 0,
+                      "negative control: a different popup compared equal")
+            else:
+                problems.append("sdl2: no screenshot")
 
             # --no-achievements: no request at all.
             state.reset()
+            shot_off = os.path.join(opts.out, "sdl2-off.ppm")
             p = run(opts.sdl2, home=home,
-                    args=["--fast", "--no-audio", "--frames", "60", "--no-achievements", "--ra-host", host,
-                          "--ra-account", account, ROM],
+                    args=["--fast", "--no-audio", "--frames", "300", "--screenshot", shot_off,
+                          "--no-achievements", "--ra-host", host, "--ra-account", account, ROM],
                     extra_env={"SDL_VIDEODRIVER": "dummy", "SDL_AUDIODRIVER": "dummy"})
             keep_log("sdl2-off", p)
             with state.lock:
                 n = len(state.requests)
             check(p.returncode == 0 and n == 0, "sdl2 --no-achievements: exit %d, %d requests"
                   % (p.returncode, n))
+            # Negative control: the same scan finds no popup without one.
+            gold_off = popup_pixels(shot_off)[0] if os.path.exists(shot_off) else None
+            check(gold_off == [], "sdl2 --no-achievements: popup pixels found: %r"
+                  % (None if gold_off is None else len(gold_off)))
     finally:
         server.shutdown()
 

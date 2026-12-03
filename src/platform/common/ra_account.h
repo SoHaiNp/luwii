@@ -23,7 +23,7 @@ struct lw_ra_options {
 	const char *account; /* NULL: the default account file */
 	/* Messages for the player (unlocks, the login result, problems), as
 	 * in struct lw_cheevos_hooks; may be NULL. They are logged anyway. */
-	void (*note)(void *user, enum lw_cheevos_note kind, const char *text);
+	void (*note)(void *user, const struct lw_cheevos_message *msg);
 	void *note_user;
 };
 

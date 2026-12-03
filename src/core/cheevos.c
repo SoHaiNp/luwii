@@ -50,19 +50,31 @@ static struct {
 	char log_level; /* the letter rc_client's messages are logged with */
 } ra;
 
-static void note(enum lw_cheevos_note kind, const char *fmt, ...) LW_PRINTF(2, 3);
-
-static void note(enum lw_cheevos_note kind, const char *fmt, ...)
+static void send_note(const struct lw_cheevos_message *msg)
 {
+	lw_log(MOD, msg->kind == LW_CHEEVOS_NOTE_PROBLEM ? 'W' : 'I', "%s", msg->text);
+	if (ra.hooks.note)
+		ra.hooks.note(ra.hooks.user, msg);
+}
+
+/* screen: the short form for the popup (NULL: the text itself). */
+static void note(enum lw_cheevos_note kind, const char *screen, const char *fmt, ...)
+    LW_PRINTF(3, 4);
+
+static void note(enum lw_cheevos_note kind, const char *screen, const char *fmt, ...)
+{
+	struct lw_cheevos_message msg;
 	char text[256];
 	va_list ap;
 
 	va_start(ap, fmt);
 	vsnprintf(text, sizeof text, fmt, ap);
 	va_end(ap);
-	lw_log(MOD, kind == LW_CHEEVOS_NOTE_PROBLEM ? 'W' : 'I', "%s", text);
-	if (ra.hooks.note)
-		ra.hooks.note(ra.hooks.user, kind, text);
+	memset(&msg, 0, sizeof msg);
+	msg.kind = kind;
+	msg.text = text;
+	msg.screen = screen;
+	send_note(&msg);
 }
 
 /* ---- rc_client callbacks ---------------------------------------------- */
@@ -75,7 +87,9 @@ static void RC_CCONV client_log(const char *message, const rc_client_t *client)
 
 	(void)client;
 	lw_http_redact(clean, sizeof clean, message, strlen(message));
-	lw_log(MOD, ra.log_level, "rc_client: %s", clean);
+	/* While closing, its complaints are about the answers made up in
+	 * deinit (a ping "not sent"): debug only, not a warning on every exit. */
+	lw_log(MOD, ra.closing ? 'D' : ra.log_level, "rc_client: %s", clean);
 }
 
 static void RC_CCONV core_memory_info(uint32_t id, rc_libretro_core_memory_info_t *info)
@@ -219,12 +233,23 @@ static void RC_CCONV event_handler(const rc_client_event_t *event, rc_client_t *
 {
 	(void)client;
 	switch (event->type) {
-	case RC_CLIENT_EVENT_ACHIEVEMENT_TRIGGERED:
-		note(LW_CHEEVOS_NOTE_UNLOCK, "Unlocked: %s (%u points)", event->achievement->title,
-		     (unsigned)event->achievement->points);
+	case RC_CLIENT_EVENT_ACHIEVEMENT_TRIGGERED: {
+		struct lw_cheevos_message msg;
+		char text[256];
+
+		snprintf(text, sizeof text, "Unlocked: %s (%u points)", event->achievement->title,
+		         (unsigned)event->achievement->points);
+		memset(&msg, 0, sizeof msg);
+		msg.kind = LW_CHEEVOS_NOTE_UNLOCK;
+		msg.text = text;
+		msg.title = event->achievement->title;
+		msg.points = (unsigned)event->achievement->points;
+		send_note(&msg);
 		break;
+	}
 	case RC_CLIENT_EVENT_GAME_COMPLETED:
-		note(LW_CHEEVOS_NOTE_UNLOCK, "Every achievement of this game unlocked");
+		note(LW_CHEEVOS_NOTE_INFO, "Every achievement unlocked!",
+		     "Every achievement of this game unlocked");
 		break;
 	case RC_CLIENT_EVENT_SERVER_ERROR:
 		if (ra.closing)
@@ -236,11 +261,13 @@ static void RC_CCONV event_handler(const rc_client_event_t *event, rc_client_t *
 		break;
 	case RC_CLIENT_EVENT_DISCONNECTED:
 		ra.offline = true;
-		note(LW_CHEEVOS_NOTE_PROBLEM, "Offline: unlocks will be sent when the connection is back");
+		note(LW_CHEEVOS_NOTE_PROBLEM, "Offline: achievements sent later",
+		     "Offline: achievements will be sent when the connection is back");
 		break;
 	case RC_CLIENT_EVENT_RECONNECTED:
 		ra.offline = false;
-		note(LW_CHEEVOS_NOTE_INFO, "Back online: pending unlocks sent");
+		note(LW_CHEEVOS_NOTE_INFO, "Back online: achievements sent",
+		     "Back online: pending achievements sent");
 		break;
 	case RC_CLIENT_EVENT_ACHIEVEMENT_CHALLENGE_INDICATOR_SHOW:
 		/* A challenge that can still be lost (e.g. "no damage") is under way. */
@@ -263,17 +290,19 @@ static void RC_CCONV event_handler(const rc_client_event_t *event, rc_client_t *
 static void RC_CCONV login_done(int result, const char *error, rc_client_t *client, void *userdata)
 {
 	const rc_client_user_t *user = rc_client_get_user_info(client);
+	char screen[64];
 
 	(void)userdata;
 	if (result != RC_OK || !user) {
 		ra.state = LW_CHEEVOS_FAILED;
-		note(LW_CHEEVOS_NOTE_PROBLEM, "RetroAchievements login failed: %s",
-		     error ? error : rc_error_str(result));
+		note(LW_CHEEVOS_NOTE_PROBLEM, "Login failed (see the log)",
+		     "RetroAchievements login failed: %s", error ? error : rc_error_str(result));
 		return;
 	}
 	if (ra.state == LW_CHEEVOS_LOGGING_IN)
 		ra.state = LW_CHEEVOS_LOGGED_IN;
-	note(LW_CHEEVOS_NOTE_INFO, "Logged in as %s (%u points, casual)", user->display_name,
+	snprintf(screen, sizeof screen, "Logged in as %s", user->display_name);
+	note(LW_CHEEVOS_NOTE_INFO, screen, "Logged in as %s (%u points, casual)", user->display_name,
 	     (unsigned)user->score_softcore);
 	if (ra.password_login && ra.hooks.save_token)
 		ra.hooks.save_token(ra.hooks.user, user->username, user->token);
@@ -284,23 +313,32 @@ static void RC_CCONV load_done(int result, const char *error, rc_client_t *clien
 {
 	const rc_client_game_t *game = rc_client_get_game_info(client);
 	rc_client_user_game_summary_t summary;
+	char screen[64];
 
 	(void)userdata;
 	if (result == RC_NO_GAME_LOADED || (result == RC_OK && game && game->id == 0)) {
 		ra.state = LW_CHEEVOS_NO_GAME;
-		note(LW_CHEEVOS_NOTE_PROBLEM, "This game has no achievements (not recognised)");
+		note(LW_CHEEVOS_NOTE_PROBLEM, "No achievements for this game",
+		     "This game has no achievements (not recognised)");
+		return;
+	}
+	if (result == RC_LOGIN_REQUIRED && ra.state == LW_CHEEVOS_FAILED) {
+		/* The login failed and said so: one message for the player. */
+		LW_LOGD(MOD, "game not loaded: no login");
 		return;
 	}
 	if (result != RC_OK || !game) {
 		ra.state = LW_CHEEVOS_FAILED;
-		note(LW_CHEEVOS_NOTE_PROBLEM, "Achievements unavailable: %s",
+		note(LW_CHEEVOS_NOTE_PROBLEM, "Achievements unavailable", "Achievements unavailable: %s",
 		     error ? error : rc_error_str(result));
 		return;
 	}
 	ra.state = LW_CHEEVOS_ACTIVE;
 	rc_client_get_user_game_summary(client, &summary);
 	LW_LOGI(MOD, "game %u, hash %s", (unsigned)game->id, game->hash);
-	note(LW_CHEEVOS_NOTE_INFO, "%s: %u of %u achievements unlocked", game->title,
+	snprintf(screen, sizeof screen, "%u of %u achievements unlocked",
+	         (unsigned)summary.num_unlocked_achievements, (unsigned)summary.num_core_achievements);
+	note(LW_CHEEVOS_NOTE_INFO, screen, "%s: %u of %u achievements unlocked", game->title,
 	     (unsigned)summary.num_unlocked_achievements, (unsigned)summary.num_core_achievements);
 }
 
