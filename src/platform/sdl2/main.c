@@ -4,10 +4,11 @@
  * the picture, queues audio and reads the buttons through the callbacks),
  * draw, then wait. Waiting follows the audio device: the emulation produces
  * audio at the core's rate and waits whenever more than the target latency
- * is queued, so it runs at the speed the sound plays. Without audio it
- * follows a timer at the core's frame rate. No vsync: the two clocks
- * (display 60 Hz, Game Boy 59.73 Hz) would fight; an occasional torn frame
- * is the price for now.
+ * is queued, so it runs at the speed the sound plays. A timer at 105% of the
+ * core's frame rate is also a speed limit, for moments when the core makes
+ * little or no sound. Without audio, the timer alone paces at 100%. No
+ * vsync: the two clocks (display 60 Hz, Game Boy 59.73 Hz) would fight; an
+ * occasional torn frame is the price for now.
  *
  * Keys: arrows = D-pad, X = A, Z = B, S = X, A = Y, Q = L, W = R,
  * Enter = Start, Right Shift or Backspace = Select; F11 = full screen,
@@ -50,6 +51,17 @@ static void log_to_stderr(void *user, const char *line)
 {
 	(void)user;
 	fprintf(stderr, "%s\n", line);
+}
+
+/* SDL's own messages, in the shared log format. */
+static void SDLCALL sdl_log(void *user, int category, SDL_LogPriority priority,
+                            const char *message)
+{
+	(void)user, (void)category;
+	if (priority < SDL_LOG_PRIORITY_INFO)
+		return;
+	lw_log("SDL", priority == SDL_LOG_PRIORITY_INFO ? 'I'
+	              : priority == SDL_LOG_PRIORITY_WARN ? 'W' : 'E', "%s", message);
 }
 
 static Uint32 sdl_format(enum lw_pixel_format f)
@@ -104,8 +116,9 @@ static void draw(struct video *v)
 		SDL_RenderCopy(v->renderer, v->texture, &src, NULL);
 }
 
-/* Reads back what the window shows (call between draw and present) and
- * writes it as a binary PPM. Lets tests check the whole video path. */
+/* Reads back the whole window, black bars included (call between draw and
+ * present), and writes it as a binary PPM. Lets tests check the video path
+ * after the core: texture format, integer scaling, centring. */
 static bool screenshot(struct video *v, const char *path)
 {
 	int w, h;
@@ -115,10 +128,15 @@ static bool screenshot(struct video *v, const char *path)
 
 	if (SDL_GetRendererOutputSize(v->renderer, &w, &h) != 0)
 		return false;
-	rgb = malloc((size_t)w * (size_t)h * 3);
+	rgb = calloc((size_t)w * (size_t)h, 3);
 	if (!rgb)
 		return false;
+	/* SDL reads the current viewport, which the logical size shrinks to
+	 * the game area; drop it for the read, then put it back. */
+	SDL_RenderSetLogicalSize(v->renderer, 0, 0);
 	ok = SDL_RenderReadPixels(v->renderer, NULL, SDL_PIXELFORMAT_RGB24, rgb, w * 3) == 0;
+	SDL_RenderSetLogicalSize(v->renderer, (int)v->w, (int)v->h);
+	SDL_RenderSetIntegerScale(v->renderer, SDL_TRUE);
 	if (!ok)
 		LW_LOGE(MOD, "cannot read the window back: %s", SDL_GetError());
 	f = ok ? fopen(path, "wb") : NULL;
@@ -188,26 +206,26 @@ static void close_video(struct video *v)
 		SDL_DestroyWindow(v->window);
 }
 
-/* Timer pacing: sleep until the next frame is due. If more than a quarter
- * of a second behind (the window was dragged, the machine stalled), start
- * over from now instead of running fast to catch up. */
-static void wait_timer(double fps, Uint64 *next)
+/* Timer pacing. *next is when the next frame may start.
+ * catch_up = true (the timer is the clock): if a frame was late, the next
+ * ones start back to back until the average rate is restored; more than a
+ * quarter of a second behind (window dragged, machine stalled), start over
+ * from now instead.
+ * catch_up = false (the timer is only a speed limit, while audio paces):
+ * frames start at least 1/fps apart, and a slow frame earns no credit. */
+static void wait_timer(double fps, bool catch_up, Uint64 *next)
 {
 	Uint64 freq = SDL_GetPerformanceFrequency();
 	Uint64 now = SDL_GetPerformanceCounter();
 
-	if (*next == 0)
+	if (*next == 0 || (!catch_up && now > *next) || now > *next + freq / 4)
 		*next = now;
-	*next += (Uint64)(freq / fps);
-	if (now > *next + freq / 4) {
-		*next = now;
-		return;
-	}
 	while ((now = SDL_GetPerformanceCounter()) < *next) {
 		Uint64 ms = (*next - now) * 1000 / freq;
 		if (ms > 1)
 			SDL_Delay((Uint32)(ms - 1));
 	}
+	*next += (Uint64)(freq / fps);
 }
 
 static const char *base_name(const char *path)
@@ -330,10 +348,17 @@ int main(int argc, char **argv)
 	config.options = options.settings;
 	config.option_count = options.count;
 
-	if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER | (use_audio ? SDL_INIT_AUDIO : 0)) != 0) {
+	SDL_LogSetOutputFunction(sdl_log, NULL);
+	/* Controller buttons by position, not by printed label (see input.c). */
+	SDL_SetHint(SDL_HINT_GAMECONTROLLER_USE_BUTTON_LABELS, "0");
+	/* Only video is required; audio (in lw_sdl_audio_open) and controllers
+	 * start separately, so that their failure is not fatal. */
+	if (SDL_Init(SDL_INIT_VIDEO) != 0) {
 		LW_LOGE(MOD, "SDL_Init failed: %s", SDL_GetError());
 		return 1;
 	}
+	if (SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER) != 0)
+		LW_LOGW(MOD, "no game controller support (%s); keyboard only", SDL_GetError());
 
 	memset(&platform, 0, sizeof platform);
 	platform.user = &video;
@@ -387,12 +412,9 @@ int main(int argc, char **argv)
 
 		if (fast)
 			continue;
-		if (audio_ok && !lw_sdl_audio_wait()) {
-			LW_LOGW(MOD, "the audio device stopped consuming; pacing by timer");
-			audio_ok = false;
-		}
-		if (!audio_ok)
-			wait_timer(av.fps, &next_frame);
+		if (audio_ok && !lw_sdl_audio_wait())
+			audio_ok = lw_sdl_audio_active(); /* false once audio gave up */
+		wait_timer(audio_ok ? av.fps * 1.05 : av.fps, !audio_ok, &next_frame);
 	}
 	{
 		double secs = (double)(SDL_GetPerformanceCounter() - start) / SDL_GetPerformanceFrequency();

@@ -74,8 +74,8 @@ $(LINUX_LIB) $(LINUX_COMMON_LIB) &:
 	tools/build-core.sh $(CORE) linux
 
 # The SDL2 check runs with SDL's dummy video and audio drivers: no window
-# opens and no sound plays, but the picture goes through the same renderer
-# path and is read back from it.
+# opens and no sound plays; the picture goes through SDL's software renderer
+# and is read back from the window.
 test: $(LINUX_BIN) $(SDL2_BIN) $(UNIT_TESTS)
 	@for t in $(UNIT_TESTS); do $$t || exit 1; done
 	python3 tests/acid2.py --runner $(LINUX_BIN) --sdl2 $(SDL2_BIN)

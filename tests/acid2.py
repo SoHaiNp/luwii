@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """Runs dmg-acid2 and cgb-acid2 through the headless runner and compares the
 last frame with the upstream reference images. With --sdl2, also runs them in
-the SDL2 frontend (SDL's dummy video and audio drivers: no window opens),
-reads back what its window shows, checks every Game Boy pixel became a
-uniform square, and compares that with the references too.
+the SDL2 frontend (SDL's dummy video and audio drivers: no window opens; the
+picture goes through SDL's software renderer), reads back the whole window,
+checks the black bars around the picture, that every Game Boy pixel became a
+uniform square, and compares the result with the references too: once in a
+3x window and once in full screen (1024x768 under the dummy driver, so a 5x
+picture with bars on all sides).
 
 Comparison rules (see tests/roms/README.md):
   - cgb-acid2: every pixel equal in 5 bits per channel;
@@ -279,6 +282,25 @@ def check_sha256(name):
         raise ValueError(f"{name}: SHA-256 does not match tests/roms/SHA256SUMS")
 
 
+def find_picture(rows, game_w, game_h):
+    """Returns the game picture and its scale from a whole-window read-back:
+    the largest integer scale that fits, centred, with black bars around
+    (what SDL's logical size + integer scale should produce)."""
+    height, width = len(rows), len(rows[0])
+    scale = min(width // game_w, height // game_h)
+    if scale < 1:
+        raise ValueError(f"window {width}x{height} is smaller than the game")
+    x0, y0 = (width - game_w * scale) // 2, (height - game_h * scale) // 2
+    x1, y1 = x0 + game_w * scale, y0 + game_h * scale
+    black = {(0, 0, 0)}
+    for y, row in enumerate(rows):
+        bars = row if y < y0 or y >= y1 else row[:x0] + row[x1:]
+        if set(bars) - black:
+            raise ValueError(f"window row {y}: the bars around the picture are not black "
+                             f"(expected a {scale}x picture at ({x0},{y0}))")
+    return [row[x0:x1] for row in rows[y0:y1]], scale
+
+
 def downscale(rows, scale):
     """Undoes an integer scale, checking each scale x scale block is one
     colour (nearest-neighbour scaling, nothing blended or shifted)."""
@@ -307,8 +329,8 @@ def run_case(case, runner, sdl2, outdir, tmpdir):
     ppm = os.path.join(tmpdir, case["name"] + ".ppm")
     env = None
     if case.get("sdl2"):
-        cmd = [sdl2, "--fast", "--no-audio", "--frames", str(FRAMES),
-               "--scale", str(SDL2_SCALE), "--screenshot", ppm]
+        cmd = [sdl2, "--fast", "--no-audio", "--frames", str(FRAMES), "--screenshot", ppm]
+        cmd += ["--fullscreen"] if case.get("fullscreen") else ["--scale", str(SDL2_SCALE)]
         env = dict(os.environ, SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy")
     else:
         cmd = [runner, "--frames", str(FRAMES), "--dump", ppm]
@@ -324,13 +346,29 @@ def run_case(case, runner, sdl2, outdir, tmpdir):
         return False, f"{cmd[0]} failed ({proc.returncode}):\n{proc.stderr}"
 
     output = read_ppm(ppm)
-    if case.get("sdl2"):
-        output = downscale(output, SDL2_SCALE)
     reference = read_png(os.path.join(ROMS, case["reference"]))
+    window = f"{len(output[0])}x{len(output)}"
+    if case.get("sdl2"):
+        picture, scale = find_picture(output, len(reference[0]), len(reference))
+        if case.get("fullscreen") and len(picture) == len(output):
+            return False, "full screen window has no bars: the test does not cover letterboxing"
+        output = downscale(picture, scale)
+        # Negative control for the uniformity check: one off-colour screen
+        # pixel inside a block must be rejected.
+        broken = [list(row) for row in picture]
+        broken[scale - 1][scale - 1] = tuple(255 - c for c in broken[scale - 1][scale - 1])
+        try:
+            downscale(broken, scale)
+            return False, "a broken block passed the uniformity check: the check is not working"
+        except ValueError:
+            pass
     bad, first, mask = compare(output, reference, case["compare"])
     write_png(os.path.join(outdir, case["name"] + ".png"), output)
     lines = proc.stdout.strip().splitlines()
-    frame_line = lines[-1] if lines else f"SDL2 window at {SDL2_SCALE}x"
+    if case.get("sdl2"):
+        frame_line = f"SDL2 window {window}, {scale}x picture, uniform blocks and black bars checked"
+    else:
+        frame_line = lines[-1]
 
     if case["expect_match"]:
         if bad == 0:
@@ -362,6 +400,8 @@ def main():
     cases = list(CASES)
     if args.sdl2:
         cases += [dict(c, name=c["name"] + "-sdl2", sdl2=True)
+                  for c in CASES if c["expect_match"]]
+        cases += [dict(c, name=c["name"] + "-sdl2-fullscreen", sdl2=True, fullscreen=True)
                   for c in CASES if c["expect_match"]]
     failed = 0
     with tempfile.TemporaryDirectory() as tmpdir:

@@ -28,7 +28,10 @@ static const struct {
 };
 
 /* SDL names controller buttons by position on an Xbox pad (A = bottom);
- * the RetroPad follows the SNES (B = bottom, A = right). */
+ * the RetroPad follows the SNES (B = bottom, A = right). Positions, not
+ * labels: main.c turns off SDL_HINT_GAMECONTROLLER_USE_BUTTON_LABELS, which
+ * would otherwise make Nintendo pads report the button labelled A (right)
+ * as SDL's A (bottom). */
 static const struct {
 	SDL_GameControllerButton button;
 	unsigned id;
@@ -123,7 +126,7 @@ int16_t lw_sdl_input_state(void *user, unsigned port, unsigned device,
                            unsigned index, unsigned id)
 {
 	(void)user, (void)index;
-	if (port != 0 || device != RETRO_DEVICE_JOYPAD)
+	if (port != 0 || (device & RETRO_DEVICE_MASK) != RETRO_DEVICE_JOYPAD)
 		return 0;
 	if (id == RETRO_DEVICE_ID_JOYPAD_MASK)
 		return (int16_t)state;

@@ -11,6 +11,7 @@
  * maximum latency plus a few frames of audio. */
 #define RING_FRAMES 16384u
 #define STALL_MS 250
+#define MAX_STALLS 3
 
 static struct {
 	SDL_AudioDeviceID dev;
@@ -19,6 +20,7 @@ static struct {
 	double rate;
 	size_t target; /* frames queued before playback starts and while pacing */
 	bool playing;
+	unsigned stalls;
 } aud;
 
 /* Runs on SDL's audio thread, with the device lock held. */
@@ -34,6 +36,10 @@ bool lw_sdl_audio_open(double sample_rate, unsigned latency_ms)
 
 	memset(&aud, 0, sizeof aud);
 	lw_audio_ring_init(&aud.ring, aud.storage, RING_FRAMES);
+	if (SDL_InitSubSystem(SDL_INIT_AUDIO) != 0) {
+		LW_LOGW(MOD, "no audio (%s); pacing by timer", SDL_GetError());
+		return false;
+	}
 	if (sample_rate < 8000 || sample_rate > 192000) {
 		LW_LOGW(MOD, "core sample rate %.0f Hz is out of range; no audio", sample_rate);
 		return false;
@@ -55,8 +61,9 @@ bool lw_sdl_audio_open(double sample_rate, unsigned latency_ms)
 		LW_LOGW(MOD, "no audio device (%s); pacing by timer", SDL_GetError());
 		return false;
 	}
-	LW_LOGI(MOD, "%s: %d Hz stereo, target latency %u ms (%u frames)",
-	        SDL_GetCurrentAudioDriver(), want.freq, latency_ms, (unsigned)aud.target);
+	LW_LOGI(MOD, "%s: %d Hz stereo, target latency %.0f ms (%u frames)",
+	        SDL_GetCurrentAudioDriver(), want.freq, aud.target * 1000.0 / sample_rate,
+	        (unsigned)aud.target);
 	return true;
 }
 
@@ -77,13 +84,39 @@ size_t lw_sdl_audio_push(void *user, const int16_t *frames, size_t count)
 	return count;
 }
 
+/* The device stopped taking audio: drop what is queued and start over, so
+ * that when it comes back the latency is the target again and not the whole
+ * ring. Gives up after MAX_STALLS. */
+static void handle_stall(void)
+{
+	aud.stalls++;
+	if (aud.stalls >= MAX_STALLS) {
+		LW_LOGW(MOD, "audio device stalled %u times; sound off, pacing by timer", aud.stalls);
+		lw_sdl_audio_close();
+		return;
+	}
+	LW_LOGW(MOD, "audio device stopped consuming for %d ms; restarting playback", STALL_MS);
+	SDL_LockAudioDevice(aud.dev);
+	SDL_PauseAudioDevice(aud.dev, 1);
+	lw_audio_ring_clear(&aud.ring);
+	aud.playing = false;
+	SDL_UnlockAudioDevice(aud.dev);
+}
+
+bool lw_sdl_audio_active(void)
+{
+	return aud.dev != 0;
+}
+
 bool lw_sdl_audio_wait(void)
 {
 	Uint32 last_progress = SDL_GetTicks();
 	size_t last_fill = (size_t)-1;
 
-	if (!aud.dev || !aud.playing)
-		return true; /* still filling up to the target: run ahead */
+	if (!aud.dev)
+		return false;
+	if (!aud.playing)
+		return true; /* still filling up to the target (the timer limits speed) */
 	for (;;) {
 		size_t fill;
 
@@ -96,6 +129,7 @@ bool lw_sdl_audio_wait(void)
 			last_fill = fill;
 			last_progress = SDL_GetTicks();
 		} else if (SDL_GetTicks() - last_progress > STALL_MS) {
+			handle_stall();
 			return false;
 		}
 		SDL_Delay(1);
@@ -106,7 +140,7 @@ void lw_sdl_audio_close(void)
 {
 	if (!aud.dev)
 		return;
-	SDL_CloseAudioDevice(aud.dev);
+	SDL_CloseAudioDevice(aud.dev); /* waits for the callback to finish */
 	aud.dev = 0;
 	LW_LOGI(MOD, "audio dropped %.0f ms, missing (silence) %.0f ms",
 	        aud.ring.dropped * 1000.0 / aud.rate, aud.ring.missing * 1000.0 / aud.rate);

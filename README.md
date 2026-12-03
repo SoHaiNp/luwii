@@ -42,7 +42,7 @@ tools/build.sh spikes/m0-hello              # -> spikes/m0-hello/m0-hello.dol
 tools/build-core.sh gambatte wii            # -> build/lib/wii/libgambatte_libretro.a (+ _common.a)
 tools/build-core.sh gambatte linux          # -> build/lib/linux/libgambatte_libretro.a (+ _common.a)
 make                                        # -> build/linux/luwii-headless-gambatte, luwii-sdl2-gambatte
-make test                                   # unit and picture tests (needs only Python 3)
+make test                                   # unit and picture tests (Python 3, no extra packages)
 tools/build.sh . core-wii                   # compile src/core for the Wii (portability check)
 ```
 
@@ -52,7 +52,7 @@ Cores are built out of tree, from a copy under `build/cores/`, so the submodules
 
 ## Testing
 
-`make test` runs the unit tests (`tests/unit/`), then [dmg-acid2 and cgb-acid2](tests/roms/README.md) for 300 frames each through the headless runner and compares the last frame with the upstream reference images, pixel by pixel (5 bits per channel for CGB, shade index for DMG). Negative controls show the test can catch a difference: for each passing case, one pixel of the emulator frame is changed to another valid shade or colour and must be reported; and two runs change the colours on purpose and must not match. The ROMs and the reference images are checked against `tests/roms/SHA256SUMS` first. The same two ROMs then run in the SDL2 program with SDL's dummy video and audio drivers (no window opens): the test reads back what the window shows at 3x, checks that every Game Boy pixel became a uniform 3x3 square, and compares the result with the references, so a wrong texture format or scaling in the window fails too. The emulator frames are written to `build/test-output/` as PNG files; CI uploads them as the `test-output` artifact.
+`make test` runs the unit tests (`tests/unit/`), then [dmg-acid2 and cgb-acid2](tests/roms/README.md) for 300 frames each through the headless runner and compares the last frame with the upstream reference images, pixel by pixel (5 bits per channel for CGB, shade index for DMG). Negative controls show the test can catch a difference: for each passing case, one pixel of the emulator frame is changed to another valid shade or colour and must be reported; and two runs change the colours on purpose and must not match. The ROMs and the reference images are checked against `tests/roms/SHA256SUMS` first. The same two ROMs then run in the SDL2 program with SDL's dummy video and audio drivers (no window opens; the picture goes through SDL's software renderer), in a 3x window and in full screen (1024x768 under the dummy driver, so a 5x picture with black bars). The test reads back the whole window, checks the bars are black and that every Game Boy pixel became a uniform square (with a negative control for that check), and compares the result with the references, so a wrong texture format, scaling or centring in the window fails too. Not covered: the XRGB8888 and 0RGB1555 texture formats (Gambatte uses RGB565) and GPU renderers such as OpenGL (checked by hand once, 0 differing pixels). The emulator frames are written to `build/test-output/` as PNG files; CI uploads them as the `test-output` artifact.
 
 The runner can also be used by hand:
 
@@ -91,7 +91,7 @@ build/linux/luwii-sdl2-gambatte roms/<game>.gb
 | Enter / Right Shift or Backspace | Start / Select | | | |
 | Q / W | L / R | | | |
 
-These are RetroArch's default keys, by physical position (the same on US and ABNT2 keyboards). The first game controller found also works; SDL's Xbox-style layout is mapped by position (bottom button = B, right = A). The picture is scaled by whole multiples only (`--scale N`, default 4; the window can be resized), so pixels stay square and sharp. The emulation follows the audio clock: it waits whenever more than 64 ms of sound is queued (`--audio-latency`); with `--no-audio` it follows a timer. There is no vsync for now, so an occasional torn frame is possible. Battery saves are not written yet: progress is lost on exit. `--help` lists every option.
+These are RetroArch's default keys (plus Backspace as a second Select), by physical position: the same on US and ABNT2 keyboards. The first game controller found also works, mapped by button position on every pad, Nintendo layouts included: bottom button = B, right = A. The picture is scaled by whole multiples only (`--scale N`, default 4; the window can be resized), so pixels stay square and sharp. The emulation follows the audio clock: it waits whenever more than 64 ms of sound is queued (`--audio-latency`), and a timer at 105% of the game's frame rate keeps it from running fast when the core makes little sound. If the audio device stops taking sound for 250 ms, playback restarts; after three such stalls the sound is turned off. With `--no-audio`, or without a usable audio device, the timer alone paces the game. There is no vsync for now, so an occasional torn frame is possible. Battery saves are not written yet: progress is lost on exit. `--help` lists every option.
 
 **In Dolphin** (Flatpak `org.DolphinEmu.dolphin-emu`):
 

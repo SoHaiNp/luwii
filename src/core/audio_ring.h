@@ -1,10 +1,13 @@
 /* Ring buffer of interleaved stereo int16 frames, between the emulation
  * (producer, main thread) and the audio device (consumer, often a callback
- * on another thread).
+ * on another thread or in an interrupt).
  *
- * Not thread-safe by itself: the platform holds its audio lock around every
- * call (SDL_LockAudioDevice on Linux; the Wii backend will do the same with
- * its own lock). Storage is supplied by the caller; nothing allocates.
+ * Not thread-safe by itself: the platform serializes every call. On Linux,
+ * SDL_LockAudioDevice. On the Wii the audio DMA callback runs in interrupt
+ * context, where a mutex cannot be taken: the producer must disable
+ * interrupts around its calls (or the ring must become lock-free
+ * single-producer/single-consumer). Storage is supplied by the caller;
+ * nothing allocates.
  */
 #ifndef LUWII_CORE_AUDIO_RING_H
 #define LUWII_CORE_AUDIO_RING_H
