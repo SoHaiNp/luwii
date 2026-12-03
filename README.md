@@ -81,6 +81,8 @@ It prints `frame <n> <hash> <w>x<h> <format>` for the hashed frames. The hash is
 
 `LUWII_IMAGE` selects another image (default: `devkitpro/devkitppc:latest`).
 
+
+The **achievements test** (`tests/cheevos_live.py`) runs the headless runner against a stand-in for the RetroAchievements server on 127.0.0.1, which speaks the same API with two achievements made up for dmg-acid2 (no real achievement data). It checks a password login (the token saved with mode 0600, neither secret in any output), a wrong password, a session with the token (the game found by its hash, one casual unlock sent), an unlock whose first two attempts fail (retried and sent before exit), an unknown game, a refused token and an unreachable server (the game still runs). The second achievement's memory condition is false, so it must never be sent: that shows the game's memory is really read.
 ## Editor setup (VS Code)
 
 The Wii toolchain lives in the Docker image, so editors cannot see the Wii headers by default. Copy it out once (about 460 MB, outside the repository):
@@ -133,7 +135,17 @@ WII_IP=<wii-ip> tools/send-wii.sh spikes/m0-hello/m0-hello.dol
 
 ## RetroAchievements
 
-This is an **unofficial, unapproved** client. Until RetroAchievements approves it, the server treats it as an unknown client: login and **casual (softcore)** unlocks only, no hardcore. The client identifies itself with its own User-Agent and never with another emulator's. Development uses test accounts.
+This is an **unofficial, unapproved** client. Until RetroAchievements approves it, the server treats it as an unknown client: login and **casual (softcore)** unlocks only, no hardcore. The client identifies itself with its own User-Agent (`LuWii/<version> (<platform>) <core>/<version> rcheevos/<version>`) and never with another emulator's. Development uses test accounts.
+
+On Linux, log in once; the password is asked for in the terminal (not shown, never stored) and only the token is kept, in `~/.config/luwii/retroachievements.cfg` (mode 0600; delete it to log out):
+
+```sh
+build/linux/luwii-sdl2-gambatte --ra-login YourTestAccount
+build/linux/luwii-sdl2-gambatte roms/game.gb          # achievements on, casual
+build/linux/luwii-sdl2-gambatte --no-achievements roms/game.gb
+```
+
+The connection is plain HTTP, as on the Wii (no TLS there): the token travels unencrypted. Unlocks show in the log (`[ra  ] I Unlocked: ...`); an unlock that fails to send is retried, and the program waits up to 5 s for it on exit. `--log-level ra=debug,http=debug` shows every step, with the token redacted.
 
 ## Use of AI
 

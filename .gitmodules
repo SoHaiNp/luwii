@@ -1,3 +1,6 @@
 [submodule "cores/gambatte"]
 	path = cores/gambatte
 	url = https://github.com/libretro/gambatte-libretro.git
+[submodule "third_party/rcheevos"]
+	path = third_party/rcheevos
+	url = https://github.com/RetroAchievements/rcheevos.git

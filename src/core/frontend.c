@@ -9,6 +9,7 @@
 
 #define MOD "fe"
 #define MOD_CORE "core"
+#define MAX_MEMORY_DESCRIPTORS 64
 
 /* One core option, as declared with RETRO_ENVIRONMENT_SET_VARIABLES
  * ("Description; default|other|..."). */
@@ -31,6 +32,10 @@ static struct {
 	char *option_strings; /* one allocation holding every key and value */
 	bool options_failed;  /* SET_VARIABLES could not be stored */
 	unsigned char unknown_logged[128]; /* environment commands logged once */
+	/* The core's memory map (SET_MEMORY_MAPS), copied: the core may free
+	 * its array after the call. */
+	struct retro_memory_descriptor descriptors[MAX_MEMORY_DESCRIPTORS];
+	struct retro_memory_map memory_map;
 } fe;
 
 /* ---- options ---------------------------------------------------------- */
@@ -255,9 +260,25 @@ static bool RETRO_CALLCONV environment(unsigned cmd, void *data)
 	case RETRO_ENVIRONMENT_SET_PERFORMANCE_LEVEL:
 	case RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS:
 	case RETRO_ENVIRONMENT_SET_CONTROLLER_INFO:
-	/* TODO(#10): keep the memory map; rcheevos uses it for some systems. */
-	case RETRO_ENVIRONMENT_SET_MEMORY_MAPS:
 		return true;
+
+	/* Kept for rcheevos: how the core's memory maps onto the system's
+	 * address space. */
+	case RETRO_ENVIRONMENT_SET_MEMORY_MAPS: {
+		const struct retro_memory_map *map = data;
+		unsigned n = map->num_descriptors;
+
+		if (n > MAX_MEMORY_DESCRIPTORS) {
+			LW_LOGW(MOD, "memory map: %u descriptors, keeping the first %d", n,
+			        MAX_MEMORY_DESCRIPTORS);
+			n = MAX_MEMORY_DESCRIPTORS;
+		}
+		memcpy(fe.descriptors, map->descriptors, n * sizeof *fe.descriptors);
+		fe.memory_map.descriptors = fe.descriptors;
+		fe.memory_map.num_descriptors = n;
+		LW_LOGD(MOD, "memory map: %u descriptors", n);
+		return true;
+	}
 
 	/* Not supported. The core falls back on its own: per-button input
 	 * queries, no rumble, plain stdio, no fast-forward override,
@@ -444,6 +465,11 @@ void *lw_frontend_memory(unsigned id, size_t *size)
 bool lw_frontend_core_supports_achievements(void)
 {
 	return fe.supports_achievements;
+}
+
+const struct retro_memory_map *lw_frontend_memory_map(void)
+{
+	return fe.memory_map.num_descriptors ? &fe.memory_map : NULL;
 }
 
 void lw_frontend_unload(void)

@@ -77,7 +77,8 @@ CFLAGS      := $(BASE_CFLAGS) $(SAN_FLAGS)
 CPPFLAGS := -Isrc -Ithird_party -MMD -MP
 
 CORE_SRC     := $(wildcard src/core/*.c)
-CLI_SRC      := src/platform/common/cli.c
+CLI_SRC      := src/platform/common/cli.c src/platform/common/ra_account.c \
+                src/platform/common/http_posix.c
 HEADLESS_SRC := src/platform/headless/main.c $(CLI_SRC)
 SDL2_SRC     := $(wildcard src/platform/sdl2/*.c) $(CLI_SRC)
 
@@ -90,6 +91,18 @@ LINUX_COMMON_LIB := build/lib/$(PLATFORM)/lib$(CORE)_libretro_common.a
 LINUX_OBJ := $(patsubst %.c,$(OUT)/obj/%.o,$(CORE_SRC) $(HEADLESS_SRC))
 SDL2_OBJ  := $(patsubst %.c,$(OUT)/obj/%.o,$(CORE_SRC) $(SDL2_SRC))
 CORE_LIBS := $(LINUX_LIB) $(LINUX_COMMON_LIB)
+
+# rcheevos (third_party/rcheevos, pinned release): built with its own
+# flags (gnu99 for strdup and strcasecmp; no project warnings), without
+# the disc, encrypted and zip hashers that no core here needs.
+RC_DIR    := third_party/rcheevos
+RC_DEFS   := -DRC_CLIENT_SUPPORTS_HASH -DRC_HASH_NO_DISC -DRC_HASH_NO_ENCRYPTED \
+             -DRC_HASH_NO_ZIP -DRC_NO_THREADS
+RC_INC    := -isystem $(RC_DIR)/include -isystem $(RC_DIR)/src -isystem third_party/libretro
+RC_SRC    := $(wildcard $(RC_DIR)/src/*.c $(RC_DIR)/src/rapi/*.c $(RC_DIR)/src/rcheevos/*.c) \
+             $(RC_DIR)/src/rhash/hash.c $(RC_DIR)/src/rhash/hash_rom.c $(RC_DIR)/src/rhash/md5.c
+RC_OBJ    := $(patsubst %.c,$(OUT)/obj/%.o,$(RC_SRC))
+RC_CFLAGS := -std=gnu99 -O2 -g -w $(LUWII_CFLAGS) $(SAN_FLAGS)
 
 # SDL2 headers as system headers (-isystem): their warnings are not ours.
 SDL2_CFLAGS := $(patsubst -I%,-isystem %,$(shell pkg-config --cflags sdl2 2>/dev/null))
@@ -105,11 +118,18 @@ HTTP_CORE_OBJ := $(patsubst %.c,$(OUT)/obj/%.o,src/core/http.c src/core/http_cli
 all: $(LINUX_BIN) $(SDL2_BIN) $(if $(SAN_FLAGS),,compile_commands.json)
 
 # Linked with the C++ driver: the cores are C++ (libstdc++).
-$(LINUX_BIN): $(LINUX_OBJ) $(CORE_LIBS)
-	$(CXX) $(LINK_FLAGS) -o $@ $(LINUX_OBJ) $(CORE_LIBS) -lm
+$(LINUX_BIN): $(LINUX_OBJ) $(RC_OBJ) $(CORE_LIBS)
+	$(CXX) $(LINK_FLAGS) -pthread -o $@ $(LINUX_OBJ) $(RC_OBJ) $(CORE_LIBS) -lm
 
-$(SDL2_BIN): $(SDL2_OBJ) $(CORE_LIBS)
-	$(CXX) $(LINK_FLAGS) -o $@ $(SDL2_OBJ) $(CORE_LIBS) $(SDL2_LIBS) -lm
+$(SDL2_BIN): $(SDL2_OBJ) $(RC_OBJ) $(CORE_LIBS)
+	$(CXX) $(LINK_FLAGS) -pthread -o $@ $(SDL2_OBJ) $(RC_OBJ) $(CORE_LIBS) $(SDL2_LIBS) -lm
+
+# Only the achievements module sees rcheevos' headers.
+$(OUT)/obj/src/core/cheevos.o build/wii/obj/src/core/cheevos.o: CPPFLAGS += $(RC_DEFS) $(RC_INC)
+
+$(OUT)/obj/$(RC_DIR)/%.o: $(RC_DIR)/%.c $(FLAGS_STAMP)
+	@mkdir -p $(dir $@)
+	$(CC) $(RC_DEFS) -I$(RC_DIR)/include -isystem third_party/libretro -MMD -MP $(RC_CFLAGS) -c $< -o $@
 
 $(OUT)/obj/src/platform/sdl2/%.o: CPPFLAGS += $(SDL2_CFLAGS)
 $(OUT)/obj/src/platform/sdl2/%.o: | sdl2-check
@@ -134,7 +154,8 @@ $(OUT)/test_http_client: $(OUT)/obj/tests/unit/test_http_client.o $(HTTP_CORE_OB
 $(HTTP_LIVE): $(OUT)/obj/tests/http_live.o $(OUT)/obj/src/platform/common/http_posix.o $(HTTP_CORE_OBJ)
 	$(CC) $(LINK_FLAGS) -pthread -o $@ $^
 
-$(OUT)/obj/src/platform/common/http_posix.o $(OUT)/obj/tests/http_live.o: CFLAGS += -pthread
+$(OUT)/obj/src/platform/common/http_posix.o $(OUT)/obj/src/platform/common/ra_account.o \
+$(OUT)/obj/tests/http_live.o: CFLAGS += -pthread
 
 $(OUT)/obj/%.o: %.c $(FLAGS_STAMP)
 	@mkdir -p $(dir $@)
@@ -151,6 +172,7 @@ $(LINUX_LIB) $(LINUX_COMMON_LIB) &: $(FLAGS_STAMP)
 test: $(LINUX_BIN) $(SDL2_BIN) $(UNIT_TESTS) $(HTTP_LIVE)
 	@for t in $(UNIT_TESTS); do $$t || exit 1; done
 	python3 tests/http_live.py --bin $(HTTP_LIVE) --out $(TEST_OUT)/http
+	python3 tests/cheevos_live.py --runner $(LINUX_BIN) --out $(TEST_OUT)/cheevos
 	python3 tests/acid2.py --runner $(LINUX_BIN) --sdl2 $(SDL2_BIN) --out $(TEST_OUT)
 
 # ---- Editor support ----------------------------------------------------------
@@ -177,8 +199,15 @@ compile-commands:
 WII_CC    := $(DEVKITPPC)/bin/powerpc-eabi-gcc
 WII_FLAGS := -DGEKKO -mrvl -mcpu=750 -meabi -mhard-float
 WII_OBJ   := $(patsubst %.c,build/wii/obj/%.o,$(CORE_SRC))
+WII_RC_OBJ := $(patsubst %.c,build/wii/obj/%.o,$(RC_SRC))
 
-core-wii: $(WII_OBJ)
+core-wii: $(WII_OBJ) $(WII_RC_OBJ)
+
+build/wii/obj/$(RC_DIR)/%.o: $(RC_DIR)/%.c
+	@test -n "$(DEVKITPPC)" || { echo "DEVKITPPC is not set (use: tools/build.sh . core-wii)" >&2; exit 1; }
+	@mkdir -p $(dir $@)
+	$(WII_CC) $(WII_FLAGS) $(RC_DEFS) -I$(RC_DIR)/include -isystem third_party/libretro -MMD -MP \
+	  -std=gnu99 -O2 -g -w -c $< -o $@
 
 build/wii/obj/%.o: %.c
 	@test -n "$(DEVKITPPC)" || { echo "DEVKITPPC is not set (use: tools/build.sh . core-wii)" >&2; exit 1; }
@@ -188,6 +217,7 @@ build/wii/obj/%.o: %.c
 clean:
 	rm -rf build/linux build/linux-san build/wii
 
--include $(sort $(LINUX_OBJ:.o=.d) $(SDL2_OBJ:.o=.d) $(WII_OBJ:.o=.d) $(HTTP_CORE_OBJ:.o=.d)) \
+-include $(sort $(LINUX_OBJ:.o=.d) $(SDL2_OBJ:.o=.d) $(WII_OBJ:.o=.d) $(HTTP_CORE_OBJ:.o=.d) \
+                $(RC_OBJ:.o=.d) $(WII_RC_OBJ:.o=.d)) \
          $(wildcard $(OUT)/obj/tests/*.d $(OUT)/obj/tests/unit/*.d \
                     $(OUT)/obj/src/platform/common/http_posix.d)

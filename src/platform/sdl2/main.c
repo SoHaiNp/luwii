@@ -23,7 +23,9 @@
 
 #include "core/frontend.h"
 #include "core/log.h"
+#include "core/cheevos.h"
 #include "platform/common/cli.h"
+#include "platform/common/ra_account.h"
 
 #define MOD "sdl"
 #define MAX_FRAMES 10000000ul
@@ -246,6 +248,8 @@ static void usage(FILE *out)
 	        "  --system-dir DIR    directory for BIOS files (default: none)\n"
 	        "  --no-audio          no sound; pace frames by timer\n"
 	        "  --audio-latency MS  audio queue target, 16-250 (default 64)\n"
+	        "  --no-achievements   RetroAchievements off (on when an account is stored)\n"
+	        LW_RA_CLI_HELP
 	        LW_CLI_LOG_HELP
 	        "for tests:\n"
 	        "  --frames N          quit after N frames\n"
@@ -266,8 +270,9 @@ int main(int argc, char **argv)
 	unsigned long scale = DEFAULT_SCALE, max_frames = 0, latency = LW_AUDIO_LATENCY_DEFAULT_MS;
 	unsigned long frame = 0;
 	bool fullscreen = false, use_audio = true, fast = false, running = true, audio_ok;
-	const char *rom = NULL, *shot = NULL, *log_spec = NULL;
+	const char *rom = NULL, *shot = NULL, *log_spec = NULL, *ra_login = NULL;
 	bool core_debug = false;
+	struct lw_ra_options ra;
 	char title[256];
 	void *data = NULL;
 	size_t size = 0;
@@ -280,6 +285,8 @@ int main(int argc, char **argv)
 	lw_log_init(clock_ms, log_to_stderr, NULL);
 	memset(&config, 0, sizeof config);
 	memset(&video, 0, sizeof video);
+	memset(&ra, 0, sizeof ra);
+	ra.enabled = true;
 
 	for (a = 1; a < argc; a++) {
 		const char *arg = argv[a];
@@ -297,6 +304,8 @@ int main(int argc, char **argv)
 			fast = true, takes_value = false;
 		} else if (strcmp(arg, "--core-debug") == 0) {
 			core_debug = true, takes_value = false;
+		} else if (strcmp(arg, "--no-achievements") == 0) {
+			ra.enabled = false, takes_value = false;
 		} else if (arg[0] != '-') {
 			if (rom) {
 				usage(stderr);
@@ -331,6 +340,12 @@ int main(int argc, char **argv)
 				return 2;
 		} else if (strcmp(arg, "--log-level") == 0) {
 			log_spec = val;
+		} else if (strcmp(arg, "--ra-login") == 0) {
+			ra_login = val;
+		} else if (strcmp(arg, "--ra-account") == 0) {
+			ra.account = val;
+		} else if (strcmp(arg, "--ra-host") == 0) {
+			ra.host = val;
 		} else if (strcmp(arg, "--system-dir") == 0) {
 			config.system_dir = val;
 		} else if (strcmp(arg, "--screenshot") == 0) {
@@ -341,12 +356,21 @@ int main(int argc, char **argv)
 			return 2;
 		}
 	}
-	if (!rom) {
+	if (!rom && !ra_login) {
 		usage(stderr);
 		return 2;
 	}
 	if (!lw_cli_set_log_levels(log_spec, core_debug))
 		return 2;
+	if (ra_login) {
+		/* No window: the core is only asked its name, for the User-Agent. */
+		memset(&platform, 0, sizeof platform);
+		if (!lw_frontend_init(&platform, &config))
+			return 1;
+		status = lw_ra_login_command(ra_login, &ra, "Linux");
+		lw_frontend_deinit();
+		return status;
+	}
 	if (shot && !max_frames) {
 		fprintf(stderr, "--screenshot needs --frames\n");
 		return 2;
@@ -379,6 +403,8 @@ int main(int argc, char **argv)
 		goto out_sdl;
 	if (!(data = lw_cli_read_file(rom, &size)) || !lw_frontend_load(rom, data, size))
 		goto out;
+	if (ra.enabled && lw_ra_start(&ra, "Linux"))
+		lw_cheevos_load_game(rom, data, size);
 
 	lw_frontend_av_info(&av);
 	lw_frontend_core_info(&info);
@@ -410,6 +436,7 @@ int main(int argc, char **argv)
 			break;
 
 		lw_frontend_run_frame();
+		lw_cheevos_do_frame();
 		frame++;
 		draw(&video);
 		if (max_frames && frame == max_frames) {
@@ -418,6 +445,7 @@ int main(int argc, char **argv)
 			running = false;
 		}
 		SDL_RenderPresent(video.renderer);
+		lw_cheevos_poll(); /* between frames: answers from the server */
 
 		if (fast)
 			continue;
@@ -433,6 +461,7 @@ int main(int argc, char **argv)
 	}
 	status = 0;
 out:
+	lw_ra_stop(5000); /* an unlock just earned still gets sent */
 	lw_sdl_audio_close();
 	lw_sdl_input_close();
 	close_video(&video);
