@@ -41,7 +41,7 @@ git submodule update --init                 # third-party cores and libraries
 tools/build.sh spikes/m0-hello              # -> spikes/m0-hello/m0-hello.dol
 tools/build-core.sh gambatte wii            # -> build/lib/wii/libgambatte_libretro.a (+ _common.a)
 tools/build-core.sh gambatte linux          # -> build/lib/linux/libgambatte_libretro.a (+ _common.a)
-make                                        # -> build/linux/luwii-headless-gambatte, luwii-sdl2-gambatte
+make                                        # -> build/linux/luwii-headless-gambatte, luwii-sdl2-gambatte, compile_commands.json
 make test                                   # unit and picture tests (Python 3, no extra packages)
 tools/build.sh . core-wii                   # compile src/core for the Wii (portability check)
 ```
@@ -73,7 +73,14 @@ The Wii toolchain lives in the Docker image, so editors cannot see the Wii heade
 tools/setup-ide.sh          # -> ~/.local/share/luwii/devkitpro; run again after pulling a new image
 ```
 
-Open the repository in VS Code and install the recommended extensions. `.vscode/c_cpp_properties.json` has two IntelliSense profiles, **Wii (devkitPPC)** and **Linux (host GCC)**; switch between them in the status bar (or **C/C++: Select a Configuration** in the command palette). VS Code may start with the Linux profile: if the `#include` lines of Wii code are underlined in red, select **Wii (devkitPPC)**; the choice is remembered. Builds still run in Docker; the local copy is only for the editor.
+Then run `make` once, open the repository in VS Code, install the recommended extensions and select the IntelliSense configuration **LuWii (per file)** in the status bar (or **C/C++: Select a Configuration** in the command palette). The choice is remembered.
+
+`make` writes `compile_commands.json` (git-ignored): the compiler and flags of every C file of ours, so VS Code analyses each file with the right ones and there is nothing to switch:
+- the SDL2 files with the SDL2 headers;
+- the Wii files with devkitPPC and libogc (from the copy above); the `spikes/` are built by their own devkitPro Makefiles, so their entries are a close approximation;
+- the platform-independent code with the host compiler.
+
+`make` rewrites it when the Makefile, a source folder or the devkitPro copy changes; `make compile-commands` rewrites it always (after changing `CC` or `LUWII_CFLAGS`, or installing SDL2). A header is analysed in the context of a source file that includes it. The **LuWii (per file)** configuration has no fixed compiler on purpose: a `compilerPath` in the active configuration would replace the compiler of every entry. The two other configurations, **Wii (devkitPPC)** and **Linux (host GCC)**, are the old single-platform ones, for when the file is missing. Builds still run in Docker; the local copy is only for the editor.
 
 ## Running
 

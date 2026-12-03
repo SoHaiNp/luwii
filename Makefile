@@ -9,6 +9,14 @@
 #                    the host: tools/build.sh . core-wii)
 #   make clean       remove build/linux and build/wii (not the core libraries)
 #
+# `make` also writes compile_commands.json (git-ignored) for editors: the
+# flags of every C file of ours, Linux and Wii, so VS Code needs no profile
+# switching. It is rewritten when the Makefile, the script, a source folder
+# (a file added or removed) or the devkitPro copy of tools/setup-ide.sh
+# changes; `make compile-commands` rewrites it always (e.g. after changing CC
+# or LUWII_CFLAGS, or installing SDL2). Without Python 3 it is skipped with a
+# warning: it never fails the build.
+#
 #   CORE=<name>      core to link (default: gambatte)
 #   LUWII_CFLAGS     extra compiler and linker flags (e.g. sanitizers)
 #
@@ -45,8 +53,8 @@ SDL2_LIBS   := $(shell pkg-config --libs sdl2 2>/dev/null)
 
 UNIT_TESTS := build/linux/test_audio_ring
 
-.PHONY: all test core-wii clean
-all: $(LINUX_BIN) $(SDL2_BIN)
+.PHONY: all test core-wii clean compile-commands
+all: $(LINUX_BIN) $(SDL2_BIN) compile_commands.json
 
 # Linked with the C++ driver: the cores are C++ (libstdc++).
 $(LINUX_BIN): $(LINUX_OBJ) $(CORE_LIBS)
@@ -79,6 +87,22 @@ $(LINUX_LIB) $(LINUX_COMMON_LIB) &:
 test: $(LINUX_BIN) $(SDL2_BIN) $(UNIT_TESTS)
 	@for t in $(UNIT_TESTS); do $$t || exit 1; done
 	python3 tests/acid2.py --runner $(LINUX_BIN) --sdl2 $(SDL2_BIN)
+
+# ---- Editor support ----------------------------------------------------------
+
+# Folders as prerequisites: their time changes when a file is added or removed.
+SRC_DIRS := $(shell find src tests/unit spikes -type d -not -path '*/build*' 2>/dev/null)
+# The devkitPro copy's stamp: the Wii entries appear (or change) with it.
+IDE_STAMP := $(wildcard $(or $(LUWII_DEVKITPRO),$(HOME)/.local/share/luwii/devkitpro)/.image-id)
+COMPILE_DB_CMD = python3 tools/compile-commands.py --out compile_commands.json \
+                 $(LINUX_BIN) $(SDL2_BIN) $(UNIT_TESTS) \
+                 || echo "warning: compile_commands.json not written (needs Python 3)" >&2
+
+compile_commands.json: Makefile tools/compile-commands.py $(SRC_DIRS) $(IDE_STAMP)
+	@$(COMPILE_DB_CMD)
+
+compile-commands:
+	@$(COMPILE_DB_CMD)
 
 # ---- Wii (compile check of the platform-independent code) -----------------
 
