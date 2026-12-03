@@ -242,8 +242,20 @@ static void RC_CCONV event_handler(const rc_client_event_t *event, rc_client_t *
 		ra.offline = false;
 		note(LW_CHEEVOS_NOTE_INFO, "Back online: pending unlocks sent");
 		break;
+	case RC_CLIENT_EVENT_ACHIEVEMENT_CHALLENGE_INDICATOR_SHOW:
+		/* A challenge that can still be lost (e.g. "no damage") is under way. */
+		LW_LOGD(MOD, "challenge started: %s", event->achievement->title);
+		break;
+	case RC_CLIENT_EVENT_ACHIEVEMENT_CHALLENGE_INDICATOR_HIDE:
+		LW_LOGD(MOD, "challenge over: %s", event->achievement->title);
+		break;
+	case RC_CLIENT_EVENT_ACHIEVEMENT_PROGRESS_INDICATOR_SHOW:
+	case RC_CLIENT_EVENT_ACHIEVEMENT_PROGRESS_INDICATOR_UPDATE:
+		LW_LOGD(MOD, "progress: %s %s", event->achievement->title,
+		        event->achievement->measured_progress);
+		break;
 	default:
-		LW_LOGD(MOD, "event %u", (unsigned)event->type);
+		LW_LOGD(MOD, "event %u (not shown yet)", (unsigned)event->type);
 		break;
 	}
 }
