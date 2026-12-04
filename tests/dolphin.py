@@ -69,7 +69,7 @@ FILL_RANGE = (0.5, 1.5)  # of the target, at the end (measured: 1.19 and 1.23); 
 OUR_MODULES = ("wii", "gx", "aud", "pad", "fe", "ra", "net", "http", "pace")
 POWER_CUT_FRAMES = 480  # 8 s: past the first 5 s sync
 SLOW_FRAME, SLOW_MS = 60, 40  # main.c's SLOW_FRAME; 40 ms: 2 or 3 refreshes missed
-SLOW_CARD_FRAMES, SLOW_CARD_MS = 660, 300  # 11 s: two 5 s syncs in the game, 18 refreshes each
+SLOW_CARD_FRAMES, SLOW_CARD_MS = 660, 300  # 11 s: a slow sync at the start, then every 5 s
 ACH_FRAMES = 240  # 4 s: the unlock (after 60 frames) shows from ~1 s for 4 s
 WII_UA_RE = re.compile(r"^LuWii/\d+\.\d+\.\d+ \(Wii\) gambatte_libretro/[A-Za-z0-9._-]+ "
                        r"rcheevos/\d+\.\d+(\.\d+)?$")
@@ -590,6 +590,15 @@ def run_slow_card(dol, outdir):
     elif t_core - t_sound < SLOW_CARD_MS:
         problems.append(f"the closing steps took {t_core - t_sound} ms: they did not wait for "
                         f"their lines to be synced ({SLOW_CARD_MS} ms each)")
+    # Each slow sync logs a line, so the next one has lines to sync: they
+    # fall during the game (between the pacing line and the frame count),
+    # every 5 s, whatever else the program logs.
+    t_start, t_end = log_times(log, "I pacing: "), log_times(log, r"I \d+ frames in ")
+    slow = [int(t) for t in re.findall(r"\[\s*(\d+) ms\] \[wii \] I test: a log sync", log)]
+    during = [t for t in slow if t_start is not None and t_end is not None and t_start < t < t_end]
+    if len(during) < 2:
+        problems.append(f"{len(during)} slow syncs during the game, expected at least 2: "
+                        f"the test did not slow the card while the game ran")
     problems += ["unexpected: " + n for n in ours_noisy(log)]
     problems += exit_problems(log, f"--frames {SLOW_CARD_FRAMES} done")
     card_log = os.path.join(base, "luwii.log")
@@ -597,9 +606,9 @@ def run_slow_card(dol, outdir):
     for want in ("I started from ", "refreshes, 0 missed", "I closing: the core", "I exit: "):
         if want not in text:
             problems.append(f"luwii.log on the card lacks '{want.strip()}'")
-    return problems or (f"every log sync {SLOW_CARD_MS} ms slower: 0 refreshes missed in "
-                        f"{SLOW_CARD_FRAMES} frames, the closing steps still wait for their "
-                        f"lines, the log on the card whole")
+    return problems or (f"{len(during)} log syncs {SLOW_CARD_MS} ms slower during the game: 0 "
+                        f"refreshes missed in {SLOW_CARD_FRAMES} frames, the closing steps still "
+                        f"wait for their lines, the log on the card whole")
 
 
 def run_no_game(dol, outdir):

@@ -59,7 +59,7 @@
 #define ARGS_MAX_BYTES 4096
 #define PATH_MAX_LEN 512
 #define ERROR_WAIT_MS 30000
-#define LOG_BUFFER_BYTES 16384
+#define LOG_BUFFER_BYTES 65536 /* each of the two */
 #define LOG_KEEP 5 /* luwii.log and luwii.1.log to luwii.4.log */
 #define LOG_SYNC_MS 5000 /* new lines reach the card at least this often */
 #define LOG_WRITER_PRIORITY 40 /* below the main thread (64) and the network (48) */
@@ -113,11 +113,15 @@ static uint32_t clock_ms(void)
  *   waits for it (at most LOG_STEP_WAIT_MS: a stuck card does not stop the
  *   exit).
  * - A line that does not fit is dropped and counted, never waited for; the
- *   writer says how many afterwards.
- * - Without the writer (before the file is open, if the thread could not
- *   start, after it stopped), the thread that logs writes itself, as before
- *   (only the main thread then). Before the file is open, lines wait; the
- *   first ones are kept if the buffer fills. */
+ *   writer says how many afterwards. With 64 KB buffers that takes 64 KB of
+ *   lines during one slow sync, or 32 KB within one poll: far beyond what
+ *   the program logs, even at debug level.
+ * - Without the writer (until the log levels are set, if the thread could
+ *   not start, after it stopped), the thread that logs writes itself, as
+ *   before. Before the file is open, lines wait; the first ones are kept if
+ *   the buffer fills.
+ * - A closing step that waits LOG_STEP_WAIT_MS in vain marks the card as
+ *   stuck: the next steps and the stop do not wait again. */
 static FILE *log_file;
 static char log_buffers[2][LOG_BUFFER_BYTES];
 static char *log_fill = log_buffers[0];
@@ -130,6 +134,7 @@ static bool log_writer_quit;
 static volatile bool log_writer_ended;
 static lwp_t log_writer;
 static uint32_t log_sync_asked_ms;   /* main thread only */
+static bool log_card_stuck;          /* main thread only: a wait timed out, wait no more */
 static unsigned slow_card_ms;        /* --test-slow-card: each sync takes this long more */
 /* Time spent writing lines to the card, by any thread, since the main loop
  * last took it (core/missed.h's "card writes"); under the log lock. */
@@ -197,6 +202,9 @@ static void *log_writer_main(void *arg)
 				usleep(slow_card_ms * 1000);
 			fsync(fileno(log_file));
 			unsynced = false;
+			/* A new line each time: every sync asked is a slow one. */
+			if (slow_card_ms)
+				LW_LOGI(MOD, "test: a log sync %u ms slower", slow_card_ms);
 		}
 		lw_log_lock();
 		log_card_ticks += gettime() - began;
@@ -204,7 +212,7 @@ static void *log_writer_main(void *arg)
 			log_sync_done = target;
 		lw_log_unlock();
 		if (dropped)
-			LW_LOGW(MOD, "%lu log lines dropped: the card was too slow for them", dropped);
+			LW_LOGW(MOD, "%lu log lines dropped: the log buffer was full", dropped);
 		else if (quit && !len && !sync)
 			break;
 		if (!len && !sync)
@@ -242,17 +250,23 @@ static bool log_writer_stop(void)
 
 	if (!log_writer_on)
 		return true;
+	unsigned long dropped;
+
 	lw_log_lock();
 	log_writer_quit = true;
 	lw_log_unlock();
-	while (!log_writer_ended && clock_ms() - start < LOG_STEP_WAIT_MS)
+	while (!log_writer_ended && !log_card_stuck && clock_ms() - start < LOG_STEP_WAIT_MS)
 		usleep(1000);
 	if (!log_writer_ended)
 		return false;
 	LWP_JoinThread(log_writer, NULL);
 	lw_log_lock();
 	log_writer_on = false;
+	dropped = log_dropped;
+	log_dropped = 0;
 	lw_log_unlock();
+	if (dropped) /* between the writer's last pass and now: written below */
+		LW_LOGW(MOD, "%lu log lines dropped: the log buffer was full", dropped);
 	return true;
 }
 
@@ -273,7 +287,11 @@ static void log_sync(bool wait)
 	}
 	target = ++log_sync_asked;
 	lw_log_unlock();
-	while (wait && !done && clock_ms() - start < LOG_STEP_WAIT_MS) {
+	while (wait && !log_card_stuck && !done) {
+		if (clock_ms() - start >= LOG_STEP_WAIT_MS) {
+			log_card_stuck = true; /* the next steps go on without waiting */
+			break;
+		}
 		usleep(1000);
 		lw_log_lock();
 		done = (int)(log_sync_done - target) >= 0;
@@ -614,7 +632,6 @@ int main(int argc, char **argv)
 			             "luwii.log", err);
 		snprintf(log_path, sizeof log_path, "%s/luwii.log", base);
 		log_file = fopen(log_path, rotated ? "w" : "a");
-		log_writer_start();
 	}
 	LW_LOGI(MOD, "LuWii on %s; files in %s", running_on_dolphin() ? "Dolphin" : "a Wii", base);
 	LW_LOGI(MOD, "started from %s",
@@ -725,6 +742,9 @@ int main(int argc, char **argv)
 		show_error(wait, "Bad --log-level (see the log).");
 		goto out_log;
 	}
+	/* After the levels (log.h: set before a second thread starts); until
+	 * now, this thread wrote the lines itself. */
+	log_writer_start();
 	if (!rom) {
 		if (!first_rom(base, rom_path, sizeof rom_path)) {
 			show_error(wait, "No game found: put a .gb, .gbc or .dmg file in luwii/roms.");
