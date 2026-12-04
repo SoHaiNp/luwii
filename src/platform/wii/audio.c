@@ -137,7 +137,7 @@ void lw_wii_audio_close(void)
 	AESND_Pause(true);
 	LW_LOGI(MOD, "audio played %lu ms, dropped %lu ms, missing (silence) %lu ms; "
 	             "%lu refills; buffer at %lu of %d frames",
-	        (unsigned long)(played * 1000 / core_rate), (unsigned long)(dropped * 1000 / core_rate),
-	        (unsigned long)(missing * 1000 / core_rate), refills, (unsigned long)fill,
+	        lw_audio_frames_to_ms(played, core_rate), lw_audio_frames_to_ms(dropped, core_rate),
+	        lw_audio_frames_to_ms(missing, core_rate), refills, (unsigned long)fill,
 	        TARGET_FRAMES);
 }
