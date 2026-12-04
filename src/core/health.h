@@ -13,9 +13,12 @@
  * the TV); missed: display refreshes missed in that second (core/missed.h
  * says why, in the log). core: the game's frames, per pass (one refresh's
  * work), average and longest; video: drawing and copying the picture; pass:
- * the whole pass, everything but the wait for the next refresh. The last
- * lines are the platform's, each omitted when unknown: free memory (the
- * Wii's two arenas), the heap in use, the network (achievements' requests)
+ * the whole pass, everything but the wait for the next refresh (with the
+ * overlay on, once a second that includes drawing it again: about 2.5 ms
+ * in Dolphin, so "max" shows it). The last lines are the platform's, each
+ * omitted when unknown: free memory (the Wii's two arenas, not yet claimed
+ * by the heap: memory freed back to the heap is not counted), the heap in
+ * use, the network (achievements' requests)
  * and the controller link's last round trip (platform/wii/input.c).
  *
  * The main loop hands over each pass's parts (lw_health_pass, before

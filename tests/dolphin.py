@@ -698,13 +698,16 @@ def run_overlay(dol, outdir):
     if len(lines) < 3:
         problems.append(f"{len(lines)} health lines in the log, expected 3 or more")
     for line in lines[1:]:  # the first may hold the start
-        m = re.match(r"FPS ([\d.]+) missed (\d+); core [\d.]+ ms max [\d.]+; video [\d.]+ ms "
-                     r"max [\d.]+; pass [\d.]+ ms max [\d.]+; free MEM1 \d+ MEM2 \d+ KB; "
+        m = re.match(r"FPS ([\d.]+) missed (\d+); core ([\d.]+) ms max [\d.]+; video [\d.]+ ms "
+                     r"max [\d.]+; pass ([\d.]+) ms max [\d.]+; free MEM1 \d+ MEM2 \d+ KB; "
                      r"heap \d+ KB used; net off", line)
         if not m:
             problems.append(f"health line not as expected: {line}")
         elif not 59.0 <= float(m.group(1)) <= 61.0 or int(m.group(2)):
             problems.append(f"health line: FPS {m.group(1)}, missed {m.group(2)}")
+        elif not 0 < float(m.group(3)) <= float(m.group(4)):
+            # The parts must reach health before lw_missed_end clears them.
+            problems.append(f"health line: core {m.group(3)} ms, pass {m.group(4)} ms")
     problems += ["unexpected: " + n for n in ours_noisy(log)]
     problems += exit_problems(log, f"--frames {HEALTH_FRAMES} done")
     efb_path = os.path.join(base, "shot.ppm")

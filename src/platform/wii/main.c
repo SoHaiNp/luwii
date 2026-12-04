@@ -555,8 +555,6 @@ static void on_video(void *user, const void *pixels, unsigned width, unsigned he
 	}
 }
 
-/* The memory the heap has not claimed yet (an upper bound on what is left:
- * memory freed back to the heap is not counted). */
 /* The platform's numbers for core/health.h. */
 static void health_extra(struct lw_health_extra *x, bool ra_on)
 {
@@ -586,6 +584,8 @@ static void show_health(const struct lw_health *h)
 	lw_wii_video_panel(lines, h->count);
 }
 
+/* The memory the heap has not claimed yet (an upper bound on what is left:
+ * memory freed back to the heap is not counted). */
 static void log_memory(const char *when)
 {
 	LW_LOGI(MOD, "memory not yet claimed %s: MEM1 %u KB, MEM2 %u KB", when,
@@ -908,24 +908,31 @@ int main(int argc, char **argv)
 			uint32_t now = clock_ms();
 			struct lw_health_extra extra;
 
+			bool screen_due = lw_health_due(&health_screen, now);
+			bool log_due = lw_health_due(&health_log, now);
+
+			if (screen_due || log_due)
+				health_extra(&extra, ra_on); /* once, for both */
 			if (by) {
 				overlay = !overlay;
 				LW_LOGI(MOD, "health overlay %s (%s)", overlay ? "on" : "off", by);
-				if (!overlay)
+				if (!overlay) {
 					lw_wii_video_panel_hide();
-				else if (health_screen.count)
+				} else if (health_screen.count) {
 					show_health(&health_screen); /* the last second, at once */
+					lw_missed_mark(&missed, LW_MISSED_OVERLAY);
+				}
 			}
-			if (lw_health_due(&health_screen, now)) {
-				health_extra(&extra, ra_on);
+			if (screen_due) {
 				lw_health_update(&health_screen, now, &extra);
-				if (overlay)
+				if (overlay) {
 					show_health(&health_screen);
+					lw_missed_mark(&missed, LW_MISSED_OVERLAY);
+				}
 			}
-			if (lw_health_due(&health_log, now)) {
+			if (log_due) {
 				char line[512];
 
-				health_extra(&extra, ra_on);
 				lw_health_update(&health_log, now, &extra);
 				lw_health_join(&health_log, line, sizeof line);
 				LW_LOGI(MOD, "health over the last %lu s: %s",

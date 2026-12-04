@@ -411,6 +411,26 @@ int main(int argc, char **argv)
 		lw_osd_draw_panel(other, (size_t)box.w, &box, cut, 3);
 		CHECK(memcmp(pix, other, sizeof(uint32_t) * (size_t)(box.w * box.h)) != 0); /* control */
 	}
+	/* The panel's box (drawn faster: the rounding only in the corners) is
+	 * the notes' box pixel for pixel, at several sizes and scales. */
+	{
+		static const int sizes[][2] = { { 32, 32 }, { 120, 30 }, { 264, 128 }, { 300, 66 },
+			                        { 401, 200 } };
+		size_t k;
+		int sc;
+
+		lw_osd_reset(); /* no note: lw_osd_draw gives the bare box */
+		for (sc = 1; sc <= 3; sc++)
+			for (k = 0; k < sizeof sizes / sizeof sizes[0]; k++) {
+				struct lw_osd_box b = { 0, 0, sizes[k][0] * sc, sizes[k][1] * sc, sc, false };
+
+				if (b.w > MAX_W || b.h > MAX_H)
+					continue;
+				lw_osd_draw_panel(pix, (size_t)b.w, &b, NULL, 0);
+				lw_osd_draw(other, (size_t)b.w, &b);
+				CHECK(memcmp(pix, other, sizeof(uint32_t) * (size_t)(b.w * b.h)) == 0);
+			}
+	}
 
 	/* Reference images, checked by eye when made. */
 	show(LW_OSD_UNLOCK, "Achievement unlocked", "Christener of Creatures", "(2 pts)");

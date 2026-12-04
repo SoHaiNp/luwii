@@ -57,7 +57,7 @@ static void line(struct lw_health *h, const char *fmt, ...)
 	vsnprintf(tmp, sizeof tmp, fmt, ap);
 	va_end(ap);
 	tmp[LW_HEALTH_COLS] = '\0';
-	memcpy(h->lines[h->count++], tmp, LW_HEALTH_COLS + 1);
+	memcpy(h->lines[h->count++], tmp, strlen(tmp) + 1); /* at most LW_HEALTH_COLS + 1 */
 }
 
 /* "  2.1" from microseconds: milliseconds, one decimal, rounded. */
@@ -119,7 +119,9 @@ void lw_health_join(const struct lw_health *h, char *buf, size_t size)
 	for (i = 0; i < h->count; i++) {
 		const char *p = h->lines[i];
 
-		if (i && used + 2 < size) {
+		if (i) {
+			if (used + 3 >= size)
+				break; /* no room for "; " and a character */
 			buf[used++] = ';';
 			buf[used++] = ' ';
 		}

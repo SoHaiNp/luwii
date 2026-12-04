@@ -111,6 +111,8 @@ static void log_pass(struct lw_missed *m, unsigned long missed, uint32_t pass_us
 		append(buf, &used, "; network busy");
 	if (m->marks & LW_MISSED_NEW_POPUP)
 		append(buf, &used, "; new popup");
+	if (m->marks & LW_MISSED_OVERLAY)
+		append(buf, &used, "; overlay redrawn");
 	if (m->held_misses) {
 		append(buf, &used, "; before it, ");
 		append_held(buf, &used, m);

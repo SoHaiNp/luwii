@@ -15,7 +15,8 @@
  * into an RGBA8 texture and blended over the picture, in screen pixels (the
  * EFB's), never into the core's frame. The health overlay (core/health.h,
  * #13) is a panel drawn the same way, in the top left corner, when its text
- * changes (once a second); its buffers are made the first time it shows.
+ * changes (once a second); its buffers are made at start with the notes'
+ * (the frame path never allocates), about 270 KB.
  */
 #include "platform/wii/wii.h"
 
@@ -136,6 +137,38 @@ static u8 gx_format(enum lw_pixel_format format)
 	}
 }
 
+/* The panel's buffers, once, for its largest box on this screen (at
+ * start: the frame path never allocates). */
+static bool panel_alloc(void)
+{
+	struct lw_osd_box max;
+
+	if (panel_tex)
+		return true;
+	if (panel_failed || !lw_osd_panel_layout(rmode->fbWidth, rmode->efbHeight,
+	                                         LW_HEALTH_COLS, LW_HEALTH_LINES, &max))
+		return false;
+	lw_tile_size((unsigned)max.w, (unsigned)max.h, LW_PIXEL_XRGB8888, &panel_tex_w, &panel_tex_h,
+	             &panel_bytes);
+	panel_pixels = malloc(sizeof *panel_pixels * (size_t)max.w * (size_t)max.h);
+	panel_tex = memalign(32, panel_bytes);
+	if (!panel_pixels || !panel_tex) {
+		LW_LOGW(MOD, "no memory for the health overlay (%lu bytes): it will not show",
+		        (unsigned long)panel_bytes);
+		free(panel_pixels);
+		free(panel_tex);
+		panel_pixels = NULL;
+		panel_tex = NULL;
+		panel_failed = true;
+		return false;
+	}
+	memset(panel_tex, 0, panel_bytes);
+	GX_InitTexObj(&panel_obj, panel_tex, (u16)panel_tex_w, (u16)panel_tex_h, GX_TF_RGBA8,
+	              GX_CLAMP, GX_CLAMP, GX_FALSE);
+	GX_InitTexObjLOD(&panel_obj, GX_NEAR, GX_NEAR, 0, 0, 0, GX_FALSE, GX_FALSE, GX_ANISO_1);
+	return true;
+}
+
 bool lw_wii_video_start(const struct lw_av_info *av, enum lw_pixel_format format)
 {
 	Mtx44 projection;
@@ -234,6 +267,8 @@ bool lw_wii_video_start(const struct lw_av_info *av, enum lw_pixel_format format
 			osd_tex = NULL;
 		}
 	}
+
+	panel_alloc(); /* without it the game runs, without the overlay */
 
 	GX_CopyDisp(xfb[current_xfb], GX_TRUE);
 	GX_DrawDone();
@@ -349,41 +384,10 @@ void lw_wii_video_draw(void)
 	GX_DrawDone();
 }
 
-/* The panel's buffers, once, for its largest box on this screen. */
-static bool panel_alloc(void)
-{
-	struct lw_osd_box max;
-
-	if (panel_tex)
-		return true;
-	if (panel_failed || !lw_osd_panel_layout(rmode->fbWidth, rmode->efbHeight,
-	                                         LW_HEALTH_COLS, LW_HEALTH_LINES, &max))
-		return false;
-	lw_tile_size((unsigned)max.w, (unsigned)max.h, LW_PIXEL_XRGB8888, &panel_tex_w, &panel_tex_h,
-	             &panel_bytes);
-	panel_pixels = malloc(sizeof *panel_pixels * (size_t)max.w * (size_t)max.h);
-	panel_tex = memalign(32, panel_bytes);
-	if (!panel_pixels || !panel_tex) {
-		LW_LOGW(MOD, "no memory for the health overlay (%lu bytes): it will not show",
-		        (unsigned long)panel_bytes);
-		free(panel_pixels);
-		free(panel_tex);
-		panel_pixels = NULL;
-		panel_tex = NULL;
-		panel_failed = true;
-		return false;
-	}
-	memset(panel_tex, 0, panel_bytes);
-	GX_InitTexObj(&panel_obj, panel_tex, (u16)panel_tex_w, (u16)panel_tex_h, GX_TF_RGBA8,
-	              GX_CLAMP, GX_CLAMP, GX_FALSE);
-	GX_InitTexObjLOD(&panel_obj, GX_NEAR, GX_NEAR, 0, 0, 0, GX_FALSE, GX_FALSE, GX_ANISO_1);
-	return true;
-}
-
 bool lw_wii_video_panel(const char *const *lines, unsigned n)
 {
 	panel_ready = false;
-	if (!n || n > LW_HEALTH_LINES || !gx_on || !panel_alloc() ||
+	if (!n || n > LW_HEALTH_LINES || !gx_on || !panel_tex ||
 	    !lw_osd_panel_layout(rmode->fbWidth, rmode->efbHeight, LW_HEALTH_COLS, n, &panel_box))
 		return false;
 	/* The GPU is done with the texture: lw_wii_video_draw waited for it. */

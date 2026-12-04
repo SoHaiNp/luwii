@@ -31,12 +31,13 @@ void lw_wii_video_frame(void *user, const void *pixels, unsigned width, unsigned
  * the note changed, draws it into its texture (then true). */
 bool lw_wii_video_osd(uint32_t now_ms);
 /* Draws the last frame (whole multiples of its size, centred, black bars)
- * and the note on screen, if any, into the GPU's framebuffer, and waits for
+ * and the note and the health panel on screen, if any, into the GPU's framebuffer, and waits for
  * the GPU. */
 void lw_wii_video_draw(void);
 /* The health overlay (core/health.h): draws these lines into its panel,
  * shown by every lw_wii_video_draw until hidden. Before lw_wii_video_draw,
- * like lw_wii_video_osd. false (once logged) if it cannot show. */
+ * like lw_wii_video_osd. false if it cannot show (no memory for it at
+ * start, logged then; no video; a screen too small). */
 bool lw_wii_video_panel(const char *const *lines, unsigned n);
 void lw_wii_video_panel_hide(void);
 /* Writes what lw_wii_video_draw left in the GPU's framebuffer (EFB) as a

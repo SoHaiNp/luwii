@@ -24,7 +24,9 @@
  * the Classic Controller or the GameCube controller, or A + B on the Wii
  * Remote (held sideways, A and B are under the player's fingers but play
  * nothing): buttons the Game Boy has not, so the game sees nothing it
- * uses. Once per hold; release to toggle again.
+ * uses (the core gets L and R, and ignores them: a core that uses them,
+ * such as a Game Boy Advance one, will need another combination). Once
+ * per hold; release to toggle again.
  *
  * And for the player's Wii Remote (#75), as it happens:
  * - why it disconnected (libogc's reason: idle for 5 minutes, its power
