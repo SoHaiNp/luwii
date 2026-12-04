@@ -68,6 +68,7 @@
 #define LOG_WRITER_POLL_MS 20
 #define LOG_STEP_WAIT_MS 3000 /* a closing step waits this long for its line */
 #define MAX_SLOW_CARD_MS 2000ul
+#define MAX_TEST_DROPOUT_POLLS 25ul /* below input.c's half second: a dropout, not a disconnection */
 #define LOG_SLOW_CARD_MS 50 /* a write or sync this slow is logged (the game would have missed refreshes) */
 #define MAX_STALL_MS 600000ul
 #define SLOW_FRAME 60 /* --test-slow-frame */
@@ -580,7 +581,11 @@ static const char usage_text[] =
 	"  --test-slow-frame MS  with --frames: frame 60 takes MS ms longer (a\n"
 	"                      missed refresh, logged with its parts)\n"
 	"  --test-slow-card MS with --frames: each sync of the log takes MS ms\n"
-	"                      longer (a slow card: the game must not wait)\n";
+	"                      longer (a slow card: the game must not wait)\n"
+	"  --test-pad-dropout POLLS  with --frames: Wii Remote 1 unreadable for\n"
+	"                      POLLS polls, once (a dropout line in the log)\n"
+	"  --test-pad-disconnect  with --frames: the Wii closes Wii Remote 1's\n"
+	"                      link, once (logged with its reason)\n";
 
 int main(int argc, char **argv)
 {
@@ -599,7 +604,7 @@ int main(int argc, char **argv)
 	unsigned long max_frames = 0, frame = 0, late = 0, refreshes = 0, skipped = 0;
 	unsigned passed = 1;
 	bool core_debug = false, wait = true, audio_ok, use_ra = true, ra_on = false;
-	bool power_cut = false, stall = false;
+	bool power_cut = false, stall = false, pad_dropout = false;
 	unsigned long slow_ms = 0;
 	char *args_text;
 	void *data = NULL;
@@ -610,10 +615,10 @@ int main(int argc, char **argv)
 	t0 = gettime();
 	lw_missed_init(&missed);
 	video_ok = lw_wii_video_init();
-	lw_wii_input_init();
+	lw_wii_input_init(clock_ms);
 	SYS_SetResetCallback(on_reset);
 	SYS_SetPowerCallback(on_power);
-	WPAD_SetPowerButtonCallback(on_remote_power);
+	lw_wii_input_set_remote_power(on_remote_power);
 	SYS_STDIO_Report(true); /* stdout and stderr to the debug UART too */
 	lw_log_init(clock_ms, log_sink, NULL);
 	/* Before any second thread: the log writer, the network worker. */
@@ -676,6 +681,10 @@ int main(int argc, char **argv)
 		} else if (strcmp(arg, "--test-power-cut") == 0) {
 			power_cut = true;
 			continue;
+		} else if (strcmp(arg, "--test-pad-disconnect") == 0) {
+			lw_wii_input_test_disconnect();
+			pad_dropout = true;
+			continue;
 		} else if (arg[0] != '-') {
 			if (rom) {
 				show_error(wait, "More than one ROM given (in args.txt and by the loader?).");
@@ -715,6 +724,15 @@ int main(int argc, char **argv)
 			}
 			lw_http_wii_test_stall((unsigned)ms);
 			stall = true;
+		} else if (strcmp(arg, "--test-pad-dropout") == 0) {
+			unsigned long polls;
+
+			if (!lw_cli_parse_count(val, MAX_TEST_DROPOUT_POLLS, &polls) || polls == 0) {
+				show_error(wait, "Bad --test-pad-dropout.");
+				goto out_log;
+			}
+			lw_wii_input_test_dropout((unsigned)polls);
+			pad_dropout = true;
 		} else if (strcmp(arg, "--test-slow-card") == 0) {
 			unsigned long ms;
 
@@ -735,7 +753,7 @@ int main(int argc, char **argv)
 			goto out_log;
 		}
 	}
-	if ((power_cut || stall || slow_ms || slow_card_ms) && !max_frames) {
+	if ((power_cut || stall || slow_ms || slow_card_ms || pad_dropout) && !max_frames) {
 		show_error(wait, "The --test-... arguments need --frames.");
 		goto out_log;
 	}
@@ -808,6 +826,8 @@ int main(int argc, char **argv)
 	(void)take_card_us(); /* the writes until now are no pass's */
 	while (!reset_pressed && !power_pressed) {
 		unsigned n = lw_pace_frames(&pace, passed), k;
+
+		lw_wii_input_set_network_busy(ra_on && lw_cheevos_busy());
 
 		for (k = 0; k < n && !(max_frames && frame == max_frames); k++) {
 			/* With the frame handed to the backend (the texture filled). */

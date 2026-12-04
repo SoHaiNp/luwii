@@ -6,7 +6,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include <gctypes.h>
+
 #include "core/frontend.h"
+#include "core/log.h"
 #include "core/pace.h"
 
 /* ---- video.c ---------------------------------------------------------- */
@@ -67,7 +70,8 @@ void lw_wii_audio_close(void);
 
 /* ---- input.c ---------------------------------------------------------- */
 
-void lw_wii_input_init(void);
+/* clock: the log's (for the times in the controller's lines). */
+void lw_wii_input_init(lw_clock_ms_fn clock);
 /* lw_platform.input_poll and input_state: player 1 is the first Wii Remote
  * (held sideways), its Classic Controller and the first GameCube
  * controller, all at once. */
@@ -80,8 +84,21 @@ bool lw_wii_input_quit(void);
 /* What asked to quit ("HOME on Wii Remote 1", ...), or NULL. */
 const char *lw_wii_input_quit_reason(void);
 /* At exit: a log line per controller of player 1 that was used, with its
- * presses (sticks count as D-pad presses), or "no controller was used". */
+ * presses (sticks count as D-pad presses), or "no controller was used";
+ * then Wii Remote 1's dropouts (core/dropout.h) and battery. */
 void lw_wii_input_report(void);
+/* Whether the network is busy now, for the dropout lines (set each pass). */
+void lw_wii_input_set_network_busy(bool busy);
+/* The Wii Remote's power button (libogc's power callback no longer runs
+ * once input.c has its disconnect callback). */
+void lw_wii_input_set_remote_power(void (*cb)(s32 chan));
+/* --test-pad-dropout: Wii Remote 1 unreadable for polls polls, once, soon
+ * after it is connected. */
+void lw_wii_input_test_dropout(unsigned polls);
+/* --test-pad-disconnect: the Wii closes Wii Remote 1's link, once, a few
+ * seconds after it is connected (a real disconnection, logged with its
+ * reason, and no dropout). */
+void lw_wii_input_test_disconnect(void);
 
 /* ---- ra.c ------------------------------------------------------------- */
 

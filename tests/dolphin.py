@@ -27,6 +27,12 @@ and the acid2 references:
   - a missed refresh (#67): with one frame made slow on purpose
     (--test-slow-frame), the log has one line for it, at that frame, with
     the time in the core's part, and the same count as the exit summary;
+  - a controller dropout (#75): Wii Remote 1 made unreadable for a few
+    polls (--test-pad-dropout), shorter than a disconnection: one line for
+    it, the exit summary counting it; then the Wii closing its link
+    (--test-pad-disconnect): the reason and the disconnection logged, no
+    dropout for it; the link's status round trips timed, none slow; and in
+    the normal runs, no dropout;
   - a slow card (#73): with every sync of the log made slow on purpose
     (--test-slow-card), the game misses no refresh (the log is written by a
     thread of its own), and the log on the card is whole.
@@ -69,6 +75,7 @@ FILL_RANGE = (0.5, 1.5)  # of the target, at the end (measured: 1.19 and 1.23); 
 OUR_MODULES = ("wii", "gx", "aud", "pad", "fe", "ra", "net", "http", "pace")
 POWER_CUT_FRAMES = 480  # 8 s: past the first 5 s sync
 SLOW_FRAME, SLOW_MS = 60, 40  # main.c's SLOW_FRAME; 40 ms: 2 or 3 refreshes missed
+DROPOUT_POLLS = 12  # 200 ms: below input.c's half second, so no disconnection
 SLOW_CARD_FRAMES, SLOW_CARD_MS = 660, 300  # 11 s: a slow sync at the start, then every 5 s
 ACH_FRAMES = 240  # 4 s: the unlock (after 60 frames) shows from ~1 s for 4 s
 WII_UA_RE = re.compile(r"^LuWii/\d+\.\d+\.\d+ \(Wii\) gambatte_libretro/[A-Za-z0-9._-]+ "
@@ -611,6 +618,58 @@ def run_slow_card(dol, outdir):
                         f"wait for their lines, the log on the card whole")
 
 
+def run_pad_dropout(dol, outdir):
+    """Wii Remote 1 unreadable for DROPOUT_POLLS polls (--test-pad-dropout),
+    as a brief Bluetooth dropout (#75): one line, counted at exit; no
+    disconnection logged. The normal runs before it (their logs in outdir)
+    must show no dropout at all."""
+    rom = cheevos_live.ROM
+    base = fresh_card()
+    shutil.copy(rom, os.path.join(base, "roms"))
+    with open(os.path.join(base, "args.txt"), "w") as f:
+        f.write(f"--frames 600 --test-pad-dropout {DROPOUT_POLLS} --test-pad-disconnect\n")
+    proc, log = run_dolphin(dol)
+    with open(os.path.join(outdir, "pad-dropout.log"), "w") as f:
+        f.write(log)
+    if proc.returncode != 0 or "timed out" in proc.stderr:
+        return [f"run-dolphin.sh failed ({proc.returncode}) or the program did not exit"]
+    problems = []
+    lines = re.findall(r"\[pad \] I (Wii Remote 1 not readable .*)", log)
+    want = rf"Wii Remote 1 not readable for {DROPOUT_POLLS} polls \((\d+) ms\) from [\d.]+ s: test: not ready$"
+    if len(lines) != 1 or not re.match(want, lines[0]):
+        problems.append(f"{len(lines)} dropout lines, expected one for the {DROPOUT_POLLS} polls:")
+        problems += lines
+    elif not 150 <= int(re.match(want, lines[0]).group(1)) <= 260:
+        problems.append(f"the dropout lasted {re.match(want, lines[0]).group(1)} ms, expected about 200")
+    if not re.search(r"Wii Remote 1: 1 dropout, the longest \d+ ms; 0 blips of one poll", log):
+        problems.append("the exit summary does not count the dropout")
+    # A reason libogc names: Dolphin answers the Wii's closing with 0x13
+    # ("its sync button"), a real Wii with 0x16 ("closed by the Wii").
+    closed = log.find("I Wii Remote 1 link closed: ")
+    gone = log.find("I Wii Remote 1 disconnected")
+    if closed < 0 or gone < closed or "link closed (reason 0x" in log:
+        problems.append("the closed link was not logged with its reason, then the disconnection")
+    m = re.search(r"Wii Remote 1 link: (\d+) status round trips, the slowest (\d+) ms; (\d+) of "
+                  r"100 ms or more, (\d+) unanswered", log)
+    if not m:
+        problems.append("no link summary at exit")
+    elif int(m.group(1)) < 3 or int(m.group(3)) or int(m.group(4)):
+        problems.append(f"link: {m.group(0)}; expected 3 or more round trips, none slow or lost")
+    if "slow link" in log:
+        problems.append("a slow link was logged in Dolphin")
+    problems += ["unexpected: " + n for n in ours_noisy(log)]
+    problems += exit_problems(log, "--frames 600 done")
+    for name in ("dmg-acid2", "slow-card"):
+        path = os.path.join(outdir, f"{name}.log")
+        other = open(path).read() if os.path.isfile(path) else ""
+        if "Wii Remote 1: no dropouts; 0 blips of one poll" not in other:
+            problems.append(f"{name}: no 'no dropouts' summary in a normal run")
+    return problems or (f"Wii Remote 1 unreadable for {DROPOUT_POLLS} polls: one line, counted "
+                        f"at exit; the link closed by the Wii: its reason, then the "
+                        f"disconnection, no dropout; {m.group(1)} status round trips, the "
+                        f"slowest {m.group(2)} ms; the normal runs had no dropout")
+
+
 def run_no_game(dol, outdir):
     base = fresh_card()
     with open(os.path.join(base, "args.txt"), "w") as f:
@@ -652,6 +711,7 @@ def main():
     results.append(("net-stall", run_net_stall(dol, opts.out)))
     results.append(("slow-frame", run_slow_frame(dol, opts.out)))
     results.append(("slow-card", run_slow_card(dol, opts.out)))
+    results.append(("pad-dropout", run_pad_dropout(dol, opts.out)))
     failed = 0
     for name, result in results:
         if isinstance(result, str):
