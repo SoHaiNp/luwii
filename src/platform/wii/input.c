@@ -20,6 +20,12 @@
  * that were used, with their presses (any button, HOME included). The quit
  * button goes to main.c's exit line (lw_wii_input_quit_reason).
  *
+ * The health overlay (#13) is toggled by holding, for a second, L + R on
+ * the Classic Controller or the GameCube controller, or A + B on the Wii
+ * Remote (held sideways, A and B are under the player's fingers but play
+ * nothing): buttons the Game Boy has not, so the game sees nothing it
+ * uses. Once per hold; release to toggle again.
+ *
  * And for the player's Wii Remote (#75), as it happens:
  * - why it disconnected (libogc's reason: idle for 5 minutes, its power
  *   button, the batteries, the signal lost), logged at once, before the
@@ -76,6 +82,9 @@ static uint16_t state;
 static bool quit;
 static const char *quit_reason;
 static unsigned gc_quit_polls;
+static unsigned overlay_polls;
+static bool overlay_toggled;
+static const char *overlay_by;
 
 /* A port's connection: what the log last said, and a change waiting to
  * last SETTLE_POLLS (libogc reports a moment's error as "not connected"). */
@@ -111,6 +120,7 @@ static uint32_t link_ask_ms;
 static bool link_ask_busy;
 static unsigned long link_trips, link_slow, link_lost;
 static uint32_t link_slowest_ms;
+static long link_last_ms = -1;
 static unsigned link_lines;
 static bool test_disconnect;
 /* Set by libogc's disconnect callback (not in a context that may log):
@@ -393,6 +403,7 @@ static void watch_link(void)
 
 		link_waiting = false;
 		link_trips++;
+		link_last_ms = (long)ms;
 		if (ms > link_slowest_ms)
 			link_slowest_ms = ms;
 		if (ms >= LINK_SLOW_MS) {
@@ -453,6 +464,7 @@ static void watch_dropouts(int was)
 			battery_logged = -1;
 			battery_critical = false;
 			link_waiting = false; /* its answer will not come */
+			link_last_ms = -1;
 		}
 		return;
 	}
@@ -603,6 +615,37 @@ void lw_wii_input_poll(void *user)
 	else
 		quit_reason = NULL;
 	quit = quit_reason != NULL;
+
+	{
+		const char *by = NULL;
+
+		if ((remote & (WPAD_CLASSIC_BUTTON_FULL_L | WPAD_CLASSIC_BUTTON_FULL_R)) ==
+		    (WPAD_CLASSIC_BUTTON_FULL_L | WPAD_CLASSIC_BUTTON_FULL_R))
+			by = "L + R on the Classic Controller";
+		else if ((gc & (PAD_TRIGGER_L | PAD_TRIGGER_R)) == (PAD_TRIGGER_L | PAD_TRIGGER_R))
+			by = "L + R on the GameCube controller";
+		else if ((remote & (WPAD_BUTTON_A | WPAD_BUTTON_B)) == (WPAD_BUTTON_A | WPAD_BUTTON_B))
+			by = "A + B on Wii Remote 1";
+		if (!by)
+			overlay_polls = 0;
+		else if (++overlay_polls == QUIT_HOLD_POLLS) { /* a second, once per hold */
+			overlay_toggled = true;
+			overlay_by = by;
+		}
+	}
+}
+
+const char *lw_wii_input_overlay_toggle(void)
+{
+	if (!overlay_toggled)
+		return NULL;
+	overlay_toggled = false;
+	return overlay_by;
+}
+
+long lw_wii_input_link_ms(void)
+{
+	return link_last_ms;
 }
 
 int16_t lw_wii_input_state(void *user, unsigned port, unsigned device, unsigned index,

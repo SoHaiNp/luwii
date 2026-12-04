@@ -34,6 +34,11 @@ bool lw_wii_video_osd(uint32_t now_ms);
  * and the note on screen, if any, into the GPU's framebuffer, and waits for
  * the GPU. */
 void lw_wii_video_draw(void);
+/* The health overlay (core/health.h): draws these lines into its panel,
+ * shown by every lw_wii_video_draw until hidden. Before lw_wii_video_draw,
+ * like lw_wii_video_osd. false (once logged) if it cannot show. */
+bool lw_wii_video_panel(const char *const *lines, unsigned n);
+void lw_wii_video_panel_hide(void);
 /* Writes what lw_wii_video_draw left in the GPU's framebuffer (EFB) as a
  * PPM (for tests); call between draw and show. */
 bool lw_wii_video_screenshot(const char *path);
@@ -87,6 +92,11 @@ const char *lw_wii_input_quit_reason(void);
  * presses (sticks count as D-pad presses), or "no controller was used";
  * then Wii Remote 1's dropouts (core/dropout.h) and battery. */
 void lw_wii_input_report(void);
+/* The health overlay's buttons were held for a second (see input.c): what
+ * was held ("L + R on the Classic Controller"), once; NULL otherwise. */
+const char *lw_wii_input_overlay_toggle(void);
+/* Wii Remote 1's last status round trip in ms, or -1 if none yet. */
+long lw_wii_input_link_ms(void);
 /* Whether the network is busy now, for the dropout lines (set each pass). */
 void lw_wii_input_set_network_busy(bool busy);
 /* The Wii Remote's power button (libogc's power callback no longer runs

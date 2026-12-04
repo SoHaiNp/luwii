@@ -33,6 +33,7 @@
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <malloc.h> /* mallinfo */
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
@@ -47,6 +48,7 @@
 #include "core/frame_hash.h"
 #include "core/frontend.h"
 #include "core/log.h"
+#include "core/health.h"
 #include "core/missed.h"
 #include "platform/common/cli.h"
 #include "platform/wii/args.h"
@@ -555,6 +557,35 @@ static void on_video(void *user, const void *pixels, unsigned width, unsigned he
 
 /* The memory the heap has not claimed yet (an upper bound on what is left:
  * memory freed back to the heap is not counted). */
+/* The platform's numbers for core/health.h. */
+static void health_extra(struct lw_health_extra *x, bool ra_on)
+{
+	struct mallinfo mi = mallinfo();
+
+	x->mem1_free_kb = (long)(((u32)SYS_GetArena1Hi() - (u32)SYS_GetArena1Lo()) / 1024);
+	x->mem2_free_kb = (long)(((u32)SYS_GetArena2Hi() - (u32)SYS_GetArena2Lo()) / 1024);
+	x->heap_used_kb = (long)(mi.uordblks / 1024);
+	if (!ra_on)
+		x->network = "off";
+	else if (lw_cheevos_state() == LW_CHEEVOS_FAILED)
+		x->network = "failed";
+	else
+		x->network = lw_cheevos_busy() ? "busy" : "idle";
+	x->link_ms = lw_wii_input_link_ms();
+}
+
+/* The overlay's text to the screen (once a second, and when it is turned
+ * on). */
+static void show_health(const struct lw_health *h)
+{
+	const char *lines[LW_HEALTH_LINES];
+	unsigned i;
+
+	for (i = 0; i < h->count; i++)
+		lines[i] = h->lines[i];
+	lw_wii_video_panel(lines, h->count);
+}
+
 static void log_memory(const char *when)
 {
 	LW_LOGI(MOD, "memory not yet claimed %s: MEM1 %u KB, MEM2 %u KB", when,
@@ -576,6 +607,9 @@ static const char usage_text[] =
 	"  --screenshot FILE   save the GPU framebuffer after the last frame (PPM),\n"
 	"                      and what the TV got as FILE.tv.ppm\n"
 	"  --test-net-stall MS the first name lookup hangs MS ms\n"
+	"  --overlay           start with the health overlay on (FPS, timings,\n"
+	"                      memory, network; toggle in game: hold L + R, or\n"
+	"                      A + B on the Wii Remote, for a second)\n"
 	"  --test-power-cut    with --frames: turn the Wii off after the last frame,\n"
 	"                      the log not closed (as a Wii forced off)\n"
 	"  --test-slow-frame MS  with --frames: frame 60 takes MS ms longer (a\n"
@@ -584,6 +618,8 @@ static const char usage_text[] =
 	"                      longer (a slow card: the game must not wait)\n"
 	"  --test-pad-dropout POLLS  with --frames: Wii Remote 1 unreadable for\n"
 	"                      POLLS polls, once (a dropout line in the log)\n"
+	"  --test-health-log MS  with --frames: the health line goes to the log\n"
+	"                      every MS ms (at least 1000) instead of 5 minutes\n"
 	"  --test-pad-disconnect  with --frames: the Wii closes Wii Remote 1's\n"
 	"                      link, once (logged with its reason)\n";
 
@@ -600,11 +636,14 @@ int main(int argc, char **argv)
 	struct lw_av_info av;
 	struct lw_pace pace;
 	struct lw_missed missed;
+	/* The health overlay's text (each second) and the log's (#13). */
+	static struct lw_health health_screen, health_log;
+	bool overlay = false;
 	const char *base, *rom = NULL, *shot = NULL, *log_spec = NULL, *ra_host = NULL;
 	unsigned long max_frames = 0, frame = 0, late = 0, refreshes = 0, skipped = 0;
 	unsigned passed = 1;
 	bool core_debug = false, wait = true, audio_ok, use_ra = true, ra_on = false;
-	bool power_cut = false, stall = false, pad_dropout = false;
+	bool power_cut = false, stall = false, needs_frames = false;
 	unsigned long slow_ms = 0;
 	char *args_text;
 	void *data = NULL;
@@ -614,6 +653,8 @@ int main(int argc, char **argv)
 
 	t0 = gettime();
 	lw_missed_init(&missed);
+	lw_health_init(&health_screen, LW_HEALTH_OVERLAY_MS);
+	lw_health_init(&health_log, LW_HEALTH_LOG_MS);
 	video_ok = lw_wii_video_init();
 	lw_wii_input_init(clock_ms);
 	SYS_SetResetCallback(on_reset);
@@ -681,9 +722,12 @@ int main(int argc, char **argv)
 		} else if (strcmp(arg, "--test-power-cut") == 0) {
 			power_cut = true;
 			continue;
+		} else if (strcmp(arg, "--overlay") == 0) {
+			overlay = true;
+			continue;
 		} else if (strcmp(arg, "--test-pad-disconnect") == 0) {
 			lw_wii_input_test_disconnect();
-			pad_dropout = true;
+			needs_frames = true;
 			continue;
 		} else if (arg[0] != '-') {
 			if (rom) {
@@ -732,7 +776,16 @@ int main(int argc, char **argv)
 				goto out_log;
 			}
 			lw_wii_input_test_dropout((unsigned)polls);
-			pad_dropout = true;
+			needs_frames = true;
+		} else if (strcmp(arg, "--test-health-log") == 0) {
+			unsigned long ms;
+
+			if (!lw_cli_parse_count(val, LW_HEALTH_LOG_MS, &ms) || ms < 1000) {
+				show_error(wait, "Bad --test-health-log.");
+				goto out_log;
+			}
+			health_log.period_ms = (uint32_t)ms;
+			needs_frames = true;
 		} else if (strcmp(arg, "--test-slow-card") == 0) {
 			unsigned long ms;
 
@@ -753,7 +806,7 @@ int main(int argc, char **argv)
 			goto out_log;
 		}
 	}
-	if ((power_cut || stall || slow_ms || slow_card_ms || pad_dropout) && !max_frames) {
+	if ((power_cut || stall || slow_ms || slow_card_ms || needs_frames) && !max_frames) {
 		show_error(wait, "The --test-... arguments need --frames.");
 		goto out_log;
 	}
@@ -850,6 +903,35 @@ int main(int argc, char **argv)
 		lw_missed_add(&missed, LW_MISSED_SOUND, lap_us());
 		if (lw_wii_video_osd(clock_ms()))
 			lw_missed_mark(&missed, LW_MISSED_NEW_POPUP);
+		{
+			const char *by = lw_wii_input_overlay_toggle();
+			uint32_t now = clock_ms();
+			struct lw_health_extra extra;
+
+			if (by) {
+				overlay = !overlay;
+				LW_LOGI(MOD, "health overlay %s (%s)", overlay ? "on" : "off", by);
+				if (!overlay)
+					lw_wii_video_panel_hide();
+				else if (health_screen.count)
+					show_health(&health_screen); /* the last second, at once */
+			}
+			if (lw_health_due(&health_screen, now)) {
+				health_extra(&extra, ra_on);
+				lw_health_update(&health_screen, now, &extra);
+				if (overlay)
+					show_health(&health_screen);
+			}
+			if (lw_health_due(&health_log, now)) {
+				char line[512];
+
+				health_extra(&extra, ra_on);
+				lw_health_update(&health_log, now, &extra);
+				lw_health_join(&health_log, line, sizeof line);
+				LW_LOGI(MOD, "health over the last %lu s: %s",
+				        (unsigned long)(health_log.period_ms / 1000), line);
+			}
+		}
 		lw_missed_add(&missed, LW_MISSED_POPUP, lap_us());
 		lw_wii_video_draw();
 		lw_missed_add(&missed, LW_MISSED_DRAW, lap_us());
@@ -906,6 +988,8 @@ int main(int argc, char **argv)
 			 * time (its "log" part), the last one's line included. */
 			pass_start = lap_mark = gettime();
 			lw_missed_card(&missed, take_card_us());
+			lw_health_pass(&health_screen, missed.part_us, missed.frames, passed, pass_us);
+			lw_health_pass(&health_log, missed.part_us, missed.frames, passed, pass_us);
 			lw_missed_end(&missed, passed, pass_us, clock_ms(), frame);
 		}
 		/* Right after the picture went out: the most time before the next. */

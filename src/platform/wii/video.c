@@ -13,7 +13,9 @@
  * On-screen notes (core/osd.h: the achievement popup, as in the prototype)
  * are drawn by core/osd into an ARGB buffer when the note changes, turned
  * into an RGBA8 texture and blended over the picture, in screen pixels (the
- * EFB's), never into the core's frame.
+ * EFB's), never into the core's frame. The health overlay (core/health.h,
+ * #13) is a panel drawn the same way, in the top left corner, when its text
+ * changes (once a second); its buffers are made the first time it shows.
  */
 #include "platform/wii/wii.h"
 
@@ -24,6 +26,7 @@
 
 #include <gccore.h>
 
+#include "core/health.h"
 #include "core/log.h"
 #include "core/osd.h"
 #include "platform/wii/tile.h"
@@ -57,6 +60,15 @@ static int osd_max_w, osd_max_h; /* osd_pixels' size */
 static GXTexObj osd_obj;
 static struct lw_osd_box osd_box;
 static bool osd_ready;
+
+/* The health panel: the same, for its largest box. */
+static uint32_t *panel_pixels;
+static void *panel_tex;
+static size_t panel_bytes;
+static unsigned panel_tex_w, panel_tex_h;
+static GXTexObj panel_obj;
+static struct lw_osd_box panel_box;
+static bool panel_ready, panel_failed;
 
 static void on_retrace(u32 count)
 {
@@ -268,16 +280,16 @@ bool lw_wii_video_osd(uint32_t now_ms)
 	return true;
 }
 
-/* The note over the picture: its texels' alpha (0 or 255) chooses between
- * the note and what is under it. */
-static void draw_osd(void)
+/* A note or the panel over the picture: its texels' alpha (0 or 255)
+ * chooses between it and what is under it. */
+static void draw_box(GXTexObj *obj, const struct lw_osd_box *box, unsigned tw, unsigned th)
 {
-	s16 x0 = (s16)osd_box.x, y0 = (s16)osd_box.y;
-	s16 x1 = (s16)(osd_box.x + osd_box.w), y1 = (s16)(osd_box.y + osd_box.h);
-	f32 u = (f32)osd_box.w / (f32)osd_tex_w, v = (f32)osd_box.h / (f32)osd_tex_h;
+	s16 x0 = (s16)box->x, y0 = (s16)box->y;
+	s16 x1 = (s16)(box->x + box->w), y1 = (s16)(box->y + box->h);
+	f32 u = (f32)box->w / (f32)tw, v = (f32)box->h / (f32)th;
 
 	GX_SetBlendMode(GX_BM_BLEND, GX_BL_SRCALPHA, GX_BL_INVSRCALPHA, GX_LO_CLEAR);
-	GX_LoadTexObj(&osd_obj, GX_TEXMAP0);
+	GX_LoadTexObj(obj, GX_TEXMAP0);
 	GX_Begin(GX_QUADS, GX_VTXFMT0, 4);
 	GX_Position2s16(x0, y0);
 	GX_TexCoord2f32(0, 0);
@@ -298,10 +310,11 @@ void lw_wii_video_draw(void)
 	f32 u, v;
 
 	if (!frame_w) {
-		if (osd_ready && lw_osd_showing()) {
-			GX_InvalidateTexAll();
-			draw_osd();
-		}
+		GX_InvalidateTexAll();
+		if (osd_ready && lw_osd_showing())
+			draw_box(&osd_obj, &osd_box, osd_tex_w, osd_tex_h);
+		if (panel_ready)
+			draw_box(&panel_obj, &panel_box, panel_tex_w, panel_tex_h);
 		GX_DrawDone();
 		return;
 	}
@@ -330,8 +343,61 @@ void lw_wii_video_draw(void)
 	GX_TexCoord2f32(0, v);
 	GX_End();
 	if (osd_ready && lw_osd_showing())
-		draw_osd();
+		draw_box(&osd_obj, &osd_box, osd_tex_w, osd_tex_h);
+	if (panel_ready)
+		draw_box(&panel_obj, &panel_box, panel_tex_w, panel_tex_h);
 	GX_DrawDone();
+}
+
+/* The panel's buffers, once, for its largest box on this screen. */
+static bool panel_alloc(void)
+{
+	struct lw_osd_box max;
+
+	if (panel_tex)
+		return true;
+	if (panel_failed || !lw_osd_panel_layout(rmode->fbWidth, rmode->efbHeight,
+	                                         LW_HEALTH_COLS, LW_HEALTH_LINES, &max))
+		return false;
+	lw_tile_size((unsigned)max.w, (unsigned)max.h, LW_PIXEL_XRGB8888, &panel_tex_w, &panel_tex_h,
+	             &panel_bytes);
+	panel_pixels = malloc(sizeof *panel_pixels * (size_t)max.w * (size_t)max.h);
+	panel_tex = memalign(32, panel_bytes);
+	if (!panel_pixels || !panel_tex) {
+		LW_LOGW(MOD, "no memory for the health overlay (%lu bytes): it will not show",
+		        (unsigned long)panel_bytes);
+		free(panel_pixels);
+		free(panel_tex);
+		panel_pixels = NULL;
+		panel_tex = NULL;
+		panel_failed = true;
+		return false;
+	}
+	memset(panel_tex, 0, panel_bytes);
+	GX_InitTexObj(&panel_obj, panel_tex, (u16)panel_tex_w, (u16)panel_tex_h, GX_TF_RGBA8,
+	              GX_CLAMP, GX_CLAMP, GX_FALSE);
+	GX_InitTexObjLOD(&panel_obj, GX_NEAR, GX_NEAR, 0, 0, 0, GX_FALSE, GX_FALSE, GX_ANISO_1);
+	return true;
+}
+
+bool lw_wii_video_panel(const char *const *lines, unsigned n)
+{
+	panel_ready = false;
+	if (!n || n > LW_HEALTH_LINES || !gx_on || !panel_alloc() ||
+	    !lw_osd_panel_layout(rmode->fbWidth, rmode->efbHeight, LW_HEALTH_COLS, n, &panel_box))
+		return false;
+	/* The GPU is done with the texture: lw_wii_video_draw waited for it. */
+	lw_osd_draw_panel(panel_pixels, (size_t)panel_box.w, &panel_box, lines, n);
+	lw_tile_argb(panel_tex, panel_tex_w, panel_pixels, (unsigned)panel_box.w,
+	             (unsigned)panel_box.h, (size_t)panel_box.w);
+	DCFlushRange(panel_tex, panel_bytes);
+	panel_ready = true;
+	return true;
+}
+
+void lw_wii_video_panel_hide(void)
+{
+	panel_ready = false;
 }
 
 unsigned lw_wii_video_scale(void)

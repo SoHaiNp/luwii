@@ -33,6 +33,10 @@ and the acid2 references:
     (--test-pad-disconnect): the reason and the disconnection logged, no
     dropout for it; the link's status round trips timed, none slow; and in
     the normal runs, no dropout;
+  - the health overlay (#13): with --overlay, its panel in the framebuffer
+    (top left: gold border, dark panel, white text), and with
+    --test-health-log the health line in the log every 2 s (FPS near
+    59.94, no missed refresh, memory);
   - a slow card (#73): with every sync of the log made slow on purpose
     (--test-slow-card), the game misses no refresh (the log is written by a
     thread of its own), and the log on the card is whole.
@@ -670,6 +674,58 @@ def run_pad_dropout(dol, outdir):
                         f"slowest {m.group(2)} ms; the normal runs had no dropout")
 
 
+HEALTH_FRAMES, HEALTH_LOG_MS = 420, 2000  # 7 s: three health lines in the log
+GOLD, PANEL, WHITE = (0xFC, 0xA0, 0x44), (0x1A, 0x0A, 0x06), (0xFC, 0xFC, 0xFC)
+
+
+def run_overlay(dol, outdir):
+    """The health overlay on from the start (--overlay): its panel over the
+    picture, top left (core/osd.c: 40 px in, 32 down; 264 px wide); and the
+    health line in the log (--test-health-log, every 2 s)."""
+    rom = cheevos_live.ROM
+    base = fresh_card()
+    shutil.copy(rom, os.path.join(base, "roms"))
+    with open(os.path.join(base, "args.txt"), "w") as f:
+        f.write(f"--frames {HEALTH_FRAMES} --overlay --test-health-log {HEALTH_LOG_MS} "
+                f"--screenshot sd:/luwii/shot.ppm\n")
+    proc, log = run_dolphin(dol)
+    with open(os.path.join(outdir, "overlay.log"), "w") as f:
+        f.write(log)
+    if proc.returncode != 0 or "timed out" in proc.stderr:
+        return [f"run-dolphin.sh failed ({proc.returncode}) or the program did not exit"]
+    problems = []
+    lines = re.findall(r"I health over the last 2 s: (.*)", log)
+    if len(lines) < 3:
+        problems.append(f"{len(lines)} health lines in the log, expected 3 or more")
+    for line in lines[1:]:  # the first may hold the start
+        m = re.match(r"FPS ([\d.]+) missed (\d+); core [\d.]+ ms max [\d.]+; video [\d.]+ ms "
+                     r"max [\d.]+; pass [\d.]+ ms max [\d.]+; free MEM1 \d+ MEM2 \d+ KB; "
+                     r"heap \d+ KB used; net off", line)
+        if not m:
+            problems.append(f"health line not as expected: {line}")
+        elif not 59.0 <= float(m.group(1)) <= 61.0 or int(m.group(2)):
+            problems.append(f"health line: FPS {m.group(1)}, missed {m.group(2)}")
+    problems += ["unexpected: " + n for n in ours_noisy(log)]
+    problems += exit_problems(log, f"--frames {HEALTH_FRAMES} done")
+    efb_path = os.path.join(base, "shot.ppm")
+    if not os.path.isfile(efb_path):
+        return problems + ["the screenshot was not written"]
+    efb = acid2.read_ppm(efb_path)
+    acid2.write_png(os.path.join(outdir, "overlay-efb.png"), efb)
+    x0, y0, w = 40, 32, 264
+    if efb[y0 + 1][x0 + w // 2] != GOLD or efb[y0 + 6][x0 + w // 2] != PANEL:
+        problems.append(f"no panel at the top left: border {efb[y0 + 1][x0 + w // 2]}, "
+                        f"inside {efb[y0 + 6][x0 + w // 2]}")
+    white = sum(1 for y in range(y0 + 8, y0 + 24) for x in range(x0 + 12, x0 + w - 12)
+                if efb[y][x] == WHITE)
+    if white < 50:
+        problems.append(f"{white} white pixels on the panel's first line: no text")
+    if efb[y0 - 4][x0 + w // 2] == GOLD:
+        problems.append("gold above the panel: drawn in the wrong place")
+    return problems or (f"the panel at the top left with its text; {len(lines)} health lines "
+                        f"in the log, FPS {re.match(r'FPS ([\d.]+)', lines[-1]).group(1)}")
+
+
 def run_no_game(dol, outdir):
     base = fresh_card()
     with open(os.path.join(base, "args.txt"), "w") as f:
@@ -712,6 +768,7 @@ def main():
     results.append(("slow-frame", run_slow_frame(dol, opts.out)))
     results.append(("slow-card", run_slow_card(dol, opts.out)))
     results.append(("pad-dropout", run_pad_dropout(dol, opts.out)))
+    results.append(("overlay", run_overlay(dol, opts.out)))
     failed = 0
     for name, result in results:
         if isinstance(result, str):
