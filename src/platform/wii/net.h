@@ -22,8 +22,9 @@
  *
  * If the network does not come up, requests fail with "could not connect"
  * (and the reason is logged once). The log lock is installed by start
- * (LWP mutex); lw_http_wii_stop cancels what is left, joins the worker and
- * shuts the network down.
+ * (LWP mutex); lw_http_wii_stop cancels what is left, waits for the worker
+ * (never longer than it is told: a worker stuck in libogc is left behind,
+ * with a warning saying what it was doing) and shuts the network down.
  */
 #ifndef LUWII_PLATFORM_WII_NET_H
 #define LUWII_PLATFORM_WII_NET_H
@@ -41,17 +42,27 @@ struct lw_http_wii {
 	mutex_t mutex;
 	cond_t cond;
 	bool running;
+	volatile bool finished; /* the worker has returned */
 };
 
 /* false (with a log line) if the settings are invalid or the thread could
  * not start. */
 bool lw_http_wii_start(struct lw_http_wii *h, const struct lw_http_config *config);
-/* Cancels the waiting requests, waits for the worker (a request in progress
- * stops within ~100 ms, bringing the network up is aborted within ~100 ms;
- * a DNS lookup in progress cannot be interrupted), delivers the cancelled
- * answers and shuts the network down.
- * Nothing if not running. */
-void lw_http_wii_stop(struct lw_http_wii *h);
+/* Cancels the waiting requests and waits up to wait_ms for the worker (a
+ * request in progress stops within ~100 ms; aborting the network bring-up
+ * waits for the IOS call in progress, so while it is being aborted the
+ * wait goes on up to 15 s more, with a warning; a DNS lookup in progress
+ * cannot be interrupted),
+ * then delivers the cancelled answers, shuts the network down and logs the
+ * time: true. If the worker is still busy after wait_ms, a warning saying
+ * what it is doing, and false: it is left running and nothing of it may be
+ * used again (the program is closing). Nothing, and true, if not running. */
+bool lw_http_wii_stop(struct lw_http_wii *h, unsigned wait_ms);
+/* The network is up (the worker brought it up and it is not stopped). */
+bool lw_http_wii_online(void);
+/* Tests (--test-net-stall): the worker's first name lookup sleeps ms,
+ * uninterruptibly, before asking, as a DNS lookup that hangs would. */
+void lw_http_wii_test_stall(unsigned ms);
 
 /* Installs the log lock (an LWP mutex; lw_log_lock takes it, for code
  * that writes the log's buffered lines itself, as main.c does). Safe to

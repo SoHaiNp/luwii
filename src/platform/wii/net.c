@@ -28,6 +28,9 @@
 #define NET_UP_TRIES 32
 #define NET_UP_TIMEOUTS 2
 #define UP_SLICE_MS 50
+/* Stopping while the bring-up is being aborted: libogc waits for the IOS
+ * call in progress (link status, DHCP), which answers within seconds. */
+#define ABORT_WAIT_MS 15000
 /* At most one IOS call per recv and send: libogc splits larger ones into
  * 32 KB blocks (NET_HEAP_SIZE / 2 in network_wii.c), and when a later block
  * answers "try again" it returns that and drops the count of what earlier
@@ -41,12 +44,29 @@
 /* The HTTP client keeps its 48 KB buffer on the heap; the rest is small. */
 #define WORKER_STACK (64 * 1024)
 
-static bool net_up;
+static volatile bool net_up;
+/* What the worker is doing, for the log when stopping it is slow: string
+ * literals only, so the main thread can read the pointer at any moment. */
+static const char *volatile doing = "not started";
+static volatile uint32_t doing_since;
+static unsigned test_stall_ms;
 
 static uint32_t clock_ms(void)
 {
 	return (uint32_t)ticks_to_millisecs(gettime());
 }
+
+/* The time counts from when the label changed (a recv every 50 ms keeps
+ * "receiving" and its start). */
+static void set_doing(const char *what)
+{
+	if (doing == what)
+		return;
+	doing_since = clock_ms();
+	doing = what;
+}
+
+static const char aborting_up[] = "aborting the network bring-up";
 
 /* ---- log lock -------------------------------------------------------------- */
 
@@ -111,7 +131,13 @@ static int lookup(void *user, const char *host, uint32_t *addrs, int max)
 	int n = 0;
 
 	(void)user;
+	set_doing("looking up a name (cannot be interrupted)");
+	if (test_stall_ms) { /* tests: a lookup that does not come back */
+		usleep(test_stall_ms * 1000u);
+		test_stall_ms = 0;
+	}
 	he = net_gethostbyname(host);
+	set_doing("connecting");
 	if (!he || !he->h_addr_list || he->h_length != 4)
 		return errno < 0 ? errno : errno > 0 ? -errno : -1;
 	for (; n < max && he->h_addr_list[n]; n++) {
@@ -179,6 +205,7 @@ static long wii_connect(void *user, const char *host, unsigned port, unsigned ti
 	(void)user;
 	if (!net_up)
 		return LW_NET_ERROR;
+	set_doing("connecting");
 	/* timeout_ms covers the lookup and the connection, as on Linux. */
 	n = lw_resolve(&resolver, host, addrs, LW_RESOLVE_MAX_ADDRS, timeout_ms, stop, stop_user);
 	if (n < 1) {
@@ -206,6 +233,7 @@ static long wii_send(void *user, long handle, const void *data, size_t len)
 	s32 n;
 
 	(void)user;
+	set_doing("sending");
 	if (len > IO_BLOCK)
 		len = IO_BLOCK;
 	n = net_send((s32)handle, data, (s32)len, 0);
@@ -223,6 +251,7 @@ static long wii_recv(void *user, long handle, void *buf, size_t len)
 	s32 n;
 
 	(void)user;
+	set_doing("receiving");
 	n = wait_socket((s32)handle, POLLIN, WAIT_MS);
 	if (n == 0)
 		return LW_NET_AGAIN;
@@ -262,7 +291,9 @@ static void sync_wait(void *user)
 {
 	struct lw_http_wii *h = user;
 
+	set_doing("waiting for a request");
 	LWP_CondWait(h->cond, h->mutex);
+	set_doing("starting a request");
 }
 
 static void sync_wake(void *user)
@@ -298,6 +329,7 @@ static s32 net_init_once(struct lw_http_wii *h)
 		return 0; /* already up: no callback comes */
 	while (!w.done) {
 		if (lw_http_queue_is_closed(&h->queue)) {
+			set_doing(aborting_up);
 			net_deinit(); /* aborts, and waits until libogc's chain ends */
 			return -ECANCELED;
 		}
@@ -311,11 +343,17 @@ static s32 bring_up(struct lw_http_wii *h, char *ip)
 {
 	int tries, timeouts = 0;
 	s32 ret = -1;
+	uint32_t start = clock_ms(), t;
 
+	LW_LOGI(MOD, "bringing the network up");
 	for (tries = 0; tries < NET_UP_TRIES; tries++) {
 		if (lw_http_queue_is_closed(&h->queue))
 			return -ECANCELED;
+		set_doing("bringing the network up");
+		t = clock_ms();
 		ret = net_init_once(h);
+		LW_LOGD(MOD, "net_init try %d: %d after %lu ms (%lu ms in all)", tries + 1, (int)ret,
+		        (unsigned long)(clock_ms() - t), (unsigned long)(clock_ms() - start));
 		if (ret == -ETIMEDOUT && ++timeouts < NET_UP_TIMEOUTS) {
 			LW_LOGD(MOD, "no address yet, trying again");
 			continue;
@@ -328,6 +366,7 @@ static s32 bring_up(struct lw_http_wii *h, char *ip)
 		return ret;
 	/* Up: if_config only reads the address now (its net_init returns at
 	 * once). */
+	set_doing("reading the network address");
 	return if_config(ip, NULL, NULL, true, 1);
 }
 
@@ -346,6 +385,8 @@ static void *worker(void *arg)
 		LW_LOGW(MOD, "network unavailable (%d) after %lu ms: requests will fail", (int)ret,
 		        (unsigned long)(clock_ms() - start));
 	lw_http_queue_run(&h->queue, &net_wii);
+	set_doing("done");
+	h->finished = true;
 	return NULL;
 }
 
@@ -354,6 +395,7 @@ bool lw_http_wii_start(struct lw_http_wii *h, const struct lw_http_config *confi
 	struct lw_http_sync sync;
 
 	h->running = false;
+	h->finished = false;
 	sync.user = h;
 	sync.lock = sync_lock;
 	sync.unlock = sync_unlock;
@@ -388,13 +430,39 @@ bool lw_http_wii_start(struct lw_http_wii *h, const struct lw_http_config *confi
 	return true;
 }
 
-void lw_http_wii_stop(struct lw_http_wii *h)
+bool lw_http_wii_stop(struct lw_http_wii *h, unsigned wait_ms)
 {
+	uint32_t start = clock_ms();
+
 	if (!h->running)
-		return;
+		return true;
 	lw_http_queue_close(&h->queue);
-	LWP_JoinThread(h->thread, NULL);
+	/* The main thread sleeping lets the (lower) worker run and end. */
+	while (!h->finished && clock_ms() - start < wait_ms)
+		usleep(10 * 1000);
+	/* Aborting the bring-up waits for the IOS call in progress to answer;
+	 * leaving then would let libogc's callback run (and free memory) in
+	 * the middle of the exit. It does answer: wait for it, longer. */
+	if (!h->finished && doing == aborting_up) {
+		LW_LOGW(MOD, "the network bring-up is still being aborted after %u ms: waiting up to "
+		             "%u ms more", wait_ms, ABORT_WAIT_MS);
+		while (!h->finished && doing == aborting_up && clock_ms() - start < wait_ms + ABORT_WAIT_MS)
+			usleep(10 * 1000);
+		/* Aborted: a moment for the worker to return. */
+		for (uint32_t t = clock_ms(); !h->finished && clock_ms() - t < 500;)
+			usleep(10 * 1000);
+	}
 	h->running = false;
+	if (!h->finished) {
+		/* Left as it is: its lock, the queue and the network stay, since
+		 * it may still use them; nothing of it is touched again. */
+		const char *what = doing;
+
+		LW_LOGW(MOD, "the network worker is still %s (for %lu ms) after %u ms: leaving without it",
+		        what, (unsigned long)(clock_ms() - doing_since), wait_ms);
+		return false;
+	}
+	LWP_JoinThread(h->thread, NULL);
 	lw_http_queue_poll(&h->queue);
 	LWP_CondDestroy(h->cond);
 	LWP_MutexDestroy(h->mutex);
@@ -402,4 +470,16 @@ void lw_http_wii_stop(struct lw_http_wii *h)
 		net_deinit();
 		net_up = false;
 	}
+	LW_LOGI(MOD, "network stopped in %lu ms", (unsigned long)(clock_ms() - start));
+	return true;
+}
+
+bool lw_http_wii_online(void)
+{
+	return net_up;
+}
+
+void lw_http_wii_test_stall(unsigned ms)
+{
+	test_stall_ms = ms;
 }

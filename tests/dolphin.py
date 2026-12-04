@@ -61,6 +61,7 @@ DOLPHIN_SECONDS = 120
 TV_TOLERANCE = 12  # per channel: YUV 4:2:2 and back loses a little
 FILL_RANGE = (0.5, 1.5)  # of the target, at the end (measured: 1.19 and 1.23); gross errors only
 OUR_MODULES = ("wii", "gx", "aud", "pad", "fe", "ra", "net", "http")
+POWER_CUT_FRAMES = 480  # 8 s: past the first 5 s sync
 ACH_FRAMES = 240  # 4 s: the unlock (after 60 frames) shows from ~1 s for 4 s
 WII_UA_RE = re.compile(r"^LuWii/\d+\.\d+\.\d+ \(Wii\) gambatte_libretro/[A-Za-z0-9._-]+ "
                        r"rcheevos/\d+\.\d+(\.\d+)?$")
@@ -73,8 +74,18 @@ CASES = [dict(c, tv=c["name"] == "dmg-acid2",
          for c in acid2.CASES if c["name"] in ("dmg-acid2", "cgb-acid2")]
 
 
+def sd_image():
+    """Dolphin's virtual SD card image, made from the sd folder at start and
+    written back to it at a normal stop (not when Dolphin is interrupted)."""
+    return os.path.join(PROFILE, "user", "Load", "WiiSD.raw")
+
+
 def fresh_card():
-    """The test profile's SD card, empty, with luwii/roms; returns luwii/."""
+    """The test profile's SD card, empty, with luwii/roms; returns luwii/.
+    The old image goes too: after an interrupted run Dolphin would reuse it
+    instead of the folder."""
+    if os.path.exists(sd_image()):
+        os.remove(sd_image())
     sd = os.path.join(PROFILE, "sd")
     if os.path.realpath(sd).startswith(os.path.realpath(PROFILE) + os.sep) and os.path.isdir(sd):
         shutil.rmtree(sd)
@@ -83,10 +94,10 @@ def fresh_card():
     return base
 
 
-def run_dolphin(dol):
+def run_dolphin(dol, seconds=DOLPHIN_SECONDS):
     env = dict(os.environ, LUWII_DOLPHIN_PROFILE=PROFILE)
-    proc = subprocess.run([os.path.join(REPO, "tools", "run-dolphin.sh"), dol, str(DOLPHIN_SECONDS)],
-                          capture_output=True, text=True, env=env, timeout=DOLPHIN_SECONDS + 60)
+    proc = subprocess.run([os.path.join(REPO, "tools", "run-dolphin.sh"), dol, str(seconds)],
+                          capture_output=True, text=True, env=env, timeout=seconds + 60)
     out = proc.stdout
     log = out.split("== program log (OSREPORT)\n", 1)[-1].split("== Dolphin warnings", 1)[0]
     return proc, log
@@ -410,6 +421,92 @@ def run_achievements(dol, outdir):
                         f"(byte order right), popup on screen as on the PC, no secret in the logs")
 
 
+def log_times(log, pattern):
+    """The ms stamp of the first line matching pattern, or None."""
+    m = re.search(r"\[\s*(\d+) ms\] [^\n]*" + pattern, log)
+    return int(m.group(1)) if m else None
+
+
+def run_power_cut(dol, outdir):
+    """The Wii turned off in the middle of a game, the log never closed
+    (--test-power-cut), as a Wii forced off (#63): the log on the card must
+    hold what was logged until the last 5 s sync, including a line from
+    after the game started (the Wii Remote, ~0.5 s in, after the write
+    made before the game loop), and no exit line."""
+    base = fresh_card()
+    shutil.copy(os.path.join(acid2.ROMS, "dmg-acid2", "dmg-acid2.gb"), os.path.join(base, "roms"))
+    with open(os.path.join(base, "args.txt"), "w") as f:
+        f.write(f"--frames {POWER_CUT_FRAMES} --test-power-cut\n")
+    proc, log = run_dolphin(dol)
+    with open(os.path.join(outdir, "power-cut.log"), "w") as f:
+        f.write(log)
+    if "timed out" in proc.stderr:
+        return ["Dolphin did not stop when the program turned the Wii off"]
+    card_log = os.path.join(base, "luwii.log")
+    text = open(card_log).read() if os.path.isfile(card_log) else ""
+    problems = []
+    if not text:
+        problems.append("luwii.log on the card is empty after the power cut")
+    late = "[pad ] I Wii Remote 1 connected"  # logged ~0.5 s in, after the load's write
+    if late not in log:
+        problems.append("the program did not log the Wii Remote (Dolphin's default controller)")
+    elif late not in text:
+        problems.append("luwii.log lacks the lines logged after the game started (no 5 s sync)")
+    if "exit:" in text or "exit:" in log:
+        problems.append("an exit line: the program was not cut off")
+    return problems or f"after a power cut mid-game, luwii.log holds {len(text.splitlines())} lines"
+
+
+def run_net_stall(dol, outdir):
+    """A network worker stuck in libogc (--test-net-stall: the login's DNS
+    lookup never comes back) does not stop the exit (#63): achievements wait
+    their 5 s for the login, then the worker is left behind after 3 s, with
+    a warning saying what it was doing."""
+    rom = cheevos_live.ROM
+    state = cheevos_live.FakeRA(cheevos_live.rom_hash(rom))
+    server = ThreadingHTTPServer(("127.0.0.1", 0), cheevos_live.make_handler(state))
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    host = "http://localhost:%d" % server.server_address[1]  # a name: a lookup
+    base = fresh_card()
+    shutil.copy(rom, os.path.join(base, "roms"))
+    with open(os.path.join(base, "retroachievements.cfg"), "w") as f:
+        f.write("user=%s\ntoken=%s\n" % (cheevos_live.USER, cheevos_live.TOKEN))
+    with open(os.path.join(base, "args.txt"), "w") as f:
+        f.write(f"--frames 120 --test-net-stall 600000 --ra-host {host} --log-level info,net=debug\n")
+    try:
+        proc, log = run_dolphin(dol)
+    finally:
+        server.shutdown()
+    with open(os.path.join(outdir, "net-stall.log"), "w") as f:
+        f.write(log)
+    problems = []
+    if "timed out" in proc.stderr:
+        return ["the program did not exit by itself: a stuck network worker hangs the exit"]
+    if state.everything:
+        problems.append("requests reached the server: the worker was not stalled")
+    t_ra, t_core = (log_times(log, "I closing: achievements and the network"),
+                    log_times(log, "I closing: the core"))
+    if t_ra is None or t_core is None:
+        problems.append("no 'closing:' lines in the log")
+    elif not 7900 <= t_core - t_ra <= 9000:
+        problems.append(f"stopping achievements took {t_core - t_ra} ms, expected ~8000 "
+                        f"(5 s for the login, 3 s for the worker)")
+    if "network up" not in log:
+        problems.append("the network did not come up")
+    for want in ("W the network worker is still looking up a name",
+                 "leaving without it",
+                 "W leaving with requests unfinished (no answer in time)"):
+        if want not in log:
+            problems.append(f"no '{want}' line")
+    problems += exit_problems(log, "--frames 120 done")
+    card_log = os.path.join(base, "luwii.log")
+    if not os.path.isfile(card_log) or "leaving without it" not in open(card_log).read():
+        problems.append("luwii.log on the card lacks the warning")
+    return problems or ("a DNS lookup that never returns: the worker is left behind after 3 s, "
+                        "saying what it was doing; the exit goes on")
+
+
 def run_no_game(dol, outdir):
     base = fresh_card()
     with open(os.path.join(base, "args.txt"), "w") as f:
@@ -447,6 +544,8 @@ def main():
     results = [(c["name"], run_case(c, dol, opts.runner, opts.out)) for c in CASES]
     results.append(("no-game", run_no_game(dol, opts.out)))
     results.append(("achievements", run_achievements(dol, opts.out)))
+    results.append(("power-cut", run_power_cut(dol, opts.out)))
+    results.append(("net-stall", run_net_stall(dol, opts.out)))
     failed = 0
     for name, result in results:
         if isinstance(result, str):
