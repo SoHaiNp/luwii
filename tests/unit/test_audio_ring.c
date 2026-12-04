@@ -143,6 +143,8 @@ static void test_frames_to_ms(void)
 	CHECK(lw_audio_frames_to_ms(4294967295ul, gb) == 131071999);
 	CHECK(lw_audio_frames_to_ms(1000, 0.0) == 0);
 	CHECK(lw_audio_frames_to_ms(1000, -1.0) == 0);
+	/* A tiny rate: clamped, never an undefined conversion. */
+	CHECK(lw_audio_frames_to_ms(4294967295ul, 1e-9) == ULONG_MAX);
 }
 
 int main(void)

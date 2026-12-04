@@ -39,9 +39,11 @@ size_t lw_audio_ring_push(struct lw_audio_ring *ring, const int16_t *frames, siz
 size_t lw_audio_ring_pop(struct lw_audio_ring *ring, int16_t *out, size_t count);
 
 /* frames of audio at rate Hz, in milliseconds (rounded down; 0 if rate is
- * not positive), for the statistics. Never frames * 1000 in an integer:
- * on a 32-bit machine (the Wii) that wraps after 2^32 / 1000 frames, 131 s
- * at 32768 Hz (#65). */
-unsigned long lw_audio_frames_to_ms(unsigned long frames, double rate);
+ * not positive; ULONG_MAX if the result would not fit), for the
+ * statistics. frames is 32 bits, like the Wii's counters, on every
+ * platform, so the unit tests catch the bug of #65 on a PC too: never
+ * frames * 1000 in an integer, which wraps after 2^32 / 1000 frames, 131 s
+ * at 32768 Hz. */
+unsigned long lw_audio_frames_to_ms(uint32_t frames, double rate);
 
 #endif

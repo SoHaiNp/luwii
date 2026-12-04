@@ -1,5 +1,6 @@
 #include "core/audio_ring.h"
 
+#include <limits.h>
 #include <string.h>
 
 bool lw_audio_ring_init(struct lw_audio_ring *ring, int16_t *storage, size_t capacity)
@@ -81,9 +82,13 @@ size_t lw_audio_ring_pop(struct lw_audio_ring *ring, int16_t *out, size_t count)
 	return n;
 }
 
-unsigned long lw_audio_frames_to_ms(unsigned long frames, double rate)
+unsigned long lw_audio_frames_to_ms(uint32_t frames, double rate)
 {
+	double ms;
+
 	if (!(rate > 0))
 		return 0;
-	return (unsigned long)((double)frames * 1000.0 / rate);
+	ms = (double)frames * 1000.0 / rate;
+	/* (double)ULONG_MAX rounds up: every ms below it fits. */
+	return ms < (double)ULONG_MAX ? (unsigned long)ms : ULONG_MAX;
 }
