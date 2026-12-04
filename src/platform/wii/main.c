@@ -583,7 +583,9 @@ static const char usage_text[] =
 	"  --test-slow-card MS with --frames: each sync of the log takes MS ms\n"
 	"                      longer (a slow card: the game must not wait)\n"
 	"  --test-pad-dropout POLLS  with --frames: Wii Remote 1 unreadable for\n"
-	"                      POLLS polls, once (a dropout line in the log)\n";
+	"                      POLLS polls, once (a dropout line in the log)\n"
+	"  --test-pad-disconnect  with --frames: the Wii closes Wii Remote 1's\n"
+	"                      link, once (logged with its reason)\n";
 
 int main(int argc, char **argv)
 {
@@ -678,6 +680,10 @@ int main(int argc, char **argv)
 			continue;
 		} else if (strcmp(arg, "--test-power-cut") == 0) {
 			power_cut = true;
+			continue;
+		} else if (strcmp(arg, "--test-pad-disconnect") == 0) {
+			lw_wii_input_test_disconnect();
+			pad_dropout = true;
 			continue;
 		} else if (arg[0] != '-') {
 			if (rom) {

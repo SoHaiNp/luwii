@@ -95,6 +95,10 @@ void lw_wii_input_set_remote_power(void (*cb)(s32 chan));
 /* --test-pad-dropout: Wii Remote 1 unreadable for polls polls, once, soon
  * after it is connected. */
 void lw_wii_input_test_dropout(unsigned polls);
+/* --test-pad-disconnect: the Wii closes Wii Remote 1's link, once, a few
+ * seconds after it is connected (a real disconnection, logged with its
+ * reason, and no dropout). */
+void lw_wii_input_test_disconnect(void);
 
 /* ---- ra.c ------------------------------------------------------------- */
 

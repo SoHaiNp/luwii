@@ -5,7 +5,9 @@
  * and go; platform/wii/input.c logs a connection change only once it has
  * lasted half a second. A shorter dropout leaves no button pressed for a
  * few frames: the player feels the controls stop for a moment, and before
- * this module the log said nothing (#75).
+ * this module the log said nothing (#75). What it cannot see: a report
+ * merely held up on the Bluetooth link (platform/wii/input.c times the
+ * link apart).
  *
  * The caller reports each poll of a connected controller (lw_dropout_poll):
  * readable, or not with what was seen. A run of LW_DROPOUT_MIN_POLLS or more
