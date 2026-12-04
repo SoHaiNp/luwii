@@ -378,3 +378,66 @@ void lw_osd_draw(uint32_t *pixels, size_t pitch, const struct lw_osd_box *box)
 		          max_chars, COLOR_TEXT);
 	}
 }
+
+/* The panel (see osd.h): the notes' padding, the border in gold. */
+#define PANEL_PAD_Y 8
+
+bool lw_osd_panel_layout(int screen_w, int screen_h, unsigned cols, unsigned n,
+                         struct lw_osd_box *box)
+{
+	int s, mx, my;
+
+	if (screen_w <= 0 || screen_h <= 0 || !cols || !n)
+		return false;
+	s = scale_for(screen_w, screen_h);
+	mx = screen_w < BASE_W ? screen_w * MARGIN_X / BASE_W : MARGIN_X * s;
+	my = screen_h < BASE_H ? screen_h * MARGIN_Y / BASE_H : MARGIN_Y * s;
+	box->scale = s;
+	box->compact = false;
+	box->w = ((int)cols * LW_FONT_W + 2 * PAD_X) * s;
+	box->h = ((int)n * LW_FONT_H + 2 * PANEL_PAD_Y) * s;
+	if (box->w > screen_w - 2 * mx || box->h > screen_h - 2 * my)
+		return false;
+	box->x = mx;
+	box->y = my;
+	return true;
+}
+
+void lw_osd_draw_panel(uint32_t *pixels, size_t pitch, const struct lw_osd_box *box,
+                       const char *const *lines, unsigned n)
+{
+	int s = box->scale, x, y, bw = BORDER * s, r = RADIUS * s;
+	int max_chars = (box->w - 2 * PAD_X * s) / (LW_FONT_W * s);
+	unsigned i;
+
+	/* As lw_osd_draw's box, but the rounding is worked out only in the
+	 * corners (on the Wii this panel is drawn every second). */
+	for (y = 0; y < box->h; y++) {
+		uint32_t *row = pixels + (size_t)y * pitch;
+		bool edge_row = y < r || y >= box->h - r;
+
+		for (x = 0; x < box->w; x++) {
+			uint32_t c;
+
+			if (edge_row && (x < r || x >= box->w - r)) {
+				c = 0;
+				if (inside_rounded(x, y, box->w, box->h, r))
+					c = inside_rounded(x - bw, y - bw, box->w - 2 * bw, box->h - 2 * bw,
+					                   r - bw) &&
+					            x >= bw && y >= bw && x < box->w - bw && y < box->h - bw
+					        ? COLOR_PANEL
+					        : COLOR_GOLD;
+			} else {
+				c = x < bw || y < bw || x >= box->w - bw || y >= box->h - bw ? COLOR_GOLD
+				                                                              : COLOR_PANEL;
+			}
+			row[x] = c;
+		}
+	}
+	for (i = 0; i < n; i++) {
+		int col = 0;
+
+		put(pixels, pitch, box, PAD_X * s, (PANEL_PAD_Y + (int)i * LW_FONT_H) * s, &col,
+		    lines[i], max_chars, COLOR_TEXT);
+	}
+}

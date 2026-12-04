@@ -55,6 +55,7 @@ enum lw_missed_part {
 #define LW_MISSED_NETWORK 1u   /* a request in flight or waiting, or (offline)
                                 * an unlock waiting for its retry */
 #define LW_MISSED_NEW_POPUP 2u /* a new note was drawn */
+#define LW_MISSED_OVERLAY 4u   /* the health overlay was drawn again (core/health.h) */
 
 struct lw_missed {
 	/* This pass. */

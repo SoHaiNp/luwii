@@ -92,4 +92,15 @@ void lw_osd_max_box(int screen_w, int screen_h, int *w, int *h);
  * transparent). */
 void lw_osd_draw(uint32_t *pixels, size_t pitch, const struct lw_osd_box *box);
 
+/* A panel of text lines in the top left corner, in the notes' look: the
+ * health overlay (core/health.h). Its box for n lines of at most cols
+ * characters on this screen (the notes' scale and margins); false if it
+ * does not fit. */
+bool lw_osd_panel_layout(int screen_w, int screen_h, unsigned cols, unsigned n,
+                         struct lw_osd_box *box);
+/* Draws the panel: box->w x box->h ARGB8888 values, pitch values per row;
+ * lines longer than the box are cut. */
+void lw_osd_draw_panel(uint32_t *pixels, size_t pitch, const struct lw_osd_box *box,
+                       const char *const *lines, unsigned n);
+
 #endif

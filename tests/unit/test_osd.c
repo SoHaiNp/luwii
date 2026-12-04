@@ -386,6 +386,52 @@ int main(int argc, char **argv)
 		CHECK(!same_file(a, b));
 	}
 
+	/* The panel (the health overlay): top left, the notes' margins; 30
+	 * characters a line, 16 px a line, the notes' padding; a line too long
+	 * is cut at the box (no "..."); a gold border, white text. */
+	{
+		const char *lines[] = { "FPS 59.9   missed 0", "core   2.1 ms  max  2.4",
+			                "a line much longer than thirty characters" };
+		const char *cut[] = { "FPS 59.9   missed 0", "core   2.1 ms  max  2.4",
+			              "a line much longer than thirty" };
+
+		CHECK(lw_osd_panel_layout(640, 480, 30, 7, &box));
+		CHECK(box.x == 40 && box.y == 32 && box.w == 264 && box.h == 128 && box.scale == 1);
+		CHECK(lw_osd_panel_layout(1280, 960, 30, 7, &box) && box.x == 80 && box.w == 528);
+		CHECK(!lw_osd_panel_layout(640, 100, 30, 7, &box)); /* too short */
+		CHECK(!lw_osd_panel_layout(640, 480, 0, 7, &box));
+		CHECK(lw_osd_panel_layout(640, 480, 30, 3, &box));
+		lw_osd_draw_panel(pix, (size_t)box.w, &box, lines, 3);
+		CHECK(pix[0] == 0 && pix[box.w / 2] == GOLD && pix[4 * box.w + box.w / 2] == PANEL);
+		CHECK(count(pix, &box, 8, 24, WHITE) > 50 && count(pix, &box, 40, 56, WHITE) > 50);
+		CHECK(count(pix, &box, 0, box.h, GOLD) > 0);
+		lw_osd_draw_panel(other, (size_t)box.w, &box, cut, 3);
+		CHECK(memcmp(pix, other, sizeof(uint32_t) * (size_t)(box.w * box.h)) == 0);
+		cut[2] = "a line much longer than thirt";
+		lw_osd_draw_panel(other, (size_t)box.w, &box, cut, 3);
+		CHECK(memcmp(pix, other, sizeof(uint32_t) * (size_t)(box.w * box.h)) != 0); /* control */
+	}
+	/* The panel's box (drawn faster: the rounding only in the corners) is
+	 * the notes' box pixel for pixel, at several sizes and scales. */
+	{
+		static const int sizes[][2] = { { 32, 32 }, { 120, 30 }, { 264, 128 }, { 300, 66 },
+			                        { 401, 200 } };
+		size_t k;
+		int sc;
+
+		lw_osd_reset(); /* no note: lw_osd_draw gives the bare box */
+		for (sc = 1; sc <= 3; sc++)
+			for (k = 0; k < sizeof sizes / sizeof sizes[0]; k++) {
+				struct lw_osd_box b = { 0, 0, sizes[k][0] * sc, sizes[k][1] * sc, sc, false };
+
+				if (b.w > MAX_W || b.h > MAX_H)
+					continue;
+				lw_osd_draw_panel(pix, (size_t)b.w, &b, NULL, 0);
+				lw_osd_draw(other, (size_t)b.w, &b);
+				CHECK(memcmp(pix, other, sizeof(uint32_t) * (size_t)(b.w * b.h)) == 0);
+			}
+	}
+
 	/* Reference images, checked by eye when made. */
 	show(LW_OSD_UNLOCK, "Achievement unlocked", "Christener of Creatures", "(2 pts)");
 	reference(argv[1], argv[2], update, "unlock-640x480.ppm", 640, 480);
@@ -399,6 +445,26 @@ int main(int argc, char **argv)
 	reference(argv[1], argv[2], update, "unlock-test-640x576.ppm", 640, 576);
 	/* And the Wii program in tests/dolphin.py (its 640x480 framebuffer). */
 	reference(argv[1], argv[2], update, "unlock-test-640x480.ppm", 640, 480);
+	/* The health overlay as the Wii shows it (core/health.h's example). */
+	{
+		const char *lines[] = { "FPS 59.9   missed 0",          "core   2.1 ms  max  2.4",
+			                "video  0.6 ms  max  0.8",      "pass   3.0 ms  max  3.5",
+			                "free MEM1 19312 MEM2 55001 KB", "heap 1234 KB used",
+			                "net idle   pad 12 ms" };
+		char ref[512], out[512];
+
+		CHECK(lw_osd_panel_layout(640, 480, 30, 7, &box));
+		lw_osd_draw_panel(pix, (size_t)box.w, &box, lines, 7);
+		snprintf(ref, sizeof ref, "%s/health-640x480.ppm", argv[1]);
+		snprintf(out, sizeof out, "%s/health-640x480.ppm", argv[2]);
+		CHECK(write_ppm(out, pix, &box));
+		if (update)
+			CHECK(write_ppm(ref, pix, &box));
+		else if (!same_file(ref, out)) {
+			fprintf(stderr, "test_osd: %s differs from %s\n", out, ref);
+			failures++;
+		}
+	}
 
 	if (failures) {
 		fprintf(stderr, "test_osd: %d check(s) failed\n", failures);
