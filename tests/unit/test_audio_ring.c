@@ -121,6 +121,30 @@ static void test_counter_overflow(void)
 	CHECK(lw_audio_ring_fill(&ring) == 0);
 }
 
+/* The statistics in ms, past the point where frames * 1000 wraps in 32
+ * bits (#65): a real-Wii session of 866.9 s logged 83526 ms played. It
+ * had played about 869958 ms (the game runs 0.35% fast on a 59.94 Hz TV,
+ * and the sound follows): 28506783 frames, which in 32 bits give 83525. */
+static void test_frames_to_ms(void)
+{
+	const double gb = 32768.0;
+	const unsigned long wrap = 4294967295ul / 1000 + 1; /* first frame count that wraps */
+
+	CHECK(lw_audio_frames_to_ms(0, gb) == 0);
+	CHECK(lw_audio_frames_to_ms(32768, gb) == 1000);
+	CHECK(lw_audio_frames_to_ms(32767, gb) == 999); /* rounded down */
+	CHECK(lw_audio_frames_to_ms(48000, 48000.0) == 1000);
+	CHECK(lw_audio_frames_to_ms(wrap - 1, gb) == 131071);
+	CHECK(lw_audio_frames_to_ms(wrap, gb) == 131072);
+	/* That session, and the old 32-bit sum for comparison. */
+	CHECK(lw_audio_frames_to_ms(28506783ul, gb) == 869957);
+	CHECK((uint32_t)(28506783u * 1000u) / 32768u == 83525u);
+	/* The largest 32-bit count: about 36 hours. */
+	CHECK(lw_audio_frames_to_ms(4294967295ul, gb) == 131071999);
+	CHECK(lw_audio_frames_to_ms(1000, 0.0) == 0);
+	CHECK(lw_audio_frames_to_ms(1000, -1.0) == 0);
+}
+
 int main(void)
 {
 	test_init();
@@ -128,6 +152,7 @@ int main(void)
 	test_full_drops_newest();
 	test_empty_gives_silence();
 	test_counter_overflow();
+	test_frames_to_ms();
 	if (failures) {
 		printf("FAIL audio_ring: %d checks failed\n", failures);
 		return 1;

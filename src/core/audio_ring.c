@@ -80,3 +80,10 @@ size_t lw_audio_ring_pop(struct lw_audio_ring *ring, int16_t *out, size_t count)
 	}
 	return n;
 }
+
+unsigned long lw_audio_frames_to_ms(unsigned long frames, double rate)
+{
+	if (!(rate > 0))
+		return 0;
+	return (unsigned long)((double)frames * 1000.0 / rate);
+}
