@@ -12,14 +12,14 @@
  * passed (lw_missed_end). For a pass that missed one or more, one log line
  * (module "pace", info):
  *
- *   missed 1 refresh at 62.3 s, frame 3712: pass 21.4 ms = log sync 12.2,
+ *   missed 1 refresh at 62.3 s, frame 3712: pass 21.4 ms = log 12.2,
  *   server 0.1, core 6.1, achievements 0.2, sound 0.4, popup 0.0, draw 1.9,
  *   copy 0.3; card writes 12.0; 1 frame; network busy
  *
  * (one line in the log). The caller times the whole pass in parts, so they
  * add up to it (give or take the rounding). "card writes" is time spent
  * writing log lines to the card, by any thread, since the last pass ended:
- * on the main thread it is also inside a part (log sync, above all).
+ * on the main thread it is also inside a part ("log", above all).
  *
  * A bad moment cannot flood the log: at most one line per
  * LW_MISSED_LINE_MS, and none after LW_MISSED_MAX_LINES lines. Misses not
@@ -39,7 +39,8 @@
 
 /* The parts of a pass, in the order the Wii runs them. */
 enum lw_missed_part {
-	LW_MISSED_LOG_SYNC,     /* the log's lines synced to the card */
+	LW_MISSED_LOG,          /* the last pass's line, if it missed; the log
+	                         * synced to the card (every 5 s) */
 	LW_MISSED_SERVER,       /* answers from the server delivered */
 	LW_MISSED_CORE,         /* the game's frames */
 	LW_MISSED_ACHIEVEMENTS, /* the achievements checked after each frame */
@@ -51,7 +52,8 @@ enum lw_missed_part {
 };
 
 /* What was going on during a pass (lw_missed_mark). */
-#define LW_MISSED_NETWORK 1u   /* a request in flight or waiting */
+#define LW_MISSED_NETWORK 1u   /* a request in flight or waiting, or (offline)
+                                * an unlock waiting for its retry */
 #define LW_MISSED_NEW_POPUP 2u /* a new note was drawn */
 
 struct lw_missed {

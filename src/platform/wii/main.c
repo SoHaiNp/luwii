@@ -434,6 +434,7 @@ int main(int argc, char **argv)
 	int status = 1;
 
 	t0 = gettime();
+	lw_missed_init(&missed);
 	video_ok = lw_wii_video_init();
 	lw_wii_input_init();
 	SYS_SetResetCallback(on_reset);
@@ -615,9 +616,9 @@ int main(int argc, char **argv)
 	 * that misses a refresh is logged with them. The count starts at a
 	 * refresh: the time taken to start (the game loaded, the log synced)
 	 * shows no game picture, so it is no stutter. */
-	lw_missed_init(&missed);
 	lw_wii_video_wait();
 	start = pass_start = lap_mark = gettime();
+	(void)take_card_us(); /* the writes until now are no pass's */
 	while (!reset_pressed && !power_pressed) {
 		unsigned n = lw_pace_frames(&pace, passed), k;
 
@@ -694,16 +695,21 @@ int main(int argc, char **argv)
 			uint32_t pass_us = (uint32_t)ticks_to_microsecs(lap_mark - pass_start);
 
 			passed = lw_wii_video_wait();
+			/* The next pass starts at the refresh: what follows is its
+			 * time (its "log" part), the last one's line included. */
+			pass_start = lap_mark = gettime();
 			lw_missed_card(&missed, take_card_us());
 			lw_missed_end(&missed, passed, pass_us, clock_ms(), frame);
 		}
-		pass_start = lap_mark = gettime();
 		/* Right after the picture went out: the most time before the next. */
 		if (clock_ms() - log_synced_ms >= LOG_SYNC_MS)
 			log_flush();
-		lw_missed_add(&missed, LW_MISSED_LOG_SYNC, lap_us());
-		if (ra_on)
+		lw_missed_add(&missed, LW_MISSED_LOG, lap_us());
+		if (ra_on) {
+			if (lw_cheevos_busy()) /* answered now: not busy at the end */
+				lw_missed_mark(&missed, LW_MISSED_NETWORK);
 			lw_cheevos_poll(); /* between frames: answers from the server */
+		}
 		lw_missed_add(&missed, LW_MISSED_SERVER, lap_us());
 		refreshes += passed;
 		late += passed > 1 ? passed - 1 : 0;
@@ -720,6 +726,7 @@ int main(int argc, char **argv)
 		snprintf(exit_note, sizeof exit_note, "%s", quit_button());
 	status = 0;
 out:
+	lw_missed_finish(&missed); /* if a --frames failure skipped it above */
 	/* Each step on the card before it runs: if one hangs, the log says
 	 * which. */
 	closing_step("the sound");

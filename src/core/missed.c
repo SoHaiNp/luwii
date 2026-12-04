@@ -10,7 +10,7 @@
 #define LINE_BYTES 512
 
 static const char *const part_names[LW_MISSED_PARTS] = {
-	"log sync", "server", "core", "achievements", "sound", "popup", "draw", "copy",
+	"log", "server", "core", "achievements", "sound", "popup", "draw", "copy",
 };
 
 /* Appends to buf (of LINE_BYTES), cutting if full. */

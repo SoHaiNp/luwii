@@ -533,7 +533,7 @@ def run_slow_frame(dol, outdir):
     if len(lines) != 1:
         return [f"{len(lines)} 'missed' lines, expected 1 (the slow frame):"] + lines
     d = re.match(r"missed (\d+) refresh(?:es)? at [\d.]+ s, frame (\d+): pass ([\d.]+) ms = "
-                 r"log sync ([\d.]+), server ([\d.]+), core ([\d.]+), achievements ([\d.]+), "
+                 r"log ([\d.]+), server ([\d.]+), core ([\d.]+), achievements ([\d.]+), "
                  r"sound ([\d.]+), popup ([\d.]+), draw ([\d.]+), copy ([\d.]+); "
                  r"card writes ([\d.]+); (\d+) frames?$", lines[0])
     if not d:

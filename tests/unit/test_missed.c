@@ -67,7 +67,7 @@ static void test_one_line(void)
 
 	reset_log();
 	lw_missed_init(&m);
-	lw_missed_add(&m, LW_MISSED_LOG_SYNC, 12150);
+	lw_missed_add(&m, LW_MISSED_LOG, 12150);
 	lw_missed_add(&m, LW_MISSED_SERVER, 120);
 	lw_missed_add(&m, LW_MISSED_CORE, 3000);
 	lw_missed_add(&m, LW_MISSED_CORE, 3100); /* two frames: added up */
@@ -81,14 +81,14 @@ static void test_one_line(void)
 	lw_missed_end(&m, 2, 21269, 62345, 3712);
 	CHECK(line_count == 1);
 	CHECK(has(0, "[pace] I missed 1 refresh at 62.3 s, frame 3712: pass 21.3 ms = "
-	             "log sync 12.2, server 0.1, core 6.1, achievements 0.2, sound 0.5, popup 0.0, "
+	             "log 12.2, server 0.1, core 6.1, achievements 0.2, sound 0.5, popup 0.0, "
 	             "draw 1.9, copy 0.3; card writes 11.0; 2 frames; network busy; new popup"));
 	CHECK(m.misses == 1);
 
 	/* The next pass starts clean. */
 	lw_missed_end(&m, 3, 40000, 64000, 3713);
 	CHECK(line_count == 2);
-	CHECK(has(1, "missed 2 refreshes at 64.0 s, frame 3713: pass 40.0 ms = log sync 0.0,"));
+	CHECK(has(1, "missed 2 refreshes at 64.0 s, frame 3713: pass 40.0 ms = log 0.0,"));
 	CHECK(has(1, "copy 0.0; card writes 0.0; 0 frames"));
 	CHECK(!has(1, "network") && !has(1, "popup;") && !has(1, "new popup"));
 	CHECK(m.misses == 3);
@@ -107,7 +107,7 @@ static void test_parts(void)
 	lw_missed_add(&m, LW_MISSED_COPY, 1);
 	lw_missed_add(&m, LW_MISSED_PARTS, 5000);
 	lw_missed_end(&m, 2, 1000, 1000, 1);
-	CHECK(has(0, "pass 1.0 ms = log sync 0.0, server 0.0, core 0.0, achievements 0.0, "
+	CHECK(has(0, "pass 1.0 ms = log 0.0, server 0.0, core 0.0, achievements 0.0, "
 	             "sound 0.0, popup 0.0, draw 0.0, copy 1.0; card writes 0.0; 0 frames"));
 }
 
