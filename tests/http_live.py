@@ -26,16 +26,20 @@ On a real Wii (#55), the server listens on the laptop's address on the
 local network (--host), and the SD card carries the requests, the program
 and the answers (--card, the card's mount point):
 
-    python3 tests/http_live.py --wii build/wii/test_http_live.dol --host 192.168.1.56 \
+    python3 tests/http_live.py --wii build/wii/test_http_live.dol --host 192.168.x.y \\
         --card /media/$USER/WII --out build/test-output/http-real-wii
 
 It writes luwii-http/requests.txt and the program, as the Homebrew Channel
 app "LuWii - teste rede" (apps/luwii-teste-rede/), to the card (an older
-luwii-http/ is renamed, never deleted), then serves until the card comes
-back mounted with luwii-http/status.txt, and checks everything as for
-Dolphin. Meanwhile: unmount the card, run the app on the Wii, bring the
-card back. The request by name needs a name for the laptop (--name; in
-Dolphin and on Linux, localhost); without one it is left out.
+luwii-http/ is renamed, never deleted), then serves (on port 8765 unless
+--port says otherwise, so a firewall can let it through) until the card
+comes back with this run's luwii-http/ (run-id.txt), at --card or mounted
+again next to it, and checks everything as for Dolphin; without
+status.txt (the program did not end), its log says where it stopped.
+Meanwhile: unmount the card, run the app on the Wii, bring the card back.
+The request by name needs a name for the laptop that the Wii's DNS
+resolves to --host (--name; in Dolphin and on Linux, localhost); without
+one it is left out.
 
 --host alone, with --bin, runs the Linux program against that address.
 
@@ -43,6 +47,8 @@ Python standard library only. Nothing leaves the machine (with --host,
 the local network; with --name, a DNS lookup of that name).
 """
 import argparse
+import glob
+import ipaddress
 import json
 import os
 import re
@@ -233,37 +239,67 @@ def read_card(card, out):
     return status, read("results.txt"), read("client.log")
 
 
+def find_card(mount, run_id):
+    """The luwii-http folder of this run: at mount, or on a card mounted
+    again elsewhere next to it (/media/$USER/WII1 after a pull without
+    unmounting), recognized by its run-id.txt; None while it is away."""
+    parent = os.path.dirname(os.path.abspath(mount))
+    for card in [os.path.join(mount, "luwii-http")] + sorted(
+            glob.glob(os.path.join(parent, "*", "luwii-http"))):
+        try:
+            with open(os.path.join(card, "run-id.txt")) as f:
+                if f.read().strip() == run_id:
+                    return card
+        except OSError:
+            pass
+    return None
+
+
 def run_real_wii(dol, mount, out, requests, server_url, wait_minutes):
     """(exit status, result lines, log) of the Wii program on a real Wii:
     the requests and the program go to the SD card at mount, and the
     answers come back on it."""
     card = os.path.join(mount, "luwii-http")
-    if os.path.exists(card):
-        old = card + time.strftime(".old-%Y%m%d-%H%M%S")
-        os.rename(card, old)
-        print("  the card's older luwii-http/ is now %s" % os.path.basename(old))
-    os.makedirs(card)
-    with open(os.path.join(card, "requests.txt"), "w") as f:
-        f.write("\n".join(requests) + "\n")
-    app = os.path.join(mount, "apps", CARD_APP)
-    os.makedirs(app, exist_ok=True)
-    shutil.copy(dol, os.path.join(app, "boot.dol"))
-    with open(os.path.join(app, "meta.xml"), "w") as f:
-        f.write(CARD_META)
-    os.sync()
+    run_id = "%d-%s" % (os.getpid(), time.strftime("%Y%m%d-%H%M%S"))
+    try:
+        if os.path.exists(card):
+            old = card + time.strftime(".old-%Y%m%d-%H%M%S")
+            os.rename(card, old)
+            print("  the card's older luwii-http/ is now %s" % os.path.basename(old))
+        os.makedirs(card)
+        with open(os.path.join(card, "requests.txt"), "w") as f:
+            f.write("\n".join(requests) + "\n")
+        with open(os.path.join(card, "run-id.txt"), "w") as f:
+            f.write(run_id + "\n")
+        app = os.path.join(mount, "apps", CARD_APP)
+        os.makedirs(app, exist_ok=True)
+        shutil.copy(dol, os.path.join(app, "boot.dol"))  # replaces this app's own files only
+        with open(os.path.join(app, "meta.xml"), "w") as f:
+            f.write(CARD_META)
+        os.sync()
+    except OSError as e:
+        return "could not write to the card at %s: %s" % (mount, e), "", ""
     print("Ready. Server at %s, %d requests on the card." % (server_url, len(requests)))
     print("Unmount the card, put it in the Wii and run 'LuWii - teste rede' from the Homebrew")
     print("Channel; when it is back in the Homebrew Channel, bring the card back and mount it.")
-    print("Waiting up to %d minutes for %s ..." % (wait_minutes, os.path.join(card, "status.txt")),
-          flush=True)
-    status_path = os.path.join(card, "status.txt")
+    print("While it runs, a 'server:' line appears for each request. If none appears, the Wii")
+    print("cannot reach this machine: same Wi-Fi? a firewall here? (the port is in the address)")
+    print("Waiting up to %d minutes for the card ..." % wait_minutes, flush=True)
     deadline = time.monotonic() + wait_minutes * 60
-    while not os.path.exists(status_path):
+    while True:
+        found = find_card(mount, run_id)
+        # The program writes client.log first and status.txt last: with
+        # client.log the card has been in the Wii; without status.txt the
+        # program did not end, and its log says where it stopped.
+        if found and os.path.exists(os.path.join(found, "client.log")):
+            time.sleep(2)  # the mount settling
+            return read_card(found, out)
         if time.monotonic() > deadline:
-            return "timed out waiting for the card (no status.txt)", "", ""
+            if found:
+                return "the card came back without client.log (did the app run?)", "", ""
+            return ("timed out: no card with this run's luwii-http/ at %s or next to it"
+                    % mount), "", ""
         time.sleep(2)
-    time.sleep(2)  # the mount settling
-    return read_card(card, out)
 
 
 def main():
@@ -276,8 +312,11 @@ def main():
     ap.add_argument("--host", default="127.0.0.1",
                     help="the address the server listens on and the requests use (default "
                     "127.0.0.1); a real Wii needs this machine's address on the local network")
-    ap.add_argument("--name", help="a name for --host, for the request by name (default: "
+    ap.add_argument("--name", help="a name that resolves to --host (on a real Wii, through the "
+                    "router's DNS; .local names do not), for the request by name (default: "
                     "localhost for 127.0.0.1, else that request is left out)")
+    ap.add_argument("--port", type=int, help="the server's port (default: any free one; 8765 "
+                    "with --card)")
     ap.add_argument("--card", help="with --wii: run on a real Wii, through the SD card mounted "
                     "here, instead of Dolphin")
     ap.add_argument("--wait-minutes", type=int, default=30,
@@ -287,8 +326,12 @@ def main():
         ap.error("--card needs --wii")
     if opts.card and opts.host == "127.0.0.1":
         ap.error("--card needs --host: the Wii reaches this machine by its address on the network")
-    if opts.card and not os.path.isdir(opts.card):
-        ap.error("--card: %s is not a folder (is the card mounted?)" % opts.card)
+    try:
+        ipaddress.IPv4Address(opts.host)
+    except ValueError:
+        ap.error("--host must be an IPv4 address, like 192.168.0.10, not %r" % opts.host)
+    if opts.card and not os.path.ismount(opts.card):
+        ap.error("--card: %s is not where a card is mounted (is it mounted?)" % opts.card)
     host_name = opts.name or ("localhost" if opts.host == "127.0.0.1" else None)
     platform = "wii" if opts.wii else "linux"
     user_agent = USER_AGENTS[platform]
@@ -300,7 +343,11 @@ def main():
     global announce
     announce = bool(opts.card)
     host = opts.host
-    server = ThreadingHTTPServer((host, 0), Handler)
+    port = opts.port if opts.port is not None else (8765 if opts.card else 0)
+    try:
+        server = ThreadingHTTPServer((host, port), Handler)
+    except OSError as e:
+        ap.error("cannot listen on %s:%d: %s" % (host, port, e))
     server.daemon_threads = True
     threading.Thread(target=server.serve_forever, daemon=True).start()
     port = server.server_address[1]
@@ -332,8 +379,12 @@ def main():
     try:
         requests = [c[0] for c in cases]
         if opts.card:
-            status, results, log = run_real_wii(opts.wii, opts.card, opts.out, requests, base,
-                                                opts.wait_minutes)
+            try:
+                status, results, log = run_real_wii(opts.wii, opts.card, opts.out, requests, base,
+                                                    opts.wait_minutes)
+            except KeyboardInterrupt:
+                print("\nhttp_live: aborted (the card keeps what was written to it)")
+                return 1
         elif opts.wii:
             status, results, log = run_wii(opts.wii, opts.out, requests)
         else:
