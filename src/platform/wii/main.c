@@ -59,20 +59,21 @@
 #define ARGS_MAX_BYTES 4096
 #define PATH_MAX_LEN 512
 #define ERROR_WAIT_MS 30000
-#define LOG_BUFFER_BYTES 16384
+#define LOG_BUFFER_BYTES 65536 /* each of the two */
 #define LOG_KEEP 5 /* luwii.log and luwii.1.log to luwii.4.log */
 #define LOG_SYNC_MS 5000 /* new lines reach the card at least this often */
+#define LOG_WRITER_PRIORITY 40 /* below the main thread (64) and the network (48) */
+#define LOG_WRITER_NO_TIMESLICE 0x80
+#define LOG_WRITER_STACK (32 * 1024)
+#define LOG_WRITER_POLL_MS 20
+#define LOG_STEP_WAIT_MS 3000 /* a closing step waits this long for its line */
+#define MAX_SLOW_CARD_MS 2000ul
+#define LOG_SLOW_CARD_MS 50 /* a write or sync this slow is logged (the game would have missed refreshes) */
 #define MAX_STALL_MS 600000ul
 #define SLOW_FRAME 60 /* --test-slow-frame */
 #define MAX_SLOW_MS 1000ul
 
 static u64 t0;
-static FILE *log_file;
-/* Log lines wait here and go to the SD card between frames' work only when
- * the buffer fills, on an error line and at the end: a write to the SD card
- * can take milliseconds, too long in the middle of a frame. */
-static char log_buffer[LOG_BUFFER_BYTES];
-static size_t log_used;
 static bool video_ok;
 static volatile bool reset_pressed, power_pressed;
 static volatile s32 power_remote = -1; /* the Wii Remote whose Power was pressed */
@@ -94,40 +95,213 @@ static uint32_t clock_ms(void)
 	return (uint32_t)ticks_to_millisecs(gettime() - t0);
 }
 
-static uint32_t log_synced_ms;
-
-/* Before the log file is open, lines wait (the first ones are kept if the
- * buffer fills). sync: the main thread between frames (start, every 5 s,
- * closing steps) also syncs to the card (fsync: libfat writes a file's size
- * there only on close or sync, so a Wii forced off would leave an empty
- * log otherwise); a flush from log_sink (a full buffer, an error line, any
- * thread, maybe mid-frame) does not, as a sync can take tens of ms. The caller holds the log lock: log_sink is called with it
- * (core/log.c), and log_flush takes it, since another thread (the network
- * worker, platform/wii/net.c) may be adding lines meanwhile. */
-static bool log_unsynced;
+/* ---- the log on the card ---------------------------------------------------
+ *
+ * Lines are added to log_fill by log_sink, under the log lock (core/log.c
+ * calls the sink with it held, from any thread). A writer thread, below the
+ * main thread and the network worker in priority, owns the file: it swaps
+ * log_fill for the other buffer under the lock, then writes and, when asked,
+ * syncs outside it. A real card now and then takes ~130 ms to sync (#73):
+ * on the main thread that stopped the game for 8 refreshes; on the writer
+ * the game goes on, the writer catching up while the main thread waits for
+ * the next refresh.
+ *
+ * - Written: when a sync is asked, on an error line, or when the buffer is
+ *   half full (checked every LOG_WRITER_POLL_MS).
+ * - Synced (fsync: libfat writes a file's size only on close or sync, so a
+ *   Wii forced off would leave an empty log otherwise, #63): when the main
+ *   loop asks, every LOG_SYNC_MS, and before each closing step, which
+ *   waits for it (at most LOG_STEP_WAIT_MS: a stuck card does not stop the
+ *   exit).
+ * - A line that does not fit is dropped and counted, never waited for; the
+ *   writer says how many afterwards. With 64 KB buffers that takes 64 KB of
+ *   lines during one slow sync, or 32 KB within one poll: far beyond what
+ *   the program logs, even at debug level.
+ * - Without the writer (until the log levels are set, if the thread could
+ *   not start, after it stopped), the thread that logs writes itself, as
+ *   before. Before the file is open, lines wait; the first ones are kept if
+ *   the buffer fills.
+ * - A closing step that waits LOG_STEP_WAIT_MS in vain marks the card as
+ *   stuck: the next steps and the stop do not wait again. */
+static FILE *log_file;
+static char log_buffers[2][LOG_BUFFER_BYTES];
+static char *log_fill = log_buffers[0];
+static size_t log_used;
+static unsigned long log_dropped;    /* not yet reported */
+static bool log_urgent;              /* write soon: an error line, half full */
+static unsigned log_sync_asked, log_sync_done; /* counters of sync requests */
+static bool log_writer_on;           /* the writer owns the file */
+static bool log_writer_quit;
+static volatile bool log_writer_ended;
+static lwp_t log_writer;
+static uint32_t log_sync_asked_ms;   /* main thread only */
+static bool log_card_stuck;          /* main thread only: a wait timed out, wait no more */
+static unsigned slow_card_ms;        /* --test-slow-card: each sync takes this long more */
 /* Time spent writing lines to the card, by any thread, since the main loop
  * last took it (core/missed.h's "card writes"); under the log lock. */
 static u64 log_card_ticks;
 
-static void log_flush_locked(bool sync)
+/* Without the writer: writes log_fill (and syncs) itself. The caller holds
+ * the log lock. */
+static void log_write_locked(bool sync)
 {
+	static bool unsynced;
 	u64 began;
 
 	if (!log_file)
 		return;
 	began = gettime();
 	if (log_used) {
-		fwrite(log_buffer, 1, log_used, log_file);
+		fwrite(log_fill, 1, log_used, log_file);
 		fflush(log_file);
 		log_used = 0;
-		log_unsynced = true;
+		unsynced = true;
 	}
-	if (sync && log_unsynced) {
+	if (sync && unsynced) {
 		fsync(fileno(log_file));
-		log_unsynced = false;
-		log_synced_ms = clock_ms();
+		unsynced = false;
 	}
 	log_card_ticks += gettime() - began;
+}
+
+static void *log_writer_main(void *arg)
+{
+	bool unsynced = false;
+
+	(void)arg;
+	for (;;) {
+		char *buf = NULL;
+		size_t len = 0;
+		bool sync, quit;
+		unsigned target;
+		unsigned long dropped;
+		u64 began;
+
+		lw_log_lock();
+		quit = log_writer_quit;
+		target = log_sync_asked;
+		sync = target != log_sync_done;
+		if (log_used && (sync || quit || log_urgent || log_used >= LOG_BUFFER_BYTES / 2)) {
+			buf = log_fill;
+			len = log_used;
+			log_fill = buf == log_buffers[0] ? log_buffers[1] : log_buffers[0];
+			log_used = 0;
+			log_urgent = false;
+		}
+		dropped = log_dropped;
+		log_dropped = 0;
+		lw_log_unlock();
+
+		began = gettime();
+		if (len) {
+			fwrite(buf, 1, len, log_file);
+			fflush(log_file);
+			unsynced = true;
+		}
+		if (sync && unsynced) {
+			if (slow_card_ms)
+				usleep(slow_card_ms * 1000);
+			fsync(fileno(log_file));
+			unsynced = false;
+		}
+		/* The proof that the game no longer waits for the card (#73): this
+		 * line, and no missed refresh at that moment. It also gives the
+		 * next sync something to write. */
+		if (ticks_to_millisecs(gettime() - began) >= LOG_SLOW_CARD_MS)
+			LW_LOGI(MOD, "slow card: the log %s took %u ms, on the log writer thread",
+			        sync ? "sync" : "write",
+			        (unsigned)ticks_to_millisecs(gettime() - began));
+		lw_log_lock();
+		log_card_ticks += gettime() - began;
+		if (sync)
+			log_sync_done = target;
+		lw_log_unlock();
+		if (dropped)
+			LW_LOGW(MOD, "%lu log lines dropped: the log buffer was full", dropped);
+		else if (quit && !len && !sync)
+			break;
+		if (!len && !sync)
+			usleep(LOG_WRITER_POLL_MS * 1000);
+	}
+	log_writer_ended = true;
+	return NULL;
+}
+
+/* Once the file is open. false: the main thread keeps writing itself. */
+static bool log_writer_start(void)
+{
+	if (!log_file || !lw_log_has_lock())
+		return false;
+	lw_log_lock();
+	log_writer_on = true; /* from here on, only the writer touches the file */
+	lw_log_unlock();
+	if (LWP_CreateThread(&log_writer, log_writer_main, NULL, NULL, LOG_WRITER_STACK,
+	                     LOG_WRITER_PRIORITY | LOG_WRITER_NO_TIMESLICE) < 0) {
+		lw_log_lock();
+		log_writer_on = false;
+		lw_log_unlock();
+		LW_LOGW(MOD, "the log writer could not start: the game will wait for the card");
+		return false;
+	}
+	return true;
+}
+
+/* Writes what is left and ends the writer, waiting at most
+ * LOG_STEP_WAIT_MS. false if it is stuck (in the card): then the file is
+ * left to it, never closed. */
+static bool log_writer_stop(void)
+{
+	uint32_t start = clock_ms();
+
+	if (!log_writer_on)
+		return true;
+	unsigned long dropped;
+
+	lw_log_lock();
+	log_writer_quit = true;
+	lw_log_unlock();
+	while (!log_writer_ended && !log_card_stuck && clock_ms() - start < LOG_STEP_WAIT_MS)
+		usleep(1000);
+	if (!log_writer_ended)
+		return false;
+	LWP_JoinThread(log_writer, NULL);
+	lw_log_lock();
+	log_writer_on = false;
+	dropped = log_dropped;
+	log_dropped = 0;
+	lw_log_unlock();
+	if (dropped) /* between the writer's last pass and now: written below */
+		LW_LOGW(MOD, "%lu log lines dropped: the log buffer was full", dropped);
+	return true;
+}
+
+/* New lines to the card, synced: asked of the writer (with wait, until
+ * they are there, at most LOG_STEP_WAIT_MS), or done here without it. */
+static void log_sync(bool wait)
+{
+	uint32_t start = clock_ms();
+	unsigned target;
+	bool done = false;
+
+	log_sync_asked_ms = start;
+	lw_log_lock();
+	if (!log_writer_on) {
+		log_write_locked(true);
+		lw_log_unlock();
+		return;
+	}
+	target = ++log_sync_asked;
+	lw_log_unlock();
+	while (wait && !log_card_stuck && !done) {
+		if (clock_ms() - start >= LOG_STEP_WAIT_MS) {
+			log_card_stuck = true; /* the next steps go on without waiting */
+			break;
+		}
+		usleep(1000);
+		lw_log_lock();
+		done = (int)(log_sync_done - target) >= 0;
+		lw_log_unlock();
+	}
 }
 
 static uint32_t take_card_us(void)
@@ -153,17 +327,10 @@ static uint32_t lap_us(void)
 	return us;
 }
 
-static void log_flush(void)
-{
-	lw_log_lock();
-	log_flush_locked(true);
-	lw_log_unlock();
-}
-
 static void closing_step(const char *what)
 {
 	LW_LOGI(MOD, "closing: %s", what);
-	log_flush();
+	log_sync(true);
 }
 
 /* The level letter of a line from core/log.c: "[  12 ms] [mod ] E text". */
@@ -178,18 +345,23 @@ static char line_level(const char *line)
 static void log_sink(void *user, const char *line)
 {
 	size_t len = strlen(line);
+	bool error = line_level(line) == 'E';
 
 	(void)user;
 	SYS_Report("%s\n", line);
-	if (len + 1 > sizeof log_buffer - log_used)
-		log_flush_locked(false);
-	if (len + 1 <= sizeof log_buffer - log_used) {
-		memcpy(log_buffer + log_used, line, len);
-		log_buffer[log_used + len] = '\n';
+	if (!log_writer_on && len + 1 > sizeof log_buffers[0] - log_used)
+		log_write_locked(false);
+	if (len + 1 <= sizeof log_buffers[0] - log_used) {
+		memcpy(log_fill + log_used, line, len);
+		log_fill[log_used + len] = '\n';
 		log_used += len + 1;
+	} else {
+		log_dropped++;
 	}
-	if (line_level(line) == 'E')
-		log_flush_locked(false);
+	if (log_writer_on)
+		log_urgent = log_urgent || error;
+	else if (error)
+		log_write_locked(false);
 }
 
 static void on_reset(u32 irq, void *ctx)
@@ -406,7 +578,9 @@ static const char usage_text[] =
 	"  --test-power-cut    with --frames: turn the Wii off after the last frame,\n"
 	"                      the log not closed (as a Wii forced off)\n"
 	"  --test-slow-frame MS  with --frames: frame 60 takes MS ms longer (a\n"
-	"                      missed refresh, logged with its parts)\n";
+	"                      missed refresh, logged with its parts)\n"
+	"  --test-slow-card MS with --frames: each sync of the log takes MS ms\n"
+	"                      longer (a slow card: the game must not wait)\n";
 
 int main(int argc, char **argv)
 {
@@ -442,6 +616,8 @@ int main(int argc, char **argv)
 	WPAD_SetPowerButtonCallback(on_remote_power);
 	SYS_STDIO_Report(true); /* stdout and stderr to the debug UART too */
 	lw_log_init(clock_ms, log_sink, NULL);
+	/* Before any second thread: the log writer, the network worker. */
+	lw_wii_log_lock_install();
 
 	if (!video_ok)
 		LW_LOGE(MOD, "no video mode: nothing can be shown");
@@ -539,6 +715,14 @@ int main(int argc, char **argv)
 			}
 			lw_http_wii_test_stall((unsigned)ms);
 			stall = true;
+		} else if (strcmp(arg, "--test-slow-card") == 0) {
+			unsigned long ms;
+
+			if (!lw_cli_parse_count(val, MAX_SLOW_CARD_MS, &ms) || ms == 0) {
+				show_error(wait, "Bad --test-slow-card.");
+				goto out_log;
+			}
+			slow_card_ms = (unsigned)ms;
 		} else if (strcmp(arg, "--test-slow-frame") == 0) {
 			if (!lw_cli_parse_count(val, MAX_SLOW_MS, &slow_ms) || slow_ms == 0) {
 				show_error(wait, "Bad --test-slow-frame.");
@@ -551,8 +735,8 @@ int main(int argc, char **argv)
 			goto out_log;
 		}
 	}
-	if ((power_cut || stall || slow_ms) && !max_frames) {
-		show_error(wait, "--test-power-cut, --test-net-stall and --test-slow-frame need --frames.");
+	if ((power_cut || stall || slow_ms || slow_card_ms) && !max_frames) {
+		show_error(wait, "The --test-... arguments need --frames.");
 		goto out_log;
 	}
 	if (shot && !max_frames) {
@@ -563,6 +747,9 @@ int main(int argc, char **argv)
 		show_error(wait, "Bad --log-level (see the log).");
 		goto out_log;
 	}
+	/* After the levels (log.h: set before a second thread starts); until
+	 * now, this thread wrote the lines itself. */
+	log_writer_start();
 	if (!rom) {
 		if (!first_rom(base, rom_path, sizeof rom_path)) {
 			show_error(wait, "No game found: put a .gb, .gbc or .dmg file in luwii/roms.");
@@ -610,7 +797,7 @@ int main(int argc, char **argv)
 	                                       : "the game's own speed, some frames not shown");
 	audio_ok = lw_wii_audio_open(av.sample_rate);
 	log_memory("with the game loaded");
-	log_flush();
+	log_sync(false);
 
 	/* Each pass of the loop is timed in parts, for core/missed.h: a pass
 	 * that misses a refresh is logged with them. The count starts at a
@@ -702,8 +889,8 @@ int main(int argc, char **argv)
 			lw_missed_end(&missed, passed, pass_us, clock_ms(), frame);
 		}
 		/* Right after the picture went out: the most time before the next. */
-		if (clock_ms() - log_synced_ms >= LOG_SYNC_MS)
-			log_flush();
+		if (clock_ms() - log_sync_asked_ms >= LOG_SYNC_MS)
+			log_sync(false); /* asked of the writer: never waits for the card */
 		lw_missed_add(&missed, LW_MISSED_LOG, lap_us());
 		if (ra_on) {
 			if (lw_cheevos_busy()) /* answered now: not busy at the end */
@@ -744,12 +931,14 @@ out_log:
 	lw_wii_input_report();
 	LW_LOGI(MOD, "exit: %s%s", exit_note[0] ? exit_note : "unknown reason",
 	        power_pressed ? "; turning the Wii off" : "; back to the loader");
-	lw_log_lock();
-	log_flush_locked(false); /* fclose writes the size */
-	if (log_file)
-		fclose(log_file);
-	log_file = NULL;
-	lw_log_unlock();
+	if (log_writer_stop()) {
+		lw_log_lock();
+		log_write_locked(false); /* fclose writes the size */
+		if (log_file)
+			fclose(log_file);
+		log_file = NULL;
+		lw_log_unlock();
+	} /* else the writer is stuck in the card: its lines up to the last sync are there */
 	if (power_pressed)
 		SYS_ResetSystem(SYS_POWEROFF, 0, 0);
 	return status;
