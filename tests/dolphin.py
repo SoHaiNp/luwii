@@ -590,11 +590,11 @@ def run_slow_card(dol, outdir):
     elif t_core - t_sound < SLOW_CARD_MS:
         problems.append(f"the closing steps took {t_core - t_sound} ms: they did not wait for "
                         f"their lines to be synced ({SLOW_CARD_MS} ms each)")
-    # Each slow sync logs a line, so the next one has lines to sync: they
-    # fall during the game (between the pacing line and the frame count),
-    # every 5 s, whatever else the program logs.
+    # Each slow sync logs a line ("slow card: ..."), so the next one has
+    # lines to sync: they fall during the game (between the pacing line and
+    # the frame count), every 5 s, whatever else the program logs.
     t_start, t_end = log_times(log, "I pacing: "), log_times(log, r"I \d+ frames in ")
-    slow = [int(t) for t in re.findall(r"\[\s*(\d+) ms\] \[wii \] I test: a log sync", log)]
+    slow = [int(t) for t in re.findall(r"\[\s*(\d+) ms\] \[wii \] I slow card: the log sync took", log)]
     during = [t for t in slow if t_start is not None and t_end is not None and t_start < t < t_end]
     if len(during) < 2:
         problems.append(f"{len(during)} slow syncs during the game, expected at least 2: "

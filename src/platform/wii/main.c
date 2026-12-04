@@ -68,6 +68,7 @@
 #define LOG_WRITER_POLL_MS 20
 #define LOG_STEP_WAIT_MS 3000 /* a closing step waits this long for its line */
 #define MAX_SLOW_CARD_MS 2000ul
+#define LOG_SLOW_CARD_MS 50 /* a write or sync this slow is logged (the game would have missed refreshes) */
 #define MAX_STALL_MS 600000ul
 #define SLOW_FRAME 60 /* --test-slow-frame */
 #define MAX_SLOW_MS 1000ul
@@ -202,10 +203,14 @@ static void *log_writer_main(void *arg)
 				usleep(slow_card_ms * 1000);
 			fsync(fileno(log_file));
 			unsynced = false;
-			/* A new line each time: every sync asked is a slow one. */
-			if (slow_card_ms)
-				LW_LOGI(MOD, "test: a log sync %u ms slower", slow_card_ms);
 		}
+		/* The proof that the game no longer waits for the card (#73): this
+		 * line, and no missed refresh at that moment. It also gives the
+		 * next sync something to write. */
+		if (ticks_to_millisecs(gettime() - began) >= LOG_SLOW_CARD_MS)
+			LW_LOGI(MOD, "slow card: the log %s took %u ms, on the log writer thread",
+			        sync ? "sync" : "write",
+			        (unsigned)ticks_to_millisecs(gettime() - began));
 		lw_log_lock();
 		log_card_ticks += gettime() - began;
 		if (sync)
