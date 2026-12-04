@@ -19,12 +19,26 @@
  * (at most MAX_CHANGES lines a port); and at exit, player 1's controllers
  * that were used, with their presses (any button, HOME included). The quit
  * button goes to main.c's exit line (lw_wii_input_quit_reason).
+ *
+ * And for the player's Wii Remote (#75), as it happens:
+ * - why it disconnected (libogc's reason: idle for 5 minutes, its power
+ *   button, the batteries, the signal lost), logged at once, before the
+ *   connection line;
+ * - a moment it could not be read, shorter than the half second a
+ *   connection change needs (core/dropout.h: one line per dropout, a
+ *   summary at exit);
+ * - its battery level: when first known, when it falls 10 points, when it
+ *   becomes critical, and at exit (a status report is asked every
+ *   BATTERY_ASK_MS; libogc keeps the level of the last one).
  */
 #include "platform/wii/wii.h"
+
+#include <stdio.h>
 
 #include <gccore.h>
 #include <wiiuse/wpad.h>
 
+#include "core/dropout.h"
 #include "core/log.h"
 #include "libretro/libretro.h"
 
@@ -38,6 +52,9 @@
 #define GC_PORTS 4
 #define NOT_CONNECTED (-1)
 #define MAX_CHANGES 20     /* log lines a port, against a loose cable */
+#define BATTERY_STEP 10    /* percentage points a fall must reach to be logged */
+#define BATTERY_ASK_MS (5u * 60u * 1000u)
+#define TEST_DROPOUT_AT 120 /* --test-pad-dropout: after this many polls of a connected remote */
 
 static uint16_t state;
 static bool quit;
@@ -54,6 +71,23 @@ struct port {
 };
 
 static struct port remotes[REMOTES], gc_ports[GC_PORTS];
+
+/* Wii Remote 1, the player's: its probe this poll, and its watch (#75). */
+static s32 probe1;
+static u32 type1;
+static struct lw_dropout dropout1;
+static lw_clock_ms_fn clock_ms;
+static bool net_busy;
+static unsigned long polls1;       /* polls with Wii Remote 1 connected */
+static unsigned test_dropout_polls;
+static int battery_logged = -1;    /* percent last logged, or -1 */
+static bool battery_critical;
+static uint32_t battery_asked_ms;
+static unsigned long dropped_reports;
+/* Set by libogc's disconnect callback (not in a context that may log):
+ * the reason, read and logged by the next poll. */
+static volatile int disconnect_reason[REMOTES] = { -1, -1, -1, -1 };
+static void (*remote_power)(s32 chan);
 
 /* Player 1's controllers: buttons last poll, presses so far. */
 static struct {
@@ -220,14 +254,156 @@ static bool settled(struct port *p, int now, const char *name, int number)
 	return true;
 }
 
+static void on_disconnect(s32 chan, u8 reason)
+{
+	if (chan >= 0 && chan < REMOTES)
+		disconnect_reason[chan] = reason;
+	/* With this callback set, libogc no longer calls the power button's:
+	 * passed on, as before. */
+	if (reason == WPAD_DISCON_POWER_OFF && remote_power)
+		remote_power(chan);
+}
+
+static const char *disconnect_text(int reason)
+{
+	switch (reason) {
+	case WPAD_DISCON_TIMEOUT:
+		return "the signal was lost (the Bluetooth link timed out)";
+	case WPAD_DISCON_SYNC_PRESSED:
+		return "its sync button";
+	case WPAD_DISCON_BATTERY_DIED:
+		return "its batteries ran out";
+	case WPAD_DISCON_POWER_OFF:
+		return "its power button";
+	case WPAD_DISCON_IDLE_TIMEOUT:
+		return "turned off by the Wii (no button touched for 5 minutes, to save the "
+		       "batteries; or at exit)";
+	case WPAD_DISCON_AUTH_FAILURE:
+		return "an authentication failure";
+	case WPAD_DISCON_REPEATED_ATTEMPTS:
+		return "repeated attempts";
+	default:
+		return NULL;
+	}
+}
+
+static void log_disconnects(void)
+{
+	int i;
+
+	for (i = 0; i < REMOTES; i++) {
+		int reason = disconnect_reason[i];
+		const char *text;
+
+		if (reason < 0)
+			continue;
+		disconnect_reason[i] = -1;
+		text = disconnect_text(reason);
+		if (text)
+			LW_LOGI(MOD, "Wii Remote %d link closed: %s", i + 1, text);
+		else
+			LW_LOGI(MOD, "Wii Remote %d link closed (reason 0x%02x)", i + 1, reason);
+	}
+}
+
+/* The charge from the raw level of the Wii Remote's status report, by
+ * Dolphin's linear fit of the Wii's HOME menu battery bars
+ * (WiimoteReport.h: charge = level / 255 * 2.46 - 0.013): about 104 is
+ * full; the remote flags itself low below 32 (about 30%). */
+static unsigned battery_percent(u8 level)
+{
+	long p = ((long)level * 24600 / 255 - 130) / 100;
+
+	return p < 0 ? 0 : p > 100 ? 100 : (unsigned)p;
+}
+
+/* Wii Remote 1's battery, while it is connected (see the top). */
+static void watch_battery(void)
+{
+	u8 level = WPAD_BatteryLevel(0);
+	uint32_t now = clock_ms ? clock_ms() : 0;
+	bool critical;
+
+	if (now - battery_asked_ms >= BATTERY_ASK_MS) {
+		battery_asked_ms = now;
+		WPAD_PadStatus(0);
+	}
+	if (level) {
+		unsigned p = battery_percent(level);
+
+		if (battery_logged < 0 || (int)p <= battery_logged - BATTERY_STEP) {
+			LW_LOGI(MOD, "Wii Remote 1 battery: about %u%% (level %u)", p, level);
+			battery_logged = (int)p;
+		}
+	}
+	critical = WPAD_IsBatteryCritical(0);
+	if (critical && !battery_critical)
+		LW_LOGW(MOD, "Wii Remote 1 battery critical: change the batteries");
+	battery_critical = critical;
+}
+
+/* Wii Remote 1 this poll, if it was connected (see core/dropout.h). */
+static void watch_dropouts(int was)
+{
+	const WPADData *d = WPAD_Data(0);
+	char what[LW_DROPOUT_WHAT_BYTES];
+	bool readable = true;
+
+	if (remotes[0].logged != was) { /* disconnected or changed for good */
+		lw_dropout_cancel(&dropout1);
+		if (remotes[0].logged == NOT_CONNECTED) { /* new batteries, maybe: logged again */
+			battery_logged = -1;
+			battery_critical = false;
+		}
+		return;
+	}
+	if (was == NOT_CONNECTED)
+		return;
+	polls1++;
+	if (probe1 != WPAD_ERR_NONE) {
+		readable = false;
+		snprintf(what, sizeof what, "%s",
+		         probe1 == WPAD_ERR_NO_CONTROLLER ? "not connected"
+		         : probe1 == WPAD_ERR_NOT_READY  ? "not ready"
+		                                         : "error");
+	} else if ((int)type1 != was) {
+		readable = false;
+		snprintf(what, sizeof what, "now %s, was %s", expansion_name((int)type1),
+		         expansion_name(was));
+	} else if (d && d->err != WPAD_ERR_NONE) {
+		readable = false;
+		snprintf(what, sizeof what, "data error %d", d->err);
+	}
+	if (test_dropout_polls && polls1 > TEST_DROPOUT_AT &&
+	    polls1 <= TEST_DROPOUT_AT + test_dropout_polls) {
+		readable = false;
+		snprintf(what, sizeof what, "test: not ready");
+	}
+	lw_dropout_poll(&dropout1, readable, what, net_busy, clock_ms ? clock_ms() : 0);
+	if (probe1 == WPAD_ERR_NONE)
+		watch_battery();
+	{
+		s32 dropped = WPAD_DroppedEvents(0);
+
+		if (dropped > 0)
+			dropped_reports += (unsigned long)dropped;
+	}
+}
+
 static void watch_ports(u32 gc_connected)
 {
 	int i;
 
 	for (i = 0; i < REMOTES; i++) {
 		u32 type = 0;
-		int now = WPAD_Probe(i, &type) == WPAD_ERR_NONE ? (int)type : NOT_CONNECTED;
+		s32 probe = WPAD_Probe(i, &type);
+		int now = probe == WPAD_ERR_NONE ? (int)type : NOT_CONNECTED;
 		int was = remotes[i].logged;
+
+		if (i == 0) {
+			probe1 = probe;
+			type1 = type;
+		}
 
 		if (!settled(&remotes[i], now, "Wii Remote", i + 1))
 			continue;
@@ -267,11 +443,14 @@ static void count_presses(size_t which, u32 held)
 	used[which].held = held;
 }
 
-void lw_wii_input_init(void)
+void lw_wii_input_init(lw_clock_ms_fn clock)
 {
 	int i;
 
+	clock_ms = clock;
+	lw_dropout_init(&dropout1, "Wii Remote 1");
 	WPAD_Init();
+	WPAD_SetDisconnectCallback(on_disconnect);
 	PAD_Init();
 	for (i = 0; i < REMOTES; i++)
 		remotes[i].logged = remotes[i].pending = NOT_CONNECTED;
@@ -284,10 +463,14 @@ void lw_wii_input_poll(void *user)
 	u32 remote, gc, gc_connected;
 	unsigned s_remote, s_classic, s_gc;
 
+	int was1 = remotes[0].logged;
+
 	(void)user;
 	WPAD_ScanPads();
 	gc_connected = PAD_ScanPads();
+	log_disconnects();
 	watch_ports(gc_connected);
+	watch_dropouts(was1);
 	remote = WPAD_ButtonsHeld(0);
 	gc = PAD_ButtonsHeld(0);
 	s_remote = apply(remote_sideways, sizeof remote_sideways / sizeof remote_sideways[0], remote);
@@ -352,4 +535,29 @@ void lw_wii_input_report(void)
 	}
 	if (!any)
 		LW_LOGI(MOD, "no controller was used");
+	log_disconnects(); /* one that came after the last poll */
+	if (polls1) {
+		lw_dropout_finish(&dropout1);
+		if (dropped_reports)
+			LW_LOGW(MOD, "Wii Remote 1: %lu reports dropped (libogc's queue was full)",
+			        dropped_reports);
+		if (battery_logged >= 0 || WPAD_BatteryLevel(0))
+			LW_LOGI(MOD, "Wii Remote 1 battery at exit: about %u%% (level %u)",
+			        battery_percent(WPAD_BatteryLevel(0)), WPAD_BatteryLevel(0));
+	}
+}
+
+void lw_wii_input_set_network_busy(bool busy)
+{
+	net_busy = busy;
+}
+
+void lw_wii_input_set_remote_power(void (*cb)(s32 chan))
+{
+	remote_power = cb;
+}
+
+void lw_wii_input_test_dropout(unsigned polls)
+{
+	test_dropout_polls = polls;
 }
