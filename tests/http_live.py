@@ -22,7 +22,25 @@ Run by `make test` (Linux) and `make test-dolphin` (Wii); by hand:
     python3 tests/http_live.py --bin build/linux/test_http_live --out build/test-output/http
     python3 tests/http_live.py --wii build/wii/test_http_live.dol --out build/test-output/http-wii
 
-Python standard library only. Nothing leaves the machine.
+On a real Wii (#55), the server listens on the laptop's address on the
+local network (--host), and the SD card carries the requests, the program
+and the answers (--card, the card's mount point):
+
+    python3 tests/http_live.py --wii build/wii/test_http_live.dol --host 192.168.1.56 \
+        --card /media/$USER/WII --out build/test-output/http-real-wii
+
+It writes luwii-http/requests.txt and the program, as the Homebrew Channel
+app "LuWii - teste rede" (apps/luwii-teste-rede/), to the card (an older
+luwii-http/ is renamed, never deleted), then serves until the card comes
+back mounted with luwii-http/status.txt, and checks everything as for
+Dolphin. Meanwhile: unmount the card, run the app on the Wii, bring the
+card back. The request by name needs a name for the laptop (--name; in
+Dolphin and on Linux, localhost); without one it is left out.
+
+--host alone, with --bin, runs the Linux program against that address.
+
+Python standard library only. Nothing leaves the machine (with --host,
+the local network; with --name, a DNS lookup of that name).
 """
 import argparse
 import json
@@ -40,6 +58,15 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 USER_AGENTS = {"linux": "LuWii/test (Linux) http-live/1", "wii": "LuWii/test (Wii) http-live/1"}
 DOLPHIN_PROFILE = os.path.expanduser("~/.var/app/org.DolphinEmu.dolphin-emu/data/luwii-test")
 DOLPHIN_SECONDS = 90
+CARD_APP = "luwii-teste-rede"  # apps/<this>/ on a real card
+CARD_META = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<app version="1">
+  <name>LuWii - teste rede</name>
+  <coder>LuWii</coder>
+  <short_description>HTTP test against the laptop (#55)</short_description>
+  <long_description>tests/http_live.py: the requests are in sd:/luwii-http/requests.txt; the answers and the log go back there.</long_description>
+</app>
+"""
 POST_BODY = b"r=login2&u=tester&p=fake-password-123&t=fake-token-456"
 JSON_TOKEN = "fake-json-token-789"
 SECRETS = ["fake-password-123", "fake-token-456", JSON_TOKEN]
@@ -60,6 +87,7 @@ seen = []  # (path, headers) of every request the server received
 seen_lock = threading.Lock()
 hang_reached = threading.Event()
 stop_hanging = threading.Event()
+announce = False
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -71,6 +99,9 @@ class Handler(BaseHTTPRequestHandler):
     def record(self, body=b""):
         with seen_lock:
             seen.append((self.command, self.path, dict(self.headers), body))
+        if announce:  # a real Wii: show progress while waiting for the card
+            print("  server: %s %s from %s" % (self.command, self.path.split("?")[0],
+                                                 self.client_address[0]), flush=True)
 
     def send_body(self, status, body, content_type="application/octet-stream"):
         self.send_response(status)
@@ -146,10 +177,10 @@ def secrets_in(log):
     return [s for s in SECRETS if s in log]
 
 
-def free_port():
+def free_port(host):
     """A port with nothing listening (bound, then released)."""
     s = socket.socket()
-    s.bind(("127.0.0.1", 0))
+    s.bind((host, 0))
     port = s.getsockname()[1]
     s.close()
     return port
@@ -177,6 +208,17 @@ def run_wii(dol, out, requests):
     proc = subprocess.run([os.path.join(REPO, "tools", "run-dolphin.sh"), dol, str(DOLPHIN_SECONDS)],
                           capture_output=True, text=True, timeout=DOLPHIN_SECONDS + 60,
                           env=dict(os.environ, LUWII_DOLPHIN_PROFILE=DOLPHIN_PROFILE))
+    status, results, log = read_card(card, out)
+    if "timed out" in proc.stderr:
+        status = "timed out (the program did not end)"
+    elif proc.returncode != 0:
+        status = "Dolphin exited with %d" % proc.returncode
+    return status, results, log
+
+
+def read_card(card, out):
+    """(exit status, result lines, log) left in the luwii-http folder card;
+    the bodies are copied to out."""
     for name in os.listdir(card):
         if name.endswith(".body"):
             shutil.copy(os.path.join(card, name), out)
@@ -186,22 +228,68 @@ def run_wii(dol, out, requests):
         return open(path, errors="replace").read() if os.path.exists(path) else ""
     # The program's own exit status (Dolphin's says nothing about it).
     status = read("status.txt").strip() or "unknown (no status.txt: the program did not end)"
-    if "timed out" in proc.stderr:
-        status = "timed out (the program did not end)"
-    elif proc.returncode != 0:
-        status = "Dolphin exited with %d" % proc.returncode
-    elif status == "0":
+    if status == "0":
         status = 0
     return status, read("results.txt"), read("client.log")
+
+
+def run_real_wii(dol, mount, out, requests, server_url, wait_minutes):
+    """(exit status, result lines, log) of the Wii program on a real Wii:
+    the requests and the program go to the SD card at mount, and the
+    answers come back on it."""
+    card = os.path.join(mount, "luwii-http")
+    if os.path.exists(card):
+        old = card + time.strftime(".old-%Y%m%d-%H%M%S")
+        os.rename(card, old)
+        print("  the card's older luwii-http/ is now %s" % os.path.basename(old))
+    os.makedirs(card)
+    with open(os.path.join(card, "requests.txt"), "w") as f:
+        f.write("\n".join(requests) + "\n")
+    app = os.path.join(mount, "apps", CARD_APP)
+    os.makedirs(app, exist_ok=True)
+    shutil.copy(dol, os.path.join(app, "boot.dol"))
+    with open(os.path.join(app, "meta.xml"), "w") as f:
+        f.write(CARD_META)
+    os.sync()
+    print("Ready. Server at %s, %d requests on the card." % (server_url, len(requests)))
+    print("Unmount the card, put it in the Wii and run 'LuWii - teste rede' from the Homebrew")
+    print("Channel; when it is back in the Homebrew Channel, bring the card back and mount it.")
+    print("Waiting up to %d minutes for %s ..." % (wait_minutes, os.path.join(card, "status.txt")),
+          flush=True)
+    status_path = os.path.join(card, "status.txt")
+    deadline = time.monotonic() + wait_minutes * 60
+    while not os.path.exists(status_path):
+        if time.monotonic() > deadline:
+            return "timed out waiting for the card (no status.txt)", "", ""
+        time.sleep(2)
+    time.sleep(2)  # the mount settling
+    return read_card(card, out)
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     which = ap.add_mutually_exclusive_group(required=True)
     which.add_argument("--bin", help="the Linux test_http_live program")
-    which.add_argument("--wii", help="the Wii test_http_live.dol, run in Dolphin")
+    which.add_argument("--wii", help="the Wii test_http_live.dol, run in Dolphin (or on a real "
+                       "Wii, with --card)")
     ap.add_argument("--out", required=True, help="folder for the bodies and the log")
+    ap.add_argument("--host", default="127.0.0.1",
+                    help="the address the server listens on and the requests use (default "
+                    "127.0.0.1); a real Wii needs this machine's address on the local network")
+    ap.add_argument("--name", help="a name for --host, for the request by name (default: "
+                    "localhost for 127.0.0.1, else that request is left out)")
+    ap.add_argument("--card", help="with --wii: run on a real Wii, through the SD card mounted "
+                    "here, instead of Dolphin")
+    ap.add_argument("--wait-minutes", type=int, default=30,
+                    help="with --card: how long to wait for the card to come back (default 30)")
     opts = ap.parse_args()
+    if opts.card and not opts.wii:
+        ap.error("--card needs --wii")
+    if opts.card and opts.host == "127.0.0.1":
+        ap.error("--card needs --host: the Wii reaches this machine by its address on the network")
+    if opts.card and not os.path.isdir(opts.card):
+        ap.error("--card: %s is not a folder (is the card mounted?)" % opts.card)
+    host_name = opts.name or ("localhost" if opts.host == "127.0.0.1" else None)
     platform = "wii" if opts.wii else "linux"
     user_agent = USER_AGENTS[platform]
     os.makedirs(opts.out, exist_ok=True)
@@ -209,18 +297,21 @@ def main():
         if name.endswith(".body"):
             os.remove(os.path.join(opts.out, name))
 
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    global announce
+    announce = bool(opts.card)
+    host = opts.host
+    server = ThreadingHTTPServer((host, 0), Handler)
     server.daemon_threads = True
     threading.Thread(target=server.serve_forever, daemon=True).start()
     port = server.server_address[1]
-    base = "http://127.0.0.1:%d" % port
-    refused = "http://127.0.0.1:%d/" % free_port()
+    base = "http://%s:%d" % (host, port)
+    refused = "http://%s:%d/" % (host, free_port(host))
 
     # (request argument, expected status or None, expected body or None, expected error)
     cases = [
         ("GET:" + base + "/length", 200, LENGTH_BODY, "ok"),
         # A name: looked up (on the Wii with the retries of core/net_resolve).
-        ("GET:http://localhost:%d/length" % port, 200, LENGTH_BODY, "ok"),
+        ("GET:http://%s:%d/length" % (host_name, port), 200, LENGTH_BODY, "ok"),
         ("GET:" + base + "/chunked", 200, CHUNKED_BODY, "ok"),
         ("GET:" + base + "/close", 200, CLOSE_BODY, "ok"),
         ("GET:" + base + "/slow", 200, SLOW_BODY, "ok"),
@@ -234,11 +325,16 @@ def main():
         # Last: never answered, so stopping the queue must cancel it.
         ("HOLD:" + base + "/hang", None, None, "cancelled"),
     ]
+    if not host_name:
+        cases = [c for c in cases if "/length" not in c[0] or c[0].startswith("GET:" + base)]
 
     started = time.monotonic()
     try:
         requests = [c[0] for c in cases]
-        if opts.wii:
+        if opts.card:
+            status, results, log = run_real_wii(opts.wii, opts.card, opts.out, requests, base,
+                                                opts.wait_minutes)
+        elif opts.wii:
             status, results, log = run_wii(opts.wii, opts.out, requests)
         else:
             status, results, log = run_linux(opts.bin, opts.out, requests)
@@ -249,6 +345,9 @@ def main():
     with open(os.path.join(opts.out, "client.log"), "w") as f:
         f.write(log)
 
+    if opts.card and not results and not log:  # nothing came back: nothing else to check
+        print("http_live: FAILED\n  - %s" % status)
+        return 1
     problems = []
     if status != 0:
         problems.append("test_http_live exited with %s:\n%s" % (status, log[-3000:]))
@@ -310,7 +409,7 @@ def main():
         problems.append("no 'stopped in' line in the log")
     elif int(stopped.group(1)) > 1000:
         problems.append("stopping took %s ms: the held request was not cancelled quickly" % stopped.group(1))
-    if elapsed > (DOLPHIN_SECONDS if opts.wii else 20):
+    if not opts.card and elapsed > (DOLPHIN_SECONDS if opts.wii else 20):
         problems.append("took %.1f s" % elapsed)
 
     # The log: one line per request, and no secret, from the request or the answer.
@@ -331,13 +430,16 @@ def main():
         # The Wii layer's own trace (platform/wii/net.c).
         if not re.search(r"\] I network up: \d+\.\d+\.\d+\.\d+, after \d+ ms", log):
             problems.append("the log does not show the network coming up")
-        if not re.search(r"\] D connect 127\.0\.0\.1 \(127\.0\.0\.1:%d\): connected" % port, log):
+        h = re.escape(host)
+        if not re.search(r"\] D connect %s \(%s:%d\): connected" % (h, h, port), log):
             problems.append("the log does not trace the connections")
-        if not re.search(r"\] D connect localhost \(127\.0\.0\.1:%d\): connected" % port, log):
-            problems.append("the log does not trace the connection to a name")
-        if not re.search(r"\] D localhost resolved \(\d+ ms, \d+ address(es)?\)", log):
-            problems.append("the log does not trace the name lookup")
-        if not re.search(r"\] D connect 127\.0\.0\.1 \(127\.0\.0\.1:\d+\): failed", log):
+        if host_name:
+            n = re.escape(host_name)
+            if not re.search(r"\] D connect %s \(%s:%d\): connected" % (n, h, port), log):
+                problems.append("the log does not trace the connection to a name")
+            if not re.search(r"\] D %s resolved \(\d+ ms, \d+ address(es)?\)" % n, log):
+                problems.append("the log does not trace the name lookup")
+        if not re.search(r"\] D connect %s \(%s:\d+\): failed" % (h, h), log):
             problems.append("the log does not trace the refused connection")
         # "in progress", wait, "already connected": the non-blocking path.
         if not re.search(r": connected \(0\) after \d+ ms, ([2-9]|\d\d+) calls", log):
@@ -349,7 +451,8 @@ def main():
             print("  - " + p)
         print("  log: %s" % os.path.join(opts.out, "client.log"))
         return 1
-    print("http_live: %d requests checked against the local server (%.1f s)" % (len(cases), elapsed))
+    where = "a real Wii" if opts.card else "the local server"
+    print("http_live: %d requests checked against %s (%.1f s)" % (len(cases), where, elapsed))
     return 0
 
 
