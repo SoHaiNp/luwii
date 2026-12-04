@@ -26,7 +26,10 @@ and the acid2 references:
     popup shows;
   - a missed refresh (#67): with one frame made slow on purpose
     (--test-slow-frame), the log has one line for it, at that frame, with
-    the time in the core's part, and the same count as the exit summary.
+    the time in the core's part, and the same count as the exit summary;
+  - a slow card (#73): with every sync of the log made slow on purpose
+    (--test-slow-card), the game misses no refresh (the log is written by a
+    thread of its own), and the log on the card is whole.
 
 Negative controls show the picture checks can fail: one changed pixel in
 the framebuffer, the TV picture compared one block off, and a changed
@@ -66,6 +69,7 @@ FILL_RANGE = (0.5, 1.5)  # of the target, at the end (measured: 1.19 and 1.23); 
 OUR_MODULES = ("wii", "gx", "aud", "pad", "fe", "ra", "net", "http", "pace")
 POWER_CUT_FRAMES = 480  # 8 s: past the first 5 s sync
 SLOW_FRAME, SLOW_MS = 60, 40  # main.c's SLOW_FRAME; 40 ms: 2 or 3 refreshes missed
+SLOW_CARD_FRAMES, SLOW_CARD_MS = 660, 300  # 11 s: two 5 s syncs in the game, 18 refreshes each
 ACH_FRAMES = 240  # 4 s: the unlock (after 60 frames) shows from ~1 s for 4 s
 WII_UA_RE = re.compile(r"^LuWii/\d+\.\d+\.\d+ \(Wii\) gambatte_libretro/[A-Za-z0-9._-]+ "
                        r"rcheevos/\d+\.\d+(\.\d+)?$")
@@ -560,6 +564,44 @@ def run_slow_frame(dol, outdir):
                         f"core {parts[2]} ms of a {pass_ms} ms pass, as the exit summary")
 
 
+def run_slow_card(dol, outdir):
+    """Every sync of the log SLOW_CARD_MS slower (--test-slow-card), as a
+    real card at times (#73): the game must not wait for it."""
+    rom = cheevos_live.ROM
+    base = fresh_card()
+    shutil.copy(rom, os.path.join(base, "roms"))
+    with open(os.path.join(base, "args.txt"), "w") as f:
+        f.write(f"--frames {SLOW_CARD_FRAMES} --test-slow-card {SLOW_CARD_MS}\n")
+    proc, log = run_dolphin(dol)
+    with open(os.path.join(outdir, "slow-card.log"), "w") as f:
+        f.write(log)
+    if proc.returncode != 0 or "timed out" in proc.stderr:
+        return [f"run-dolphin.sh failed ({proc.returncode}) or the program did not exit"]
+    problems = []
+    m = re.search(r"(\d+) refreshes, (\d+) missed", log)
+    if not m:
+        return ["no refresh count in the log"]
+    if int(m.group(2)) != 0:
+        problems.append(f"{m.group(2)} refreshes missed with a slow card: the game waited for it")
+        problems += re.findall(r"\[pace\] I .*", log)
+    t_sound, t_core = log_times(log, "I closing: the sound"), log_times(log, "I closing: the core")
+    if t_sound is None or t_core is None:
+        problems.append("no 'closing:' lines in the log")
+    elif t_core - t_sound < SLOW_CARD_MS:
+        problems.append(f"the closing steps took {t_core - t_sound} ms: they did not wait for "
+                        f"their lines to be synced ({SLOW_CARD_MS} ms each)")
+    problems += ["unexpected: " + n for n in ours_noisy(log)]
+    problems += exit_problems(log, f"--frames {SLOW_CARD_FRAMES} done")
+    card_log = os.path.join(base, "luwii.log")
+    text = open(card_log).read() if os.path.isfile(card_log) else ""
+    for want in ("I started from ", "refreshes, 0 missed", "I closing: the core", "I exit: "):
+        if want not in text:
+            problems.append(f"luwii.log on the card lacks '{want.strip()}'")
+    return problems or (f"every log sync {SLOW_CARD_MS} ms slower: 0 refreshes missed in "
+                        f"{SLOW_CARD_FRAMES} frames, the closing steps still wait for their "
+                        f"lines, the log on the card whole")
+
+
 def run_no_game(dol, outdir):
     base = fresh_card()
     with open(os.path.join(base, "args.txt"), "w") as f:
@@ -600,6 +642,7 @@ def main():
     results.append(("power-cut", run_power_cut(dol, opts.out)))
     results.append(("net-stall", run_net_stall(dol, opts.out)))
     results.append(("slow-frame", run_slow_frame(dol, opts.out)))
+    results.append(("slow-card", run_slow_card(dol, opts.out)))
     failed = 0
     for name, result in results:
         if isinstance(result, str):

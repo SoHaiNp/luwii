@@ -65,8 +65,9 @@ bool lw_http_wii_online(void);
 void lw_http_wii_test_stall(unsigned ms);
 
 /* Installs the log lock (an LWP mutex; lw_log_lock takes it, for code
- * that writes the log's buffered lines itself, as main.c does). Safe to
- * call again; call it before a second thread starts. false (logged) if the
+ * that touches the log's buffered lines itself, as main.c and its log
+ * writer thread do). main.c installs it at start; safe to call again;
+ * call it before a second thread starts. false (logged) if the
  * mutex could not be made: then no thread may log, and start fails. */
 bool lw_wii_log_lock_install(void);
 

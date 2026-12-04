@@ -39,8 +39,8 @@
 
 /* The parts of a pass, in the order the Wii runs them. */
 enum lw_missed_part {
-	LW_MISSED_LOG,          /* the last pass's line, if it missed; the log
-	                         * synced to the card (every 5 s) */
+	LW_MISSED_LOG,          /* the last pass's line, if it missed; on the
+	                         * Wii, asking the writer thread for a sync */
 	LW_MISSED_SERVER,       /* answers from the server delivered */
 	LW_MISSED_CORE,         /* the game's frames */
 	LW_MISSED_ACHIEVEMENTS, /* the achievements checked after each frame */
