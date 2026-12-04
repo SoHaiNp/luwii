@@ -25,8 +25,8 @@ bool lw_wii_video_start(const struct lw_av_info *av, enum lw_pixel_format format
 void lw_wii_video_frame(void *user, const void *pixels, unsigned width, unsigned height,
                         size_t pitch, enum lw_pixel_format format);
 /* Before lw_wii_video_draw, every refresh: moves core/osd's clock and, when
- * the note changed, draws it into its texture. */
-void lw_wii_video_osd(uint32_t now_ms);
+ * the note changed, draws it into its texture (then true). */
+bool lw_wii_video_osd(uint32_t now_ms);
 /* Draws the last frame (whole multiples of its size, centred, black bars)
  * and the note on screen, if any, into the GPU's framebuffer, and waits for
  * the GPU. */
@@ -40,6 +40,11 @@ bool lw_wii_video_screenshot_tv(const char *path);
  * vertical blank. Returns how many blanks passed since the last call (1
  * when on time). */
 unsigned lw_wii_video_show(void);
+/* lw_wii_video_show in two steps, for the main loop to time them: the copy
+ * (shown from the next blank), then the wait. lw_wii_video_wait alone (no
+ * copy) waits for a blank and restarts the count from it. */
+void lw_wii_video_copy(void);
+unsigned lw_wii_video_wait(void);
 /* The scale the picture was drawn at (0 before the first frame). */
 unsigned lw_wii_video_scale(void);
 /* Stops GX drawing and shows text on the screen (libogc's console), for an
