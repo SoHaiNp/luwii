@@ -251,20 +251,21 @@ void lw_wii_video_frame(void *user, const void *pixels, unsigned width, unsigned
 	frame_h = height;
 }
 
-void lw_wii_video_osd(uint32_t now_ms)
+bool lw_wii_video_osd(uint32_t now_ms)
 {
 	if (!lw_osd_update(now_ms) || !osd_tex)
-		return;
+		return false;
 	osd_ready = false; /* never the previous note's picture */
 	if (!lw_osd_layout(rmode->fbWidth, rmode->efbHeight, &osd_box) ||
 	    osd_box.w > osd_max_w || osd_box.h > osd_max_h)
-		return;
+		return false;
 	/* The GPU is done with the texture: lw_wii_video_draw waited for it. */
 	lw_osd_draw(osd_pixels, (size_t)osd_box.w, &osd_box);
 	lw_tile_argb(osd_tex, osd_tex_w, osd_pixels, (unsigned)osd_box.w, (unsigned)osd_box.h,
 	             (size_t)osd_box.w);
 	DCFlushRange(osd_tex, osd_bytes);
 	osd_ready = true;
+	return true;
 }
 
 /* The note over the picture: its texels' alpha (0 or 255) chooses between
@@ -414,21 +415,31 @@ bool lw_wii_video_screenshot_tv(const char *path)
 	return ok;
 }
 
-unsigned lw_wii_video_show(void)
+void lw_wii_video_copy(void)
 {
-	u32 now;
-	unsigned passed;
-
 	GX_CopyDisp(xfb[current_xfb], GX_TRUE); /* and clears the EFB to black */
 	GX_DrawDone();
 	VIDEO_SetNextFramebuffer(xfb[current_xfb]);
 	VIDEO_Flush();
+	current_xfb ^= 1; /* the one just filled is on screen from the next blank */
+}
+
+unsigned lw_wii_video_wait(void)
+{
+	u32 now;
+	unsigned passed;
+
 	VIDEO_WaitVSync();
-	current_xfb ^= 1;
 	now = retraces;
 	passed = now - last_retrace;
 	last_retrace = now;
 	return passed;
+}
+
+unsigned lw_wii_video_show(void)
+{
+	lw_wii_video_copy();
+	return lw_wii_video_wait();
 }
 
 void lw_wii_video_text(void)

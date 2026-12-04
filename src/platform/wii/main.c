@@ -25,7 +25,7 @@
  * controller, or the console's Reset button: back to the loader. The
  * console's Power button (or a Wii Remote's) turns the Wii off.
  */
-/* newlib: fileno and fsync with -std=c99. */
+/* newlib: fileno, fsync and usleep with -std=c99. */
 #define _DEFAULT_SOURCE
 #include "platform/wii/wii.h"
 
@@ -47,6 +47,7 @@
 #include "core/frame_hash.h"
 #include "core/frontend.h"
 #include "core/log.h"
+#include "core/missed.h"
 #include "platform/common/cli.h"
 #include "platform/wii/args.h"
 #include "platform/wii/log_rotate.h"
@@ -62,6 +63,8 @@
 #define LOG_KEEP 5 /* luwii.log and luwii.1.log to luwii.4.log */
 #define LOG_SYNC_MS 5000 /* new lines reach the card at least this often */
 #define MAX_STALL_MS 600000ul
+#define SLOW_FRAME 60 /* --test-slow-frame */
+#define MAX_SLOW_MS 1000ul
 
 static u64 t0;
 static FILE *log_file;
@@ -102,11 +105,17 @@ static uint32_t log_synced_ms;
  * (core/log.c), and log_flush takes it, since another thread (the network
  * worker, platform/wii/net.c) may be adding lines meanwhile. */
 static bool log_unsynced;
+/* Time spent writing lines to the card, by any thread, since the main loop
+ * last took it (core/missed.h's "card writes"); under the log lock. */
+static u64 log_card_ticks;
 
 static void log_flush_locked(bool sync)
 {
+	u64 began;
+
 	if (!log_file)
 		return;
+	began = gettime();
 	if (log_used) {
 		fwrite(log_buffer, 1, log_used, log_file);
 		fflush(log_file);
@@ -118,6 +127,30 @@ static void log_flush_locked(bool sync)
 		log_unsynced = false;
 		log_synced_ms = clock_ms();
 	}
+	log_card_ticks += gettime() - began;
+}
+
+static uint32_t take_card_us(void)
+{
+	u64 ticks;
+
+	lw_log_lock();
+	ticks = log_card_ticks;
+	log_card_ticks = 0;
+	lw_log_unlock();
+	return (uint32_t)ticks_to_microsecs(ticks);
+}
+
+/* The main loop's stopwatch: microseconds since the last lap. */
+static u64 lap_mark;
+
+static uint32_t lap_us(void)
+{
+	u64 now = gettime();
+	uint32_t us = (uint32_t)ticks_to_microsecs(now - lap_mark);
+
+	lap_mark = now;
+	return us;
 }
 
 static void log_flush(void)
@@ -371,7 +404,9 @@ static const char usage_text[] =
 	"                      and what the TV got as FILE.tv.ppm\n"
 	"  --test-net-stall MS the first name lookup hangs MS ms\n"
 	"  --test-power-cut    with --frames: turn the Wii off after the last frame,\n"
-	"                      the log not closed (as a Wii forced off)\n";
+	"                      the log not closed (as a Wii forced off)\n"
+	"  --test-slow-frame MS  with --frames: frame 60 takes MS ms longer (a\n"
+	"                      missed refresh, logged with its parts)\n";
 
 int main(int argc, char **argv)
 {
@@ -385,18 +420,21 @@ int main(int argc, char **argv)
 	struct lw_core_info info;
 	struct lw_av_info av;
 	struct lw_pace pace;
+	struct lw_missed missed;
 	const char *base, *rom = NULL, *shot = NULL, *log_spec = NULL, *ra_host = NULL;
 	unsigned long max_frames = 0, frame = 0, late = 0, refreshes = 0, skipped = 0;
 	unsigned passed = 1;
 	bool core_debug = false, wait = true, audio_ok, use_ra = true, ra_on = false;
 	bool power_cut = false, stall = false;
+	unsigned long slow_ms = 0;
 	char *args_text;
 	void *data = NULL;
 	size_t size = 0;
-	u64 start, end = 0;
+	u64 start, end = 0, pass_start;
 	int status = 1;
 
 	t0 = gettime();
+	lw_missed_init(&missed);
 	video_ok = lw_wii_video_init();
 	lw_wii_input_init();
 	SYS_SetResetCallback(on_reset);
@@ -501,6 +539,11 @@ int main(int argc, char **argv)
 			}
 			lw_http_wii_test_stall((unsigned)ms);
 			stall = true;
+		} else if (strcmp(arg, "--test-slow-frame") == 0) {
+			if (!lw_cli_parse_count(val, MAX_SLOW_MS, &slow_ms) || slow_ms == 0) {
+				show_error(wait, "Bad --test-slow-frame.");
+				goto out_log;
+			}
 		} else {
 			LW_LOGE(MOD, "unknown argument %s", arg);
 			LW_LOGI(MOD, "%s", usage_text);
@@ -508,8 +551,8 @@ int main(int argc, char **argv)
 			goto out_log;
 		}
 	}
-	if ((power_cut || stall) && !max_frames) {
-		show_error(wait, "--test-power-cut and --test-net-stall need --frames.");
+	if ((power_cut || stall || slow_ms) && !max_frames) {
+		show_error(wait, "--test-power-cut, --test-net-stall and --test-slow-frame need --frames.");
 		goto out_log;
 	}
 	if (shot && !max_frames) {
@@ -569,23 +612,40 @@ int main(int argc, char **argv)
 	log_memory("with the game loaded");
 	log_flush();
 
-	start = gettime();
+	/* Each pass of the loop is timed in parts, for core/missed.h: a pass
+	 * that misses a refresh is logged with them. The count starts at a
+	 * refresh: the time taken to start (the game loaded, the log synced)
+	 * shows no game picture, so it is no stutter. */
+	lw_wii_video_wait();
+	start = pass_start = lap_mark = gettime();
+	(void)take_card_us(); /* the writes until now are no pass's */
 	while (!reset_pressed && !power_pressed) {
 		unsigned n = lw_pace_frames(&pace, passed), k;
 
 		for (k = 0; k < n && !(max_frames && frame == max_frames); k++) {
+			/* With the frame handed to the backend (the texture filled). */
 			lw_frontend_run_frame();
-			if (ra_on)
+			if (slow_ms && frame + 1 == SLOW_FRAME)
+				usleep((useconds_t)(slow_ms * 1000));
+			lw_missed_add(&missed, LW_MISSED_CORE, lap_us());
+			if (ra_on) {
 				lw_cheevos_do_frame();
+				lw_missed_add(&missed, LW_MISSED_ACHIEVEMENTS, lap_us());
+			}
 			frame++;
 		}
+		lw_missed_frames(&missed, k);
 		skipped += n > 1 ? n - 1 : 0;
 		if (lw_wii_input_quit())
 			break;
 		if (audio_ok)
 			lw_wii_audio_update(&pace);
-		lw_wii_video_osd(clock_ms());
+		lw_missed_add(&missed, LW_MISSED_SOUND, lap_us());
+		if (lw_wii_video_osd(clock_ms()))
+			lw_missed_mark(&missed, LW_MISSED_NEW_POPUP);
+		lw_missed_add(&missed, LW_MISSED_POPUP, lap_us());
 		lw_wii_video_draw();
+		lw_missed_add(&missed, LW_MISSED_DRAW, lap_us());
 		if (max_frames && frame == max_frames) {
 			if (power_cut) /* nothing closed, nothing more written */
 				SYS_ResetSystem(SYS_POWEROFF, 0, 0);
@@ -627,15 +687,34 @@ int main(int argc, char **argv)
 			}
 			break;
 		}
-		passed = lw_wii_video_show();
+		lw_wii_video_copy();
+		lw_missed_add(&missed, LW_MISSED_COPY, lap_us());
+		if (ra_on && lw_cheevos_busy())
+			lw_missed_mark(&missed, LW_MISSED_NETWORK);
+		{
+			uint32_t pass_us = (uint32_t)ticks_to_microsecs(lap_mark - pass_start);
+
+			passed = lw_wii_video_wait();
+			/* The next pass starts at the refresh: what follows is its
+			 * time (its "log" part), the last one's line included. */
+			pass_start = lap_mark = gettime();
+			lw_missed_card(&missed, take_card_us());
+			lw_missed_end(&missed, passed, pass_us, clock_ms(), frame);
+		}
 		/* Right after the picture went out: the most time before the next. */
 		if (clock_ms() - log_synced_ms >= LOG_SYNC_MS)
 			log_flush();
-		if (ra_on)
+		lw_missed_add(&missed, LW_MISSED_LOG, lap_us());
+		if (ra_on) {
+			if (lw_cheevos_busy()) /* answered now: not busy at the end */
+				lw_missed_mark(&missed, LW_MISSED_NETWORK);
 			lw_cheevos_poll(); /* between frames: answers from the server */
+		}
+		lw_missed_add(&missed, LW_MISSED_SERVER, lap_us());
 		refreshes += passed;
 		late += passed > 1 ? passed - 1 : 0;
 	}
+	lw_missed_finish(&missed);
 	{
 		double secs = (double)ticks_to_microsecs((end ? end : gettime()) - start) / 1e6;
 
@@ -647,6 +726,7 @@ int main(int argc, char **argv)
 		snprintf(exit_note, sizeof exit_note, "%s", quit_button());
 	status = 0;
 out:
+	lw_missed_finish(&missed); /* if a --frames failure skipped it above */
 	/* Each step on the card before it runs: if one hangs, the log says
 	 * which. */
 	closing_step("the sound");

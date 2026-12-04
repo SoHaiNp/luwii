@@ -118,7 +118,8 @@ SDL2_LIBS   := $(shell pkg-config --libs sdl2 2>/dev/null)
 
 UNIT_TESTS := $(OUT)/test_audio_ring $(OUT)/test_log $(OUT)/test_http $(OUT)/test_http_client \
               $(OUT)/test_pace $(OUT)/test_tile $(OUT)/test_args $(OUT)/test_cc_resampler \
-              $(OUT)/test_net_resolve $(OUT)/test_cheevos_account $(OUT)/test_log_rotate
+              $(OUT)/test_net_resolve $(OUT)/test_cheevos_account $(OUT)/test_log_rotate \
+              $(OUT)/test_missed
 
 # Files of ours that tools/build-core.sh copies over the core's own (see
 # cores/overrides/), and the submodule's checked-out commit: the core is
@@ -165,6 +166,10 @@ $(OUT)/test_osd: $(OUT)/obj/tests/unit/test_osd.o $(OUT)/obj/src/core/osd.o $(OU
 
 $(OUT)/test_pace: $(OUT)/obj/tests/unit/test_pace.o $(OUT)/obj/src/core/pace.o
 	$(CC) $(LINK_FLAGS) -o $@ $^ -lm
+
+$(OUT)/test_missed: $(OUT)/obj/tests/unit/test_missed.o $(OUT)/obj/src/core/missed.o \
+  $(OUT)/obj/src/core/log.o
+	$(CC) $(LINK_FLAGS) -o $@ $^
 
 $(OUT)/test_cheevos_account: $(OUT)/obj/tests/unit/test_cheevos_account.o \
   $(OUT)/obj/src/core/cheevos_account.o

@@ -23,7 +23,10 @@ and the acid2 references:
     popup is in the framebuffer, pixel for pixel as test_osd draws it
     (tests/osd/unlock-test-640x480.ppm), and no secret is in the logs.
     Without an account (the acid2 cases), the network never starts and no
-    popup shows.
+    popup shows;
+  - a missed refresh (#67): with one frame made slow on purpose
+    (--test-slow-frame), the log has one line for it, at that frame, with
+    the time in the core's part, and the same count as the exit summary.
 
 Negative controls show the picture checks can fail: one changed pixel in
 the framebuffer, the TV picture compared one block off, and a changed
@@ -60,8 +63,9 @@ FRAMES = 300
 DOLPHIN_SECONDS = 120
 TV_TOLERANCE = 12  # per channel: YUV 4:2:2 and back loses a little
 FILL_RANGE = (0.5, 1.5)  # of the target, at the end (measured: 1.19 and 1.23); gross errors only
-OUR_MODULES = ("wii", "gx", "aud", "pad", "fe", "ra", "net", "http")
+OUR_MODULES = ("wii", "gx", "aud", "pad", "fe", "ra", "net", "http", "pace")
 POWER_CUT_FRAMES = 480  # 8 s: past the first 5 s sync
+SLOW_FRAME, SLOW_MS = 60, 40  # main.c's SLOW_FRAME; 40 ms: 2 or 3 refreshes missed
 ACH_FRAMES = 240  # 4 s: the unlock (after 60 frames) shows from ~1 s for 4 s
 WII_UA_RE = re.compile(r"^LuWii/\d+\.\d+\.\d+ \(Wii\) gambatte_libretro/[A-Za-z0-9._-]+ "
                        r"rcheevos/\d+\.\d+(\.\d+)?$")
@@ -507,6 +511,55 @@ def run_net_stall(dol, outdir):
                         "saying what it was doing; the exit goes on")
 
 
+def run_slow_frame(dol, outdir):
+    """One frame made SLOW_MS longer (--test-slow-frame): its pass misses
+    refreshes, and core/missed.c logs it with its parts (#67)."""
+    rom = cheevos_live.ROM
+    base = fresh_card()
+    shutil.copy(rom, os.path.join(base, "roms"))
+    with open(os.path.join(base, "args.txt"), "w") as f:
+        f.write(f"--frames 120 --test-slow-frame {SLOW_MS}\n")
+    proc, log = run_dolphin(dol)
+    with open(os.path.join(outdir, "slow-frame.log"), "w") as f:
+        f.write(log)
+    if proc.returncode != 0 or "timed out" in proc.stderr:
+        return [f"run-dolphin.sh failed ({proc.returncode}) or the program did not exit"]
+    problems = []
+    lines = re.findall(r"\[pace\] I (missed .*)", log)
+    m = re.search(r"(\d+) refreshes, (\d+) missed", log)
+    if not m:
+        return ["no refresh count in the log"]
+    total = int(m.group(2))
+    if len(lines) != 1:
+        return [f"{len(lines)} 'missed' lines, expected 1 (the slow frame):"] + lines
+    d = re.match(r"missed (\d+) refresh(?:es)? at [\d.]+ s, frame (\d+): pass ([\d.]+) ms = "
+                 r"log ([\d.]+), server ([\d.]+), core ([\d.]+), achievements ([\d.]+), "
+                 r"sound ([\d.]+), popup ([\d.]+), draw ([\d.]+), copy ([\d.]+); "
+                 r"card writes ([\d.]+); (\d+) frames?$", lines[0])
+    if not d:
+        return [f"the line is not as expected: {lines[0]}"]
+    missed, frame, pass_ms = int(d.group(1)), int(d.group(2)), float(d.group(3))
+    parts = [float(d.group(i)) for i in range(4, 12)]
+    if not 2 <= missed <= 3:
+        problems.append(f"{missed} refreshes missed for {SLOW_MS} ms more, expected 2 or 3")
+    if missed != total:
+        problems.append(f"the line says {missed} missed, the exit summary {total}")
+    if frame != SLOW_FRAME:
+        problems.append(f"at frame {frame}, expected {SLOW_FRAME}")
+    if parts[2] < SLOW_MS:
+        problems.append(f"core {parts[2]} ms, expected at least {SLOW_MS}")
+    if not pass_ms - 1 <= sum(parts) <= pass_ms + 1:
+        problems.append(f"the parts add up to {sum(parts):.1f} ms, the pass is {pass_ms}")
+    if int(d.group(13)) != 1:
+        problems.append(f"{d.group(13)} frames in the pass, expected 1")
+    problems += ["unexpected: " + n for n in ours_noisy(log)]
+    card_log = os.path.join(base, "luwii.log")
+    if not os.path.isfile(card_log) or lines[0] not in open(card_log).read():
+        problems.append("luwii.log on the card lacks the line")
+    return problems or (f"a frame {SLOW_MS} ms slow: one line, {missed} missed at frame {frame}, "
+                        f"core {parts[2]} ms of a {pass_ms} ms pass, as the exit summary")
+
+
 def run_no_game(dol, outdir):
     base = fresh_card()
     with open(os.path.join(base, "args.txt"), "w") as f:
@@ -546,6 +599,7 @@ def main():
     results.append(("achievements", run_achievements(dol, opts.out)))
     results.append(("power-cut", run_power_cut(dol, opts.out)))
     results.append(("net-stall", run_net_stall(dol, opts.out)))
+    results.append(("slow-frame", run_slow_frame(dol, opts.out)))
     failed = 0
     for name, result in results:
         if isinstance(result, str):
