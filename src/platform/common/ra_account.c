@@ -5,6 +5,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -26,6 +27,11 @@
 
 static struct lw_http_posix http;
 static bool started;
+/* The achievements' loader thread (core/cheevos.h). */
+static pthread_mutex_t loader_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_t loader_thread;
+static void (*loader_fn)(void *arg);
+static void *loader_arg;
 static char account_path[1024];
 static bool token_saved;
 
@@ -221,6 +227,39 @@ static void save_token(void *user, const char *username, const char *token)
 	}
 }
 
+static void loader_lock(void *user)
+{
+	(void)user;
+	pthread_mutex_lock(&loader_mutex);
+}
+
+static void loader_unlock(void *user)
+{
+	(void)user;
+	pthread_mutex_unlock(&loader_mutex);
+}
+
+static void *loader_entry(void *unused)
+{
+	(void)unused;
+	loader_fn(loader_arg);
+	return NULL;
+}
+
+static bool loader_start(void *user, void (*fn)(void *arg), void *arg)
+{
+	(void)user;
+	loader_fn = fn;
+	loader_arg = arg;
+	return pthread_create(&loader_thread, NULL, loader_entry, NULL) == 0;
+}
+
+static void loader_join(void *user)
+{
+	(void)user;
+	pthread_join(loader_thread, NULL);
+}
+
 static bool start_http(const char *platform)
 {
 	struct lw_http_config config;
@@ -295,6 +334,8 @@ bool lw_ra_start(const struct lw_ra_options *opts, const char *platform)
 	char user[USER_MAX], token[TOKEN_MAX];
 	const char *path = path_or_default(opts->account);
 	struct lw_cheevos_hooks hooks;
+	const struct lw_cheevos_threads threads = { NULL, loader_lock, loader_unlock, loader_start,
+	                                            loader_join };
 
 	if (!path) {
 		LW_LOGW(MOD, "no account file (HOME is not set): achievements off");
@@ -310,6 +351,8 @@ bool lw_ra_start(const struct lw_ra_options *opts, const char *platform)
 		lw_ra_stop(0);
 		return false;
 	}
+	/* After start_http: it installs the log lock the loader needs. */
+	lw_cheevos_attach_threads(&threads);
 	lw_cheevos_login_token(user, token); /* rc_client keeps its own copy */
 	wipe(token, sizeof token);
 	return true;

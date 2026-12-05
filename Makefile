@@ -102,10 +102,12 @@ CORE_LIBS := $(LINUX_LIB) $(LINUX_COMMON_LIB)
 
 # rcheevos (third_party/rcheevos, pinned release): built with its own
 # flags (gnu99 for strdup and strcasecmp; no project warnings), without
-# the disc, encrypted and zip hashers that no core here needs.
+# the disc, encrypted and zip hashers that no core here needs. With its
+# lock (pthreads on Linux, LWP on the Wii): a game's set is built on a
+# thread of its own (#87).
 RC_DIR    := third_party/rcheevos
 RC_DEFS   := -DRC_CLIENT_SUPPORTS_HASH -DRC_HASH_NO_DISC -DRC_HASH_NO_ENCRYPTED \
-             -DRC_HASH_NO_ZIP -DRC_NO_THREADS
+             -DRC_HASH_NO_ZIP
 RC_INC    := -isystem $(RC_DIR)/include -isystem $(RC_DIR)/src -isystem third_party/libretro
 RC_SRC    := $(wildcard $(RC_DIR)/src/*.c $(RC_DIR)/src/rapi/*.c $(RC_DIR)/src/rcheevos/*.c) \
              $(RC_DIR)/src/rhash/hash.c $(RC_DIR)/src/rhash/hash_rom.c $(RC_DIR)/src/rhash/md5.c
@@ -266,6 +268,15 @@ WII_CC    := $(DEVKITPPC)/bin/powerpc-eabi-gcc
 WII_CXX   := $(DEVKITPPC)/bin/powerpc-eabi-g++
 WII_AR    := $(DEVKITPPC)/bin/powerpc-eabi-ar
 WII_FLAGS := -DGEKKO -mrvl -mcpu=750 -meabi -mhard-float
+# As FLAGS_STAMP, for the Wii objects: without it, changing RC_DEFS (#87
+# dropped RC_NO_THREADS) left rcheevos built with the old flags.
+WII_FLAGS_STAMP := build/wii/.flags
+WII_FLAGS_NOW   := $(strip $(WII_FLAGS) $(RC_DEFS) $(CPPFLAGS) $(BASE_CFLAGS))
+WII_FLAGS_OLD   := $(if $(wildcard $(WII_FLAGS_STAMP)),[$(strip $(file < $(WII_FLAGS_STAMP)))],missing)
+ifneq ([$(WII_FLAGS_NOW)],$(WII_FLAGS_OLD))
+$(shell mkdir -p build/wii)
+$(file > $(WII_FLAGS_STAMP),$(WII_FLAGS_NOW))
+endif
 WII_OBJ   := $(patsubst %.c,build/wii/obj/%.o,$(CORE_SRC))
 WII_RC_OBJ := $(patsubst %.c,build/wii/obj/%.o,$(RC_SRC))
 # The platform: src/platform/wii (the network, net.c, included) and the
@@ -366,13 +377,13 @@ test-dolphin: $(LINUX_BIN)
 	python3 tests/dolphin.py --dol $(WII_DOL) --runner $(LINUX_BIN) --out $(TEST_OUT)/dolphin
 	python3 tests/http_live.py --wii $(WII_HTTP_TEST) --out $(TEST_OUT)/http-wii
 
-build/wii/obj/$(RC_DIR)/%.o: $(RC_DIR)/%.c
+build/wii/obj/$(RC_DIR)/%.o: $(RC_DIR)/%.c $(WII_FLAGS_STAMP)
 	@test -n "$(DEVKITPPC)" || { echo "DEVKITPPC is not set (use: tools/build.sh . core-wii)" >&2; exit 1; }
 	@mkdir -p $(dir $@)
-	$(WII_CC) $(WII_FLAGS) $(RC_DEFS) -I$(RC_DIR)/include -isystem third_party/libretro -MMD -MP \
-	  -std=gnu99 -O2 -g -w -c $< -o $@
+	$(WII_CC) $(WII_FLAGS) $(RC_DEFS) -I$(RC_DIR)/include -isystem third_party/libretro \
+	  -isystem $(DEVKITPRO)/libogc/include -MMD -MP -std=gnu99 -O2 -g -w -c $< -o $@
 
-build/wii/obj/%.o: %.c
+build/wii/obj/%.o: %.c $(WII_FLAGS_STAMP)
 	@test -n "$(DEVKITPPC)" || { echo "DEVKITPPC is not set (use: tools/build.sh . core-wii)" >&2; exit 1; }
 	@mkdir -p $(dir $@)
 	$(WII_CC) $(WII_FLAGS) $(CPPFLAGS) $(BASE_CFLAGS) -c $< -o $@

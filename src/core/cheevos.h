@@ -6,11 +6,12 @@
  * Casual (softcore) only: hardcore stays off until RetroAchievements
  * approves this client.
  *
- * Main thread only. Order:
+ * Main thread only (the loader thread below is this module's own). Order:
  *
  *   lw_cheevos_init(host, hooks)
  *   lw_cheevos_user_agent(...)           to start the HTTP queue with it
  *   lw_cheevos_attach_http(queue)
+ *   lw_cheevos_attach_threads(threads)   optional, see below
  *   lw_cheevos_login_token(user, token)  or lw_cheevos_login_password
  *   lw_cheevos_load_game(path, data, size), after lw_frontend_load
  *   (one game per session for now: there is no unload yet, so deinit
@@ -20,6 +21,17 @@
  *   lw_cheevos_busy() to wait for pending requests (an unlock) before exit
  *   stop the HTTP worker (it delivers the cancelled answers), then
  *   lw_cheevos_deinit()
+ *
+ * The loader thread (#87): building a game's achievement set from the
+ * server's answer (every achievement, leaderboard and the rich presence
+ * script parsed into rc_client's runtime) takes ~0.5 s on the Wii for a big
+ * set. With threads attached, that answer (if 4 KB or more) is handed to a
+ * thread of its own, below the game's priority, and only the short final
+ * step (the addresses checked, the set made live) runs on the main thread,
+ * from lw_cheevos_do_frame or lw_cheevos_idle. Meanwhile, requests rc_client
+ * asks for and the load's result wait for lw_cheevos_poll on the main
+ * thread. Without threads, the set is built on the main thread, in
+ * lw_cheevos_poll, as before.
  *
  * Secrets: never logged. The password goes to the server once (plain
  * HTTP: see README) and is not kept by this module, though copies may stay
@@ -72,6 +84,22 @@ struct lw_cheevos_hooks {
 	void (*save_token)(void *user, const char *username, const char *token);
 };
 
+/* What the platform supplies for the loader thread. */
+struct lw_cheevos_threads {
+	void *user;
+	/* A lock for what the main thread and the loader share; never nested,
+	 * held only for a moment. */
+	void (*lock)(void *user);
+	void (*unlock)(void *user);
+	/* Runs fn(arg) on a new thread, below the main thread and the threads
+	 * that write to the card in priority (it only gets the time they leave
+	 * idle). false if the thread cannot be made: the set is then built on
+	 * the main thread. One thread at a time: join comes before the next. */
+	bool (*start)(void *user, void (*fn)(void *arg), void *arg);
+	/* Waits for that thread to return. */
+	void (*join)(void *user);
+};
+
 /* host: NULL for LW_CHEEVOS_DEFAULT_HOST; "http://host[:port]" only. */
 bool lw_cheevos_init(const char *host, const struct lw_cheevos_hooks *hooks);
 
@@ -83,6 +111,15 @@ size_t lw_cheevos_user_agent(char *buf, size_t cap, const char *platform);
 /* The queue every request goes through. It must outlive lw_cheevos_deinit
  * (stopped before it, so that its answers are delivered first). */
 void lw_cheevos_attach_http(struct lw_http_queue *queue);
+
+/* After lw_cheevos_init, before lw_cheevos_load_game: builds the sets on a
+ * thread of their own. Logging from it needs lw_log_set_lock first: without
+ * a log lock, the set is still built on the main thread. t is copied. */
+void lw_cheevos_attach_threads(const struct lw_cheevos_threads *t);
+
+/* Tests: the loader thread works ms more (a busy wait, as a bigger set
+ * would) before building the set. */
+void lw_cheevos_test_slow_set(unsigned ms);
 
 void lw_cheevos_login_token(const char *username, const char *token);
 void lw_cheevos_login_password(const char *username, const char *password);
@@ -96,7 +133,9 @@ void lw_cheevos_load_game(const char *path, const void *data, size_t size);
  * timers (rc_client_idle). Usually only memory reads and comparisons, but
  * it allocates and logs when an achievement is earned, when a failed
  * unlock is retried and for the presence ping every ~2 minutes (rc_client
- * builds those requests); the requests themselves never wait here. */
+ * builds those requests), and once per game it makes the built set live
+ * (its addresses checked against the core's memory); the requests
+ * themselves never wait here. */
 void lw_cheevos_do_frame(void);
 
 /* Between frames: delivers finished requests (and refused ones) and
@@ -108,9 +147,17 @@ void lw_cheevos_idle(void);
 
 enum lw_cheevos_state lw_cheevos_state(void);
 /* true while a request is in the queue or waiting to be reported, or an
- * unlock failed and waits for its retry (offline). */
+ * unlock failed and waits for its retry (offline): the network is in use.
+ * Not the loader thread: for the "network busy" marks of the logs. */
+bool lw_cheevos_network_busy(void);
+/* true while a request is in the queue or waiting to be reported, an
+ * unlock failed and waits for its retry (offline), or the loader thread is
+ * building a set (deinit would wait for it). */
 bool lw_cheevos_busy(void);
 
+/* Waits for the loader thread first, if it is still building a set (it
+ * cannot be interrupted: no time limit; ~0.5 s of CPU on the Wii for a big
+ * set, longer only with lw_cheevos_test_slow_set). */
 void lw_cheevos_deinit(void);
 
 #endif

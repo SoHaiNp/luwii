@@ -29,7 +29,13 @@ Cases:
     screenshot, pixel for pixel as drawn by test_osd (tests/osd), and no
     popup with --no-achievements;
   - an unknown game, a refused token and an unreachable server: the game
-    still runs, achievements off.
+    still runs, achievements off;
+  - a big set (#87): hundreds of made-up achievements, leaderboards and a
+    long rich presence script, built on the loader thread; the two that
+    hold are still earned;
+  - leaving while the loader thread still builds the set
+    (--test-slow-set): the exit waits for it and ends cleanly (under
+    `make SANITIZE=1 test`, also without a leak).
 Every request must carry our User-Agent; no log shows the password or the
 token. HOME and XDG_CONFIG_HOME point into the output folder, so a real
 stored account is never used. Nothing leaves the machine.
@@ -66,6 +72,12 @@ ACH_NEVER = 222  # never true: the same byte compared with 'E'
 ACH_WIDE = 333   # "DMG-" read as 16 and 32 bits, little-endian: true
 ACH_SWAPPED = 444  # the same 16 bits byte-swapped: never true
 MANY = list(range(1000, 1020))  # earned together, in "many" mode
+# The big set (#87): made up, as large as a big real set (~80 KB) or more,
+# meaning nothing. None of them can trigger: each starts with a condition
+# false for dmg-acid2 (its title's first byte is 'D', not 0).
+BIG_ACHIEVEMENTS = 300
+BIG_LEADERBOARDS = 30
+BIG_FIRST_ID = 5000
 UA_RE = re.compile(r"^LuWii/\d+\.\d+\.\d+ \(Linux\) gambatte_libretro/[A-Za-z0-9._-]+ "
                    r"rcheevos/\d+\.\d+(\.\d+)?$")
 
@@ -82,12 +94,66 @@ def achievement(ach_id, title, memaddr):
             "RarityHardcore": 25.0}
 
 
-def game_set(md5, many=False):
+def big_memaddr(i):
+    """A made-up condition list of many kinds (comparisons, deltas, hit
+    counts, resets, pauses, 16-bit reads, alternative groups)."""
+    def addr(k):
+        return 0xC000 + (i * 37 + k * 101) % 0x2000
+    core = ["0xH0134=0"]
+    for k in range(10):
+        a = addr(k)
+        kind = (i + k) % 5
+        if kind == 0:
+            core.append("0xH%04x=%d" % (a, (i + k) % 256))
+        elif kind == 1:
+            core.append("d0xH%04x<0xH%04x" % (a, a))
+        elif kind == 2:
+            core.append("0xH%04x>%d.%d." % (a, k, k + 2))
+        elif kind == 3:
+            core.append("R:0x %04x=%d" % (a, (i * k) % 65536))
+        else:
+            core.append("P:0xH%04x!=%d" % (a, k))
+    alts = ["0xH%04x=%d_0xH%04x<%d" % (addr(20 + j), j, addr(30 + j), j + 9) for j in range(3)]
+    return "_".join(core) + "".join("S" + alt for alt in alts)
+
+
+def big_rich_presence():
+    """A long made-up rich presence script: lookups, a format and many
+    conditional display lines."""
+    lines = []
+    for t in range(4):
+        lines.append("Lookup:Table%d" % t)
+        lines += ["0x%02x=Made-up name %d of table %d" % (v, v, t) for v in range(120)]
+        lines.append("")
+    lines += ["Format:Count", "FormatType=VALUE", "", "Display:"]
+    for d in range(150):
+        lines.append("?0xH0134=0_0xH%04x=%d?Made-up line %d: @Table%d(0xH%04x), @Count(0x %04x)"
+                     % (0xC000 + d * 13, d % 256, d, d % 4, 0xC100 + d, 0xC200 + 2 * d))
+    lines.append("Made-up default: @Table0(0xHC000)")
+    return "\n".join(lines)
+
+
+def big_extra():
+    achievements = [achievement(BIG_FIRST_ID + i, "Big %d" % i, big_memaddr(i))
+                    for i in range(BIG_ACHIEVEMENTS)]
+    leaderboards = [{"ID": 70000 + j, "Title": "Board %d" % j, "Description": "Made up",
+                     "Mem": "STA:0xH0134=0_0xH%04x=1::CAN:0xH%04x=2::SUB:0xH%04x=3::VAL:0x %04x*2_0xH%04x"
+                            % (0xC300 + j, 0xC400 + j, 0xC500 + j, 0xC600 + 2 * j, 0xC700 + j),
+                     "Format": "VALUE", "LowerIsBetter": False, "Hidden": False}
+                    for j in range(BIG_LEADERBOARDS)]
+    return achievements, leaderboards, big_rich_presence()
+
+
+def game_set(md5, many=False, big=False):
     extra = [achievement(i, "Many %d" % i, "0xH0134=68_0xH0000=0xH0000.60.") for i in MANY] if many else []
+    boards, presence = [], ""
+    if big:
+        more, boards, presence = big_extra()
+        extra += more
     return {
         "Success": True, "GameId": GAME_ID, "Title": "acid2 test", "ConsoleId": 4,
         "ImageIconUrl": "http://127.0.0.1/none.png", "RichPresenceGameId": GAME_ID,
-        "RichPresencePatch": "",
+        "RichPresencePatch": presence,
         "Sets": [{
             "AchievementSetId": 1, "GameId": GAME_ID, "Title": None, "Type": "core",
             "ImageIconUrl": "http://127.0.0.1/none.png",
@@ -99,7 +165,7 @@ def game_set(md5, many=False):
                 achievement(ACH_WIDE, "Wide", "0x 0134=19780_0xX0134=759647556_0xH0000=0xH0000.60."),
                 achievement(ACH_SWAPPED, "Swapped", "0x 0134=17485_0xH0000=0xH0000.60."),
             ] + extra,
-            "Leaderboards": [],
+            "Leaderboards": boards,
         }],
     }
 
@@ -115,13 +181,15 @@ class FakeRA:
         self.granted = []           # achievement ids answered with success
         self.award_failures = 0     # how many award requests to answer 503
         self.many = False
+        self.big = False
 
-    def reset(self, award_failures=0, many=False):
+    def reset(self, award_failures=0, many=False, big=False):
         with self.lock:
             self.requests = []
             self.granted = []
             self.award_failures = award_failures
             self.many = many
+            self.big = big
 
     def answer(self, form):
         r = form.get("r", "")
@@ -141,7 +209,7 @@ class FakeRA:
                 if form.get("m") != self.known_hash:
                     return 404, {"Success": False, "Error": "Unknown game", "Code": "not_found",
                                  "Status": 404}
-                return 200, game_set(self.known_hash, self.many)
+                return 200, game_set(self.known_hash, self.many, self.big)
             if r == "startsession":
                 return 200, {"Success": True, "Unlocks": [], "HardcoreUnlocks": [],
                              "ServerNow": int(time.time())}
@@ -422,7 +490,44 @@ def main():
         check(not granted(), "always failing: an unlock was granted")
         check(4 <= time.monotonic() - t0 < 30, "always failing: took %.1f s" % (time.monotonic() - t0))
 
-        # 10. The SDL2 program: on by default with an account; the unlock in
+        # 10. A big set (#87): built on the loader thread (that the game does
+        # not wait for it is checked in Dolphin: this runner waits for the set
+        # before its first frame); the two achievements that hold are still
+        # earned among hundreds that cannot, and rcheevos takes all of it (no
+        # parse error: a warning would be logged). The small sets of the other
+        # cases stay on the main thread (under 4 KB).
+        state.reset(big=True)
+        p = run(opts.runner, home=home, args=["--achievements", "--ra-host", host, "--ra-account", account,
+                                              "--frames", "300", ROM])
+        keep_log("big-set", p)
+        check(p.returncode == 0, "big set: exit %d:\n%s" % (p.returncode, p.stderr[-3000:]))
+        check(granted() == [ACH_OK, ACH_WIDE], "big set: granted %r" % granted())
+        m = re.search(r"achievement set prepared in \d+ ms on the loader thread \((\d+) KB\)", p.stderr)
+        check(m is not None and int(m.group(1)) >= 100,
+              "big set: no 'prepared ... on the loader thread' line for a set of 100 KB or more")
+        check("on the game's thread (" not in p.stderr, "big set: built on the game's thread")
+        check("achievement set made live in" in p.stderr, "big set: no 'made live' line")
+        noisy = [l for l in p.stderr.splitlines()
+                 if ("[ra  ]" in l or "[http]" in l) and ("] W " in l or "] E " in l)]
+        check(not noisy, "big set: warnings:\n" + "\n".join(noisy))
+
+        # 11. Leaving while the loader thread still builds the set: the exit
+        # waits its 5 s for requests, then for the loader, and ends cleanly.
+        # (The busy wait comes before the build: this checks the exit's wait,
+        # not two threads contending for a lock.)
+        state.reset(big=True)
+        t0 = time.monotonic()
+        p = run(opts.runner, home=home, args=["--achievements", "--ra-host", host, "--ra-account", account,
+                                              "--frames", "60", "--test-slow-set", "6000"] + debug + [ROM])
+        keep_log("slow-set-exit", p)
+        check(p.returncode == 0, "slow set exit: exit %d:\n%s" % (p.returncode, p.stderr[-3000:]))
+        check("waiting for the achievement set being prepared" in p.stderr,
+              "slow set exit: the exit did not wait for the loader thread")
+        check("achievement set prepared in" in p.stderr, "slow set exit: the loader never finished")
+        check(not granted(), "slow set exit: an unlock was granted")
+        check(5.5 <= time.monotonic() - t0 < 20, "slow set exit: took %.1f s" % (time.monotonic() - t0))
+
+        # 12. The SDL2 program: on by default with an account; the unlock in
         # the window's title (and the log).
         if opts.sdl2:
             state.reset()
@@ -503,7 +608,7 @@ def main():
         print("  logs: %s" % opts.out)
         return 1
     print("cheevos_live: %d cases checked against the fake server (%.1f s)"
-          % (11 if opts.sdl2 else 9, time.monotonic() - started))
+          % (13 if opts.sdl2 else 11, time.monotonic() - started))
     return 0
 
 

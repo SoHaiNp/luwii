@@ -137,6 +137,11 @@ void lw_log_init(lw_clock_ms_fn clock, lw_log_sink_fn sink, void *user)
 	recent_next = recent_count = 0;
 }
 
+uint32_t lw_log_now_ms(void)
+{
+	return log_clock ? log_clock() : 0;
+}
+
 bool lw_log_set_levels(const char *spec)
 {
 	struct levels l;

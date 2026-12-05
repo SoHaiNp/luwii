@@ -20,6 +20,14 @@
 #define CALLS 64
 
 enum { CALL_FREE, CALL_WAITING, CALL_SENT, CALL_FAILED };
+/* The loader thread: none; building a set; done, waiting to be joined. */
+enum { LOADER_IDLE, LOADER_RUNNING, LOADER_DONE };
+/* How a request for a game's achievement set begins (rc_api puts r first). */
+#define SET_REQUEST "r=achievementsets&"
+/* Smaller answers are built on the main thread: in well under a ms, and
+ * among them every "unknown game" answer (rc_client then makes it the
+ * current game without its lock: it must not happen on the loader). */
+#define LOADER_MIN_BYTES 4096
 
 /* One request rc_client asked for. */
 struct call {
@@ -32,6 +40,7 @@ struct call {
 	 * each NUL-terminated. */
 	char *copy;
 	bool has_post, has_type;
+	bool set; /* asks for a game's achievement set */
 };
 
 static struct {
@@ -48,7 +57,38 @@ static struct {
 	uint32_t next_seq;
 	bool closing; /* in deinit: answers are made up, not the server's */
 	char log_level; /* the letter rc_client's messages are logged with */
+	/* The loader thread (#87). With it, calls[], loader and the load's
+	 * result below are shared with it: touched only under lock(). */
+	struct lw_cheevos_threads threads;
+	bool has_threads;
+	int loader;
+	struct {
+		rc_client_server_callback_t callback;
+		void *data;
+		char *body; /* the answer, copied (NUL-terminated) */
+		size_t len;
+		int status;
+	} job;
+	/* The load's result, reported by lw_cheevos_poll on the main thread. */
+	bool load_pending;
+	int load_result;
+	char load_error[160];
 } ra;
+
+/* Outside ra: set from the command line, before lw_cheevos_init. */
+static unsigned test_slow_set_ms;
+
+static void lock(void)
+{
+	if (ra.has_threads)
+		ra.threads.lock(ra.threads.user);
+}
+
+static void unlock(void)
+{
+	if (ra.has_threads)
+		ra.threads.unlock(ra.threads.user);
+}
 
 static void send_note(const struct lw_cheevos_message *msg)
 {
@@ -139,15 +179,116 @@ static void free_call(struct call *c)
 	c->state = CALL_FREE;
 }
 
+/* ---- the loader thread ------------------------------------------------ */
+
+/* On the loader thread: builds the set (rc_client's callback for the
+ * answer). What it asks for meanwhile waits in calls[] (server_call) and
+ * its result in load_pending (load_done), for lw_cheevos_poll. */
+static void loader_main(void *arg)
+{
+	rc_api_server_response_t response;
+	uint32_t start = lw_log_now_ms();
+
+	(void)arg;
+	/* Tests: a bigger set's work, as a busy wait. */
+	while (test_slow_set_ms && lw_log_now_ms() - start < test_slow_set_ms)
+		;
+	start = lw_log_now_ms();
+	memset(&response, 0, sizeof response);
+	response.body = ra.job.body;
+	response.body_length = ra.job.len;
+	response.http_status_code = ra.job.status;
+	ra.job.callback(&response, ra.job.data);
+	free(ra.job.body);
+	ra.job.body = NULL;
+	/* The time it took while the game ran: the loader only gets the CPU
+	 * when the game's thread and the card writers leave it idle. */
+	LW_LOGI(MOD, "achievement set prepared in %lu ms on the loader thread (%lu KB)",
+	        (unsigned long)(lw_log_now_ms() - start), (unsigned long)(ra.job.len / 1024));
+	lock();
+	ra.loader = LOADER_DONE;
+	unlock();
+}
+
+/* Main thread: hands a set's answer to the loader thread. false: build it
+ * here instead (no threads, no log lock, closing, or no memory). */
+static bool hand_to_loader(rc_client_server_callback_t callback, void *data,
+                           const struct lw_http_response *res)
+{
+	char *body;
+	bool idle;
+
+	if (!ra.has_threads || !lw_log_has_lock() || ra.closing)
+		return false;
+	lock();
+	idle = ra.loader == LOADER_IDLE; /* one set at a time */
+	unlock();
+	if (!idle)
+		return false;
+	body = malloc(res->body_len + 1);
+	if (!body)
+		return false;
+	memcpy(body, res->body, res->body_len);
+	body[res->body_len] = '\0';
+	ra.job.callback = callback;
+	ra.job.data = data;
+	ra.job.body = body;
+	ra.job.len = res->body_len;
+	ra.job.status = res->status;
+	lock();
+	ra.loader = LOADER_RUNNING;
+	unlock();
+	if (!ra.threads.start(ra.threads.user, loader_main, NULL)) {
+		lock();
+		ra.loader = LOADER_IDLE;
+		unlock();
+		free(body);
+		ra.job.body = NULL;
+		LW_LOGW(MOD, "no loader thread: the achievement set is built on the game's thread");
+		return false;
+	}
+	LW_LOGD(MOD, "achievement set (%lu bytes) handed to the loader thread",
+	        (unsigned long)res->body_len);
+	return true;
+}
+
+/* Main thread: the loader finished: joined, so another can start. */
+static void reap_loader(void)
+{
+	bool done;
+
+	lock();
+	done = ra.loader == LOADER_DONE;
+	unlock();
+	if (!done)
+		return;
+	ra.threads.join(ra.threads.user);
+	lock();
+	ra.loader = LOADER_IDLE;
+	unlock();
+}
+
+/* ---- requests ----------------------------------------------------------- */
+
 static void on_http_done(void *user, const struct lw_http_response *res)
 {
 	struct call *c = user;
 	rc_api_server_response_t response;
-	rc_client_server_callback_t callback = c->callback;
-	void *data = c->callback_data;
+	rc_client_server_callback_t callback;
+	void *data;
+	bool set;
+	uint32_t start;
 
 	/* Free the record first: the callback may ask for another request. */
+	lock();
+	callback = c->callback;
+	data = c->callback_data;
+	set = c->set && !res->error && res->status == 200;
 	free_call(c);
+	unlock();
+	/* A game's set, big enough to be worth a thread (LOADER_MIN_BYTES). */
+	if (set && res->body_len >= LOADER_MIN_BYTES && hand_to_loader(callback, data, res))
+		return;
 	memset(&response, 0, sizeof response);
 	if (res->error) {
 		/* Never reached the server, or the answer was cut: rc_client
@@ -160,18 +301,26 @@ static void on_http_done(void *user, const struct lw_http_response *res)
 		response.body_length = res->body_len;
 		response.http_status_code = res->status;
 	}
+	start = lw_log_now_ms();
 	callback(&response, data);
+	if (set)
+		LW_LOGI(MOD, "achievement set prepared in %lu ms on the game's thread (%lu KB)",
+		        (unsigned long)(lw_log_now_ms() - start), (unsigned long)(res->body_len / 1024));
 }
 
+/* Main thread. */
 static void submit(struct call *c, const char *url, const char *post, const char *type)
 {
-	if (lw_http_queue_submit(ra.http, url, post, post ? strlen(post) : 0, type, on_http_done, c))
-		c->state = CALL_SENT;
-	else
-		c->state = CALL_FAILED; /* too long, say: reported by the next poll */
+	bool ok = lw_http_queue_submit(ra.http, url, post, post ? strlen(post) : 0, type,
+	                               on_http_done, c);
+
+	lock();
+	/* Refused (too long, say): reported by the next poll. */
+	c->state = ok ? CALL_SENT : CALL_FAILED;
+	unlock();
 }
 
-/* Copies the request to send it when the queue has room. */
+/* Copies the request to send it when the queue has room. Under lock(). */
 static bool keep_for_later(struct call *c, const rc_api_request_t *request)
 {
 	size_t lu = strlen(request->url) + 1;
@@ -193,21 +342,47 @@ static bool keep_for_later(struct call *c, const rc_api_request_t *request)
 	return true;
 }
 
+/* From the main thread, or from the loader thread while it builds a set
+ * (the session request): then the HTTP queue, which is the main thread's,
+ * is left alone and the request waits for lw_cheevos_poll. */
 static void RC_CCONV server_call(const rc_api_request_t *request,
                                  rc_client_server_callback_t callback, void *callback_data,
                                  rc_client_t *client)
 {
 	struct call *c = NULL;
+	bool now = false;
 	size_t i;
 
 	(void)client;
+	lock();
 	for (i = 0; i < CALLS; i++) {
 		if (ra.calls[i].state == CALL_FREE) {
 			c = &ra.calls[i];
 			break;
 		}
 	}
-	if (!c) {
+	if (c) {
+		c->callback = callback;
+		c->callback_data = callback_data;
+		c->copy = NULL;
+		c->set = request->post_data &&
+		         strncmp(request->post_data, SET_REQUEST, sizeof SET_REQUEST - 1) == 0;
+		/* Failed unless sent or kept below: reported by the next poll. */
+		c->state = CALL_FAILED;
+		if (ra.http && ra.loader == LOADER_IDLE) {
+			/* With no loader running, this is the main thread. */
+			if (lw_http_queue_room(ra.http) > 0)
+				now = true;
+			else if (!lw_http_queue_is_closed(ra.http))
+				(void)keep_for_later(c, request);
+		} else if (ra.http) {
+			(void)keep_for_later(c, request); /* sent by lw_cheevos_poll */
+		}
+	}
+	unlock();
+	if (now) {
+		submit(c, request->url, request->post_data, request->content_type);
+	} else if (!c) {
 		/* CALLS requests unanswered at once: report this one right away
 		 * (rc_client retries it) rather than lose its callback. */
 		rc_api_server_response_t response;
@@ -218,15 +393,7 @@ static void RC_CCONV server_call(const rc_api_request_t *request,
 		response.body_length = strlen(response.body);
 		response.http_status_code = RC_API_SERVER_RESPONSE_RETRYABLE_CLIENT_ERROR;
 		callback(&response, callback_data);
-		return;
 	}
-	c->callback = callback;
-	c->callback_data = callback_data;
-	c->copy = NULL;
-	if (ra.http && lw_http_queue_room(ra.http) > 0)
-		submit(c, request->url, request->post_data, request->content_type);
-	else if (!ra.http || lw_http_queue_is_closed(ra.http) || !keep_for_later(c, request))
-		c->state = CALL_FAILED; /* reported by the next poll, not from here */
 }
 
 static void RC_CCONV event_handler(const rc_client_event_t *event, rc_client_t *client)
@@ -309,13 +476,28 @@ static void RC_CCONV login_done(int result, const char *error, rc_client_t *clie
 	ra.password_login = false;
 }
 
+/* From either thread (the loader's, if building the set fails): kept for
+ * lw_cheevos_poll, which reports it on the main thread (finish_load). */
 static void RC_CCONV load_done(int result, const char *error, rc_client_t *client, void *userdata)
 {
-	const rc_client_game_t *game = rc_client_get_game_info(client);
+	(void)client;
+	(void)userdata;
+	lock();
+	ra.load_pending = true;
+	ra.load_result = result;
+	snprintf(ra.load_error, sizeof ra.load_error, "%s", error ? error : "");
+	unlock();
+}
+
+/* Main thread: the game loaded, or why not. error: "" for none. */
+static void finish_load(int result, const char *error)
+{
+	const rc_client_game_t *game = rc_client_get_game_info(ra.client);
 	rc_client_user_game_summary_t summary;
 	char screen[64];
 
-	(void)userdata;
+	if (!error[0])
+		error = NULL;
 	if (result == RC_NO_GAME_LOADED || (result == RC_OK && game && game->id == 0)) {
 		ra.state = LW_CHEEVOS_NO_GAME;
 		note(LW_CHEEVOS_NOTE_PROBLEM, "No achievements for this game",
@@ -334,7 +516,7 @@ static void RC_CCONV load_done(int result, const char *error, rc_client_t *clien
 		return;
 	}
 	ra.state = LW_CHEEVOS_ACTIVE;
-	rc_client_get_user_game_summary(client, &summary);
+	rc_client_get_user_game_summary(ra.client, &summary);
 	LW_LOGI(MOD, "game %u, hash %s", (unsigned)game->id, game->hash);
 	snprintf(screen, sizeof screen, "%u of %u achievements unlocked",
 	         (unsigned)summary.num_unlocked_achievements, (unsigned)summary.num_core_achievements);
@@ -376,6 +558,11 @@ bool lw_cheevos_init(const char *host, const struct lw_cheevos_hooks *hooks)
 	rc_client_set_event_handler(ra.client, event_handler);
 	rc_client_set_host(ra.client, host);
 	rc_client_set_hardcore_enabled(ra.client, 0);
+	/* The last step of loading a game (the addresses checked, the set made
+	 * live) reads the core's memory: rc_client then leaves it to
+	 * rc_client_do_frame or rc_client_idle, on the main thread, even when
+	 * the set was built on the loader thread. */
+	rc_client_set_allow_background_memory_reads(ra.client, 0);
 	return true;
 }
 
@@ -420,6 +607,19 @@ void lw_cheevos_attach_http(struct lw_http_queue *queue)
 	ra.http = queue;
 }
 
+void lw_cheevos_attach_threads(const struct lw_cheevos_threads *t)
+{
+	if (!ra.client || !t || !t->lock || !t->unlock || !t->start || !t->join)
+		return;
+	ra.threads = *t;
+	ra.has_threads = true;
+}
+
+void lw_cheevos_test_slow_set(unsigned ms)
+{
+	test_slow_set_ms = ms;
+}
+
 void lw_cheevos_login_token(const char *username, const char *token)
 {
 	if (!ra.client)
@@ -451,10 +651,41 @@ void lw_cheevos_load_game(const char *path, const void *data, size_t size)
 	                                       (const uint8_t *)data, size, load_done, NULL);
 }
 
+static bool load_pending(int *result)
+{
+	bool pending;
+
+	lock();
+	pending = ra.load_pending;
+	*result = ra.load_result;
+	unlock();
+	return pending;
+}
+
+/* After rc_client_do_frame or rc_client_idle: if the game's set was made
+ * live in that call (the last step of loading it, on the main thread: a
+ * successful load is reported only from there), how long it took. */
+static void log_made_live(bool was_pending, uint32_t start)
+{
+	int result;
+
+	if (!was_pending && load_pending(&result) && result == RC_OK)
+		LW_LOGI(MOD, "achievement set made live in %lu ms on the game's thread",
+		        (unsigned long)(lw_log_now_ms() - start));
+}
+
 void lw_cheevos_do_frame(void)
 {
-	if (ra.client)
-		rc_client_do_frame(ra.client);
+	bool was;
+	int result;
+	uint32_t start;
+
+	if (!ra.client)
+		return;
+	was = load_pending(&result);
+	start = lw_log_now_ms();
+	rc_client_do_frame(ra.client);
+	log_made_live(was, start);
 }
 
 /* The oldest request waiting for room in the queue. */
@@ -475,39 +706,77 @@ static struct call *oldest_waiting(void)
 void lw_cheevos_poll(void)
 {
 	struct call *c;
+	bool closed, pending, failed;
+	int result;
+	char error[sizeof ra.load_error];
 	size_t i;
 
+	if (!ra.client)
+		return;
+	reap_loader();
 	if (ra.http) {
 		lw_http_queue_poll(ra.http);
-		while (lw_http_queue_room(ra.http) > 0 && (c = oldest_waiting()) != NULL) {
-			char *copy = c->copy;
-			const char *post = c->has_post ? copy + strlen(copy) + 1 : NULL;
-			const char *type = c->has_type ? (post ? post : copy) + strlen(post ? post : copy) + 1
-			                               : NULL;
+		while (lw_http_queue_room(ra.http) > 0) {
+			char *copy = NULL;
+			const char *post, *type;
 
-			c->copy = NULL;
+			lock();
+			c = oldest_waiting();
+			if (c) {
+				copy = c->copy;
+				c->copy = NULL;
+				c->state = CALL_SENT; /* submit says which */
+			}
+			unlock();
+			if (!c)
+				break;
+			post = c->has_post ? copy + strlen(copy) + 1 : NULL;
+			type = c->has_type ? (post ? post : copy) + strlen(post ? post : copy) + 1 : NULL;
 			submit(c, copy, post, type);
 			free(copy);
 		}
 	}
+	closed = !ra.http || lw_http_queue_is_closed(ra.http);
 	for (i = 0; i < CALLS; i++) {
 		struct lw_http_response res;
 
 		c = &ra.calls[i];
-		if (c->state == CALL_WAITING && (!ra.http || lw_http_queue_is_closed(ra.http)))
+		lock();
+		if (c->state == CALL_WAITING && closed) {
+			free(c->copy);
+			c->copy = NULL;
 			c->state = CALL_FAILED;
-		if (c->state != CALL_FAILED)
+		}
+		failed = c->state == CALL_FAILED;
+		unlock();
+		if (!failed)
 			continue;
 		memset(&res, 0, sizeof res);
 		res.error = "request not sent (HTTP queue closed or request too long)";
 		on_http_done(c, &res);
 	}
+	lock();
+	pending = ra.load_pending;
+	ra.load_pending = false;
+	result = ra.load_result;
+	memcpy(error, ra.load_error, sizeof error);
+	unlock();
+	if (pending)
+		finish_load(result, error);
 }
 
 void lw_cheevos_idle(void)
 {
-	if (ra.client)
-		rc_client_idle(ra.client);
+	bool was;
+	int result;
+	uint32_t start;
+
+	if (!ra.client)
+		return;
+	was = load_pending(&result);
+	start = lw_log_now_ms();
+	rc_client_idle(ra.client);
+	log_made_live(was, start);
 }
 
 enum lw_cheevos_state lw_cheevos_state(void)
@@ -515,14 +784,30 @@ enum lw_cheevos_state lw_cheevos_state(void)
 	return ra.state;
 }
 
-bool lw_cheevos_busy(void)
+bool lw_cheevos_network_busy(void)
 {
+	bool busy;
 	size_t i;
 
-	for (i = 0; i < CALLS; i++)
-		if (ra.calls[i].state != CALL_FREE)
-			return true;
-	return ra.offline;
+	lock();
+	busy = ra.offline;
+	for (i = 0; i < CALLS && !busy; i++)
+		busy = ra.calls[i].state != CALL_FREE;
+	unlock();
+	return busy;
+}
+
+bool lw_cheevos_busy(void)
+{
+	bool busy;
+	size_t i;
+
+	lock();
+	busy = ra.loader != LOADER_IDLE || ra.offline;
+	for (i = 0; i < CALLS && !busy; i++)
+		busy = ra.calls[i].state != CALL_FREE;
+	unlock();
+	return busy;
 }
 
 /* From deinit on: every scheduled retry is due now. */
@@ -539,9 +824,21 @@ void lw_cheevos_deinit(void)
 	static const char final_answer[] =
 	    "{\"Success\":false,\"Error\":\"not sent: LuWii closed first\"}";
 	size_t i, rounds;
+	int loader;
 
 	if (!ra.client)
 		return;
+	/* The loader cannot be stopped halfway: wait for it, so that nothing
+	 * runs on its thread from here on. */
+	lock();
+	loader = ra.loader;
+	unlock();
+	if (loader != LOADER_IDLE) {
+		if (loader == LOADER_RUNNING)
+			LW_LOGI(MOD, "waiting for the achievement set being prepared");
+		ra.threads.join(ra.threads.user);
+		ra.loader = LOADER_IDLE;
+	}
 	/* Requests never answered, and unlocks waiting to be retried, still
 	 * hold rc_client's data, which rc_client_destroy would not free: run
 	 * the retries now (with no queue they fail at once) and answer every

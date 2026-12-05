@@ -47,6 +47,10 @@ typedef void (*lw_log_sink_fn)(void *user, const char *line);
  * (they are still kept by lw_log_recent). Resets the levels to INFO and
  * forgets the recent lines; keeps the lock. */
 void lw_log_init(lw_clock_ms_fn clock, lw_log_sink_fn sink, void *user);
+/* The log's clock (the time its lines show; 0 without one), for timing
+ * something in the same units. From any thread if the platform's clock
+ * allows it (both do). */
+uint32_t lw_log_now_ms(void);
 
 /* Minimum levels, as text: a default level and/or MODULE=LEVEL rules,
  * separated by commas, in any case. Levels: error, warn, info, debug.
