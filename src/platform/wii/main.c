@@ -684,7 +684,10 @@ static const char usage_text[] =
 	"  --test-health-log MS  with --frames: the health line goes to the log\n"
 	"                      every MS ms (at least 1000) instead of 5 minutes\n"
 	"  --test-pad-disconnect  with --frames: the Wii closes Wii Remote 1's\n"
-	"                      link, once (logged with its reason)\n";
+	"                      link, once (logged with its reason)\n"
+	"  --test-null-read    with --frames: frame 60 reads address 0, for the\n"
+	"                      Dolphin test's check of invalid accesses (on a real\n"
+	"                      Wii, a crash)\n";
 
 int main(int argc, char **argv)
 {
@@ -706,7 +709,7 @@ int main(int argc, char **argv)
 	unsigned long max_frames = 0, frame = 0, late = 0, refreshes = 0, skipped = 0;
 	unsigned passed = 1;
 	bool core_debug = false, wait = true, audio_ok, use_ra = true, ra_on = false;
-	bool power_cut = false, stall = false, needs_frames = false;
+	bool power_cut = false, stall = false, needs_frames = false, null_read = false;
 	unsigned long slow_ms = 0;
 	char *args_text;
 	void *data = NULL;
@@ -791,6 +794,10 @@ int main(int argc, char **argv)
 			continue;
 		} else if (strcmp(arg, "--overlay") == 0) {
 			overlay = true;
+			continue;
+		} else if (strcmp(arg, "--test-null-read") == 0) {
+			null_read = true;
+			needs_frames = true;
 			continue;
 		} else if (strcmp(arg, "--test-pad-disconnect") == 0) {
 			lw_wii_input_test_disconnect();
@@ -959,6 +966,13 @@ int main(int argc, char **argv)
 			lw_frontend_run_frame();
 			if (slow_ms && frame + 1 == SLOW_FRAME)
 				usleep((useconds_t)(slow_ms * 1000));
+			if (null_read && frame + 1 == SLOW_FRAME) {
+				/* Through a volatile address: the compiler may not turn a
+				 * literal null read into a trap of its own. */
+				volatile uintptr_t zero = 0;
+
+				(void)*(volatile u32 *)zero;
+			}
 			lw_missed_add(&missed, LW_MISSED_CORE, lap_us());
 			if (ra_on) {
 				lw_cheevos_do_frame();
