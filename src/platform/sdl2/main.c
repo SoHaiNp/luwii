@@ -13,6 +13,9 @@
  * Keys: arrows = D-pad, X = A, Z = B, S = X, A = Y, Q = L, W = R,
  * Enter = Start, Right Shift or Backspace = Select; F11 = full screen,
  * Esc = quit. A game controller works too (first one found).
+ *
+ * Battery saves (core/battery.h): <game>.srm (and .rtc) next to the ROM, or
+ * in --save-dir; written a few seconds after the game saves, and at exit.
  */
 #include "platform/sdl2/sdl2.h"
 
@@ -21,12 +24,14 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "core/battery.h"
 #include "core/cheevos.h"
 #include "core/frontend.h"
 #include "core/log.h"
 #include "core/osd.h"
 #include "platform/common/cli.h"
 #include "platform/common/ra_account.h"
+#include "libretro/libretro.h"
 
 #define MOD "sdl"
 #define MAX_FRAMES 10000000ul
@@ -336,6 +341,7 @@ static void usage(FILE *out)
 	        "  --fullscreen        start in full screen (F11 toggles)\n"
 	        "  --option KEY=VAL    set a core option (repeatable; unknown keys or values fail)\n"
 	        "  --system-dir DIR    directory for BIOS files (default: none)\n"
+	        "  --save-dir DIR      directory for battery saves (default: the ROM's)\n"
 	        "  --no-audio          no sound; pace frames by timer\n"
 	        "  --audio-latency MS  audio queue target, 16-250 (default 64)\n"
 	        "  --no-achievements   RetroAchievements off (on when an account is stored)\n"
@@ -363,6 +369,9 @@ int main(int argc, char **argv)
 	const char *rom = NULL, *shot = NULL, *log_spec = NULL, *ra_login = NULL;
 	bool core_debug = false;
 	struct lw_ra_options ra;
+	static struct lw_battery battery;
+	static char rom_dir[LW_SAVE_PATH_MAX];
+	const char *save_dir = NULL;
 	char title[256];
 	void *data = NULL;
 	size_t size = 0;
@@ -438,6 +447,8 @@ int main(int argc, char **argv)
 			ra.host = val;
 		} else if (strcmp(arg, "--system-dir") == 0) {
 			config.system_dir = val;
+		} else if (strcmp(arg, "--save-dir") == 0) {
+			save_dir = val;
 		} else if (strcmp(arg, "--screenshot") == 0) {
 			shot = val;
 		} else {
@@ -493,6 +504,27 @@ int main(int argc, char **argv)
 		goto out_sdl;
 	if (!(data = lw_cli_read_file(rom, &size)) || !lw_frontend_load(rom, data, size))
 		goto out;
+	{
+		size_t ram_size, clock_size;
+		void *ram = lw_frontend_memory(RETRO_MEMORY_SAVE_RAM, &ram_size);
+		void *rtc = lw_frontend_memory(RETRO_MEMORY_RTC, &clock_size);
+
+		if (!save_dir) {
+			if (lw_cli_rom_dir(rom, rom_dir, sizeof rom_dir)) {
+				save_dir = rom_dir;
+			} else if (ram_size || clock_size) {
+				/* The game runs; only its save is not kept. */
+				LW_LOGW(MOD, "the ROM's folder is too long a path for battery saves (choose "
+				             "another with --save-dir): %s",
+				        rom);
+				lw_osd_push(LW_OSD_PROBLEM, "BATTERY SAVE", "Path too long: not saving", NULL);
+			}
+		}
+
+		if (!lw_battery_open(&battery, NULL, save_dir, rom, ram, ram_size, rtc, clock_size,
+		                     clock_ms()))
+			goto out;
+	}
 	ra.note = on_note;
 	if (ra.enabled && lw_ra_start(&ra, "Linux"))
 		lw_cheevos_load_game(rom, data, size);
@@ -528,6 +560,7 @@ int main(int argc, char **argv)
 
 		lw_frontend_run_frame();
 		lw_cheevos_do_frame();
+		lw_battery_tick(&battery, clock_ms());
 		frame++;
 		update_osd(&video);
 		draw(&video);
@@ -553,6 +586,8 @@ int main(int argc, char **argv)
 	}
 	status = 0;
 out:
+	lw_battery_flush(&battery, clock_ms()); /* written at once: the PC's io */
+	lw_battery_close(&battery);
 	lw_ra_stop(5000); /* an unlock just earned still gets sent */
 	lw_sdl_audio_close();
 	lw_sdl_input_close();

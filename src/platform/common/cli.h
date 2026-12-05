@@ -40,4 +40,8 @@ bool lw_cli_set_log_levels(const char *cli_spec, bool core_debug);
  * returns NULL on error. */
 void *lw_cli_read_file(const char *path, size_t *size);
 
+/* The folder of the ROM file ("." for a bare file name): the PC programs'
+ * default save directory. false if it does not fit in size. */
+bool lw_cli_rom_dir(const char *rom, char *out, size_t size);
+
 #endif

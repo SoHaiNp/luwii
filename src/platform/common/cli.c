@@ -94,3 +94,17 @@ out:
 	fclose(f);
 	return data;
 }
+
+bool lw_cli_rom_dir(const char *rom, char *out, size_t size)
+{
+	const char *slash = strrchr(rom, '/');
+	int len;
+
+	if (!slash)
+		len = snprintf(out, size, ".");
+	else if (slash == rom)
+		len = snprintf(out, size, "/");
+	else
+		len = snprintf(out, size, "%.*s", (int)(slash - rom), rom);
+	return len > 0 && (size_t)len < size;
+}

@@ -5,6 +5,10 @@
  * PPM image. Used by the automated tests (tests/acid2.py) and for comparing
  * a frame between machines (the hash does not depend on byte order).
  *
+ * With --save-dir, the game's battery save is loaded and written as by the
+ * other programs (core/battery.h): at exit, and while running once the
+ * game stops changing it for a while (a run is usually shorter than that).
+ *
  * stdout: one line per hashed frame, "frame <n> <hash> <w>x<h> <format>".
  * stderr: log lines.
  */
@@ -16,12 +20,14 @@
 #include <string.h>
 #include <time.h>
 
+#include "core/battery.h"
 #include "core/cheevos.h"
 #include "core/frame_hash.h"
 #include "core/frontend.h"
 #include "core/log.h"
 #include "platform/common/cli.h"
 #include "platform/common/ra_account.h"
+#include "libretro/libretro.h"
 
 #define MOD "run"
 #define MAX_FRAMES 10000000ul /* about 46 hours of emulated time at 60 fps */
@@ -162,6 +168,7 @@ static void usage(FILE *out)
 	        "  --option KEY=VAL    set a core option (repeatable; unknown keys or values fail)\n"
 	        "  --dump FILE.ppm     write the last frame as a PPM image\n"
 	        "  --system-dir DIR    directory for BIOS files (default: none)\n"
+	        "  --save-dir DIR      load and write battery saves there (default: none)\n"
 	        "  --achievements      RetroAchievements on (casual; waits for login and the\n"
 	        "                      game's set before the first frame)\n"
 	        LW_RA_CLI_HELP
@@ -179,6 +186,8 @@ int main(int argc, char **argv)
 	const char *rom = NULL, *dump = NULL, *log_spec = NULL, *ra_login = NULL;
 	bool core_debug = false;
 	struct lw_ra_options ra;
+	static struct lw_battery battery;
+	const char *save_dir = NULL;
 	void *data = NULL;
 	size_t size = 0;
 	int status = 1;
@@ -241,6 +250,8 @@ int main(int argc, char **argv)
 			dump = val;
 		} else if (strcmp(arg, "--system-dir") == 0) {
 			config.system_dir = val;
+		} else if (strcmp(arg, "--save-dir") == 0) {
+			save_dir = val;
 		} else {
 			fprintf(stderr, "unknown option %s\n", arg);
 			usage(stderr);
@@ -270,6 +281,15 @@ int main(int argc, char **argv)
 	}
 	if (!(data = lw_cli_read_file(rom, &size)) || !lw_frontend_load(rom, data, size))
 		goto out;
+	{
+		size_t ram_size, clock_size;
+		void *ram = lw_frontend_memory(RETRO_MEMORY_SAVE_RAM, &ram_size);
+		void *rtc = lw_frontend_memory(RETRO_MEMORY_RTC, &clock_size);
+
+		if (!lw_battery_open(&battery, NULL, save_dir, rom, ram, ram_size, rtc, clock_size,
+		                     clock_ms()))
+			goto out;
+	}
 	if (ra.enabled && lw_ra_start(&ra, "Linux")) {
 		lw_cheevos_load_game(rom, data, size);
 		lw_ra_wait_ready(15000);
@@ -288,6 +308,7 @@ int main(int argc, char **argv)
 		lw_frontend_run_frame();
 		lw_cheevos_do_frame();
 		lw_cheevos_poll();
+		lw_battery_tick(&battery, clock_ms());
 		if (fr.too_big) {
 			LW_LOGE(MOD, "frame %lu is larger than the declared maximum %ux%u",
 			        i, av.max_width, av.max_height);
@@ -310,6 +331,10 @@ int main(int argc, char **argv)
 		goto out;
 	status = 0;
 out:
+	lw_battery_flush(&battery, clock_ms()); /* written at once */
+	if (lw_battery_failures(&battery))
+		status = 1;
+	lw_battery_close(&battery);
 	lw_ra_stop(5000);
 	lw_frontend_deinit();
 	free(fr.pixels);
