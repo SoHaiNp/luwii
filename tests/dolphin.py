@@ -50,6 +50,14 @@ and the acid2 references:
     with the same slow card but the save written by the game's thread
     (--test-save-no-thread) must miss refreshes.
 
+Every run, any case: Dolphin's log must have no invalid memory access by
+the program ("Invalid read from ...", logged instead of a dialog: see
+tools/run-dolphin.sh). One is known and only noted: a read after the
+program's last log line, in libogc's last reset pass (__call_resetfuncs),
+with Dolphin's JIT at one exact moment; it cannot happen on a real Wii
+(#84). Positive control: a read of address 0 in the middle of a game
+(--test-null-read) must fail the check.
+
 Negative controls show the picture checks can fail: one changed pixel in
 the framebuffer, the TV picture compared one block off, and a changed
 popup reference.
@@ -126,12 +134,88 @@ def fresh_card():
     return base
 
 
+# Invalid memory accesses seen in the runs of the case being run (see
+# invalid_accesses); main() moves them into the case's result.
+RUN_ACCESSES = {"problems": [], "known": []}
+# Dolphin's panic text, logged as a MASTER warning; English is asked for
+# (tools/run-dolphin.sh), the address and PC are matched in any language.
+INVALID_RE = re.compile(r"W\[MASTER\]: .*?(0x[0-9a-f]{8}), PC = (0x[0-9a-f]{8})")
+# libogc's last reset pass, where the known exit fault of #84 lands.
+KNOWN_EXIT_FAULT_FN = "__call_resetfuncs"
+
+
+def elf_function(elf, name):
+    """(start, end) of a function in a 32-bit big-endian ELF's symbol
+    table, or None."""
+    with open(elf, "rb") as f:
+        data = f.read()
+    if data[:6] != b"\x7fELF\x01\x02":
+        return None
+    shoff, = struct.unpack_from(">I", data, 0x20)
+    shentsize, shnum = struct.unpack_from(">HH", data, 0x2e)
+    sections = [struct.unpack_from(">IIIIIIIIII", data, shoff + i * shentsize) for i in range(shnum)]
+    for sh in sections:
+        if sh[1] != 2:  # SHT_SYMTAB
+            continue
+        strtab = sections[sh[6]]  # sh_link
+        for off in range(sh[4], sh[4] + sh[5], 16):
+            st_name, value, size = struct.unpack_from(">III", data, off)
+            start = strtab[4] + st_name
+            if data[start:data.index(b"\0", start)] == name.encode():
+                return value, value + size
+    return None
+
+
+def dolphin_log():
+    return os.path.join(PROFILE, "user", "Logs", "dolphin.log")
+
+
+def access_kind(line):
+    if re.search(r"Invalid read|Leitura inv", line):
+        return "read"
+    if re.search(r"Invalid write|Escrita inv", line):
+        return "write"
+    return "access"
+
+
+def invalid_accesses(dol):
+    """Sorts the last run's invalid memory accesses (Dolphin's full log)
+    into RUN_ACCESSES: the known exit fault of #84 (a read after the
+    program's last log line, in libogc's last reset pass; a power cut has no
+    'exit:' line, so the last line is the anchor) or a problem."""
+    path = dolphin_log()
+    if not os.path.isfile(path):
+        RUN_ACCESSES["problems"].append("Dolphin wrote no log: invalid accesses not checked")
+        return
+    lines = open(path, errors="replace").read().splitlines()
+    last = max((i for i, l in enumerate(lines) if "OSREPORT" in l), default=None)
+    elf = os.path.splitext(dol)[0] + ".elf"
+    fn = elf_function(elf, KNOWN_EXIT_FAULT_FN) if os.path.isfile(elf) else None
+    for i, line in enumerate(lines):
+        m = INVALID_RE.search(line)
+        if not m:
+            continue
+        kind = access_kind(line)
+        what = f"invalid {kind} of {m.group(1)} at PC {m.group(2)}"
+        pc = int(m.group(2), 16)
+        after = last is not None and i > last
+        if after and kind == "read" and fn and fn[0] <= pc < fn[1]:
+            RUN_ACCESSES["known"].append(what)
+        else:
+            where = "after the program's last log line" if after else "while the program logged"
+            RUN_ACCESSES["problems"].append(f"Dolphin: {what}, {where}"
+                                            + ("" if fn else f" (no {KNOWN_EXIT_FAULT_FN} in {elf})"))
+
+
 def run_dolphin(dol, seconds=DOLPHIN_SECONDS):
     env = dict(os.environ, LUWII_DOLPHIN_PROFILE=PROFILE)
+    if os.path.exists(dolphin_log()):
+        os.remove(dolphin_log())  # never the last run's accesses
     proc = subprocess.run([os.path.join(REPO, "tools", "run-dolphin.sh"), dol, str(seconds)],
                           capture_output=True, text=True, env=env, timeout=seconds + 60)
     out = proc.stdout
     log = out.split("== program log (OSREPORT)\n", 1)[-1].split("== Dolphin warnings", 1)[0]
+    invalid_accesses(dol)
     return proc, log
 
 
@@ -868,6 +952,33 @@ def run_no_game(dol, outdir):
     return problems or "says 'No game found' and exits, saying why in the log"
 
 
+def run_null_read(dol, outdir):
+    """Positive control of the invalid-access check: a read of address 0 at
+    frame 60 (--test-null-read) must be caught, as a problem, while the
+    program logs. Consumes that one problem (expected here)."""
+    rom = cheevos_live.ROM
+    base = fresh_card()
+    shutil.copy(rom, os.path.join(base, "roms"))
+    with open(os.path.join(base, "args.txt"), "w") as f:
+        f.write("--frames 120 --test-null-read\n")
+    proc, log = run_dolphin(dol)
+    with open(os.path.join(outdir, "null-read.log"), "w") as f:
+        f.write(log)
+    caught = [p for p in RUN_ACCESSES["problems"]
+              if "invalid read of 0x00000000" in p and "while the program logged" in p]
+    others = [p for p in RUN_ACCESSES["problems"] if p not in caught]
+    RUN_ACCESSES["problems"].clear()
+    problems = others
+    if len(caught) != 1:
+        problems.append(f"{len(caught)} invalid reads of address 0 caught while the program "
+                        "logged, expected 1 (the check is blind)")
+    if proc.returncode != 0 or "timed out" in proc.stderr:
+        problems.append(f"run-dolphin.sh failed ({proc.returncode}) or the program did not exit")
+    if "] I exit: --frames 120 done" not in log:
+        problems.append("no 'exit: --frames 120 done' line: the run did not go on after the read")
+    return problems or f"a read of address 0 mid-game caught: {caught[0]}; the run went on"
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--dol", required=True, help="build/wii/luwii-gambatte.dol")
@@ -883,16 +994,24 @@ def main():
     if os.path.exists(stale):
         os.remove(stale)
     dol = os.path.abspath(opts.dol)
-    results = [(c["name"], run_case(c, dol, opts.runner, opts.out)) for c in CASES]
-    results.append(("no-game", run_no_game(dol, opts.out)))
-    results.append(("achievements", run_achievements(dol, opts.out)))
-    results.append(("power-cut", run_power_cut(dol, opts.out)))
-    results.append(("net-stall", run_net_stall(dol, opts.out)))
-    results.append(("slow-frame", run_slow_frame(dol, opts.out)))
-    results.append(("slow-card", run_slow_card(dol, opts.out)))
-    results.append(("battery", run_battery(dol, opts.out)))
-    results.append(("pad-dropout", run_pad_dropout(dol, opts.out)))
-    results.append(("overlay", run_overlay(dol, opts.out)))
+    runs = [(c["name"], lambda c=c: run_case(c, dol, opts.runner, opts.out)) for c in CASES]
+    runs += [("no-game", run_no_game), ("achievements", run_achievements),
+             ("power-cut", run_power_cut), ("net-stall", run_net_stall),
+             ("slow-frame", run_slow_frame), ("slow-card", run_slow_card),
+             ("battery", run_battery), ("pad-dropout", run_pad_dropout),
+             ("overlay", run_overlay), ("null-read", run_null_read)]
+    results = []
+    for name, run in runs:
+        RUN_ACCESSES["problems"].clear()
+        RUN_ACCESSES["known"].clear()
+        result = run() if name in (c["name"] for c in CASES) else run(dol, opts.out)
+        if RUN_ACCESSES["problems"]:
+            result = (result if isinstance(result, list) else []) + RUN_ACCESSES["problems"]
+        if RUN_ACCESSES["known"]:
+            note = (f"note: Dolphin's known exit fault (#84) in {len(RUN_ACCESSES['known'])} "
+                    f"run(s), after the last log line: {RUN_ACCESSES['known'][0]}")
+            result = result + "; " + note if isinstance(result, str) else result + [note]
+        results.append((name, result))
     failed = 0
     for name, result in results:
         if isinstance(result, str):

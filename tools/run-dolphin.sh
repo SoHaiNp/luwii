@@ -35,8 +35,14 @@ WiiSDCardSyncFolder = $PROFILE/sd/
 GDBPort = ${LUWII_GDB_PORT:--1}
 [Interface]
 ConfirmStop = False
+UsePanicHandlers = False
+LanguageCode = en
 DebugModeEnabled = $DEBUGMODE
 INI
+# UsePanicHandlers off: an invalid memory access ("Invalid read from ...")
+# goes to the log (type MASTER, enabled below) as a warning instead of a
+# dialog that would hold Dolphin until the timeout; tests/dolphin.py reads
+# those lines. LanguageCode = en keeps their text in English.
 # Graphics as on the console, so a program can read back what it drew (the
 # tests' screenshots): native resolution, the CPU's reads of the GPU's
 # framebuffer (EFB) answered, and the TV framebuffer (XFB) written to the
@@ -56,6 +62,7 @@ WriteToFile = True
 WriteToConsole = False
 WriteToWindow = False
 [Logs]
+MASTER = True
 OSREPORT = True
 OSREPORT_HLE = True
 IOS = True
