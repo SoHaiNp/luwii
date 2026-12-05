@@ -111,6 +111,26 @@ void lw_wii_input_test_dropout(unsigned polls);
  * reason, and no dropout). */
 void lw_wii_input_test_disconnect(void);
 
+/* ---- save_writer.c ---------------------------------------------------- */
+
+/* The battery save's writer thread (core/battery.h). false (logged) if it
+ * could not start: the writes then happen on the main thread. */
+bool lw_wii_save_writer_start(void);
+/* struct lw_battery_io's write and failures. */
+bool lw_wii_save_write(void *user, unsigned slot, const char *path, const void *data,
+                       size_t size);
+unsigned lw_wii_save_failures(void *user);
+/* No write waiting or going on. */
+bool lw_wii_save_writer_idle(void);
+/* Ends the writer, once idle. false if a write is still going (stuck in the
+ * card): the thread is left to it. */
+bool lw_wii_save_writer_stop(void);
+/* Time spent writing saves to the card since the last call (core/missed.h's
+ * "card writes"). */
+uint32_t lw_wii_save_take_card_us(void);
+/* --test-slow-card: each save write takes ms longer. */
+void lw_wii_save_test_slow(unsigned ms);
+
 /* ---- ra.c ------------------------------------------------------------- */
 
 /* RetroAchievements with the account file base/retroachievements.cfg

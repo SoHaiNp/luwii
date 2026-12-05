@@ -7,7 +7,10 @@
  *   roms/         games: without a ROM argument, the first one in
  *                 alphabetical order is played
  *   system/       BIOS files (the core's system directory)
- *   saves/        the core's save directory (battery saves are #30)
+ *   saves/        battery saves (core/battery.h): <game>.srm, and <game>.rtc
+ *                 for a cartridge with a clock, as RetroArch names them;
+ *                 written on a thread of their own (save_writer.c) 2 to 3 s
+ *                 after the game saves, and at exit
  *   luwii.log     this run's log (also sent to the debug UART: OSREPORT in
  *                 Dolphin, a USB Gecko on the console); the 4 before it are
  *                 luwii.1.log (the last) to luwii.4.log. Each log says
@@ -44,6 +47,7 @@
 #include <ogc/lwp_watchdog.h>
 #include <wiiuse/wpad.h>
 
+#include "core/battery.h"
 #include "core/cheevos.h"
 #include "core/frame_hash.h"
 #include "core/frontend.h"
@@ -54,6 +58,7 @@
 #include "platform/wii/args.h"
 #include "platform/wii/log_rotate.h"
 #include "platform/wii/net.h"
+#include "libretro/libretro.h"
 
 #define MOD "wii"
 #define MAX_FRAMES 10000000ul
@@ -74,6 +79,7 @@
 #define LOG_SLOW_CARD_MS 50 /* a write or sync this slow is logged (the game would have missed refreshes) */
 #define MAX_STALL_MS 600000ul
 #define SLOW_FRAME 60 /* --test-slow-frame */
+#define SAVE_EXIT_WAIT_MS 5000 /* the battery save at exit waits this long for the card */
 #define MAX_SLOW_MS 1000ul
 
 static u64 t0;
@@ -307,6 +313,7 @@ static void log_sync(bool wait)
 	}
 }
 
+/* Log lines and battery saves. */
 static uint32_t take_card_us(void)
 {
 	u64 ticks;
@@ -315,7 +322,7 @@ static uint32_t take_card_us(void)
 	ticks = log_card_ticks;
 	log_card_ticks = 0;
 	lw_log_unlock();
-	return (uint32_t)ticks_to_microsecs(ticks);
+	return (uint32_t)ticks_to_microsecs(ticks) + lw_wii_save_take_card_us();
 }
 
 /* The main loop's stopwatch: microseconds since the last lap. */
@@ -593,6 +600,53 @@ static void log_memory(const char *when)
 	        (unsigned)(((u32)SYS_GetArena2Hi() - (u32)SYS_GetArena2Lo()) / 1024));
 }
 
+/* The battery save (core/battery.h): main thread only. */
+static struct lw_battery battery;
+
+/* After the game is loaded, before its first frame: fills its save RAM and
+ * clock from the card, and starts the writer if it has either. false: out
+ * of memory. */
+static bool battery_open(const char *save_dir, const char *rom)
+{
+	static const struct lw_battery_io io = { NULL, lw_wii_save_write, lw_wii_save_failures };
+	size_t ram_size, clock_size;
+	void *ram = lw_frontend_memory(RETRO_MEMORY_SAVE_RAM, &ram_size);
+	void *rtc = lw_frontend_memory(RETRO_MEMORY_RTC, &clock_size);
+
+	if (ram_size || clock_size)
+		lw_wii_save_writer_start(); /* else the writes happen here: logged */
+	return lw_battery_open(&battery, &io, save_dir, rom, ram, ram_size, rtc, clock_size,
+	                       clock_ms());
+}
+
+/* At exit, before the core goes: what the game saved since the last write
+ * goes to the card, waiting for the writer (at most SAVE_EXIT_WAIT_MS in
+ * all), once more if a write failed. Then the writer ends. */
+static void battery_close(void)
+{
+	uint32_t start = clock_ms();
+	unsigned failures = lw_battery_failures(&battery), round;
+
+	if (lw_battery_active(&battery)) {
+		closing_step("the battery save");
+		for (round = 0; round < 2; round++) {
+			while (!lw_battery_flush(&battery, clock_ms()) &&
+			       clock_ms() - start < SAVE_EXIT_WAIT_MS)
+				usleep(1000);
+			while (!lw_wii_save_writer_idle() && clock_ms() - start < SAVE_EXIT_WAIT_MS)
+				usleep(1000);
+			if (lw_battery_failures(&battery) == failures)
+				break;
+			failures = lw_battery_failures(&battery);
+		}
+	}
+	lw_battery_close(&battery);
+	if (!lw_wii_save_writer_stop())
+		LW_LOGE(MOD, "the battery save was still being written after %u ms: the card is stuck, "
+		             "the last save may be lost",
+		        (unsigned)(clock_ms() - start));
+}
+
 static const char usage_text[] =
 	"arguments (luwii/args.txt, meta.xml or wiiload):\n"
 	"  [ROM]               the game (default: the first one in luwii/roms)\n"
@@ -614,8 +668,9 @@ static const char usage_text[] =
 	"                      the log not closed (as a Wii forced off)\n"
 	"  --test-slow-frame MS  with --frames: frame 60 takes MS ms longer (a\n"
 	"                      missed refresh, logged with its parts)\n"
-	"  --test-slow-card MS with --frames: each sync of the log takes MS ms\n"
-	"                      longer (a slow card: the game must not wait)\n"
+	"  --test-slow-card MS with --frames: each sync of the log, and each\n"
+	"                      battery save write, takes MS ms longer (a slow card:\n"
+	"                      the game must not wait)\n"
 	"  --test-pad-dropout POLLS  with --frames: Wii Remote 1 unreadable for\n"
 	"                      POLLS polls, once (a dropout line in the log)\n"
 	"  --test-health-log MS  with --frames: the health line goes to the log\n"
@@ -794,6 +849,7 @@ int main(int argc, char **argv)
 				goto out_log;
 			}
 			slow_card_ms = (unsigned)ms;
+			lw_wii_save_test_slow((unsigned)ms);
 		} else if (strcmp(arg, "--test-slow-frame") == 0) {
 			if (!lw_cli_parse_count(val, MAX_SLOW_MS, &slow_ms) || slow_ms == 0) {
 				show_error(wait, "Bad --test-slow-frame.");
@@ -855,6 +911,10 @@ int main(int argc, char **argv)
 	lw_frontend_core_info(&info);
 	LW_LOGI(MOD, "%s %s: %s, %ux%u, %.4f fps, %.0f Hz", info.name, info.version, rom,
 	        av.base_width, av.base_height, av.fps, av.sample_rate);
+	if (!battery_open(save_dir, rom)) {
+		show_error(wait, "Out of memory for the battery save (see the log).");
+		goto out;
+	}
 	/* Logging in and identifying the game happen on the network thread
 	 * while the game runs; data stays loaded until the end. */
 	if (use_ra && (ra_on = lw_wii_ra_start(base, ra_host)))
@@ -1003,6 +1063,8 @@ int main(int argc, char **argv)
 		if (clock_ms() - log_sync_asked_ms >= LOG_SYNC_MS)
 			log_sync(false); /* asked of the writer: never waits for the card */
 		lw_missed_add(&missed, LW_MISSED_LOG, lap_us());
+		lw_battery_tick(&battery, clock_ms()); /* the writing is the save writer's */
+		lw_missed_add(&missed, LW_MISSED_SAVE, lap_us());
 		if (ra_on) {
 			if (lw_cheevos_busy()) /* answered now: not busy at the end */
 				lw_missed_mark(&missed, LW_MISSED_NETWORK);
@@ -1026,7 +1088,8 @@ int main(int argc, char **argv)
 out:
 	lw_missed_finish(&missed); /* if a --frames failure skipped it above */
 	/* Each step on the card before it runs: if one hangs, the log says
-	 * which. */
+	 * which. The battery save first: the player's progress. */
+	battery_close();
 	closing_step("the sound");
 	lw_wii_audio_close();
 	/* Before the core goes (rc_client reads its memory); waits up to 5 s for

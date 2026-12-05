@@ -119,7 +119,7 @@ SDL2_LIBS   := $(shell pkg-config --libs sdl2 2>/dev/null)
 UNIT_TESTS := $(OUT)/test_audio_ring $(OUT)/test_log $(OUT)/test_http $(OUT)/test_http_client \
               $(OUT)/test_pace $(OUT)/test_tile $(OUT)/test_args $(OUT)/test_cc_resampler \
               $(OUT)/test_net_resolve $(OUT)/test_cheevos_account $(OUT)/test_log_rotate \
-              $(OUT)/test_missed $(OUT)/test_dropout $(OUT)/test_health
+              $(OUT)/test_missed $(OUT)/test_dropout $(OUT)/test_health $(OUT)/test_battery
 
 # Files of ours that tools/build-core.sh copies over the core's own (see
 # cores/overrides/), and the submodule's checked-out commit: the core is
@@ -172,6 +172,11 @@ $(OUT)/test_missed: $(OUT)/obj/tests/unit/test_missed.o $(OUT)/obj/src/core/miss
 	$(CC) $(LINK_FLAGS) -o $@ $^
 
 $(OUT)/test_health: $(OUT)/obj/tests/unit/test_health.o $(OUT)/obj/src/core/health.o
+	$(CC) $(LINK_FLAGS) -o $@ $^
+
+$(OUT)/test_battery: $(OUT)/obj/tests/unit/test_battery.o $(OUT)/obj/src/core/battery.o \
+  $(OUT)/obj/src/core/save_file.o $(OUT)/obj/src/core/log.o $(OUT)/obj/src/core/osd.o \
+  $(OUT)/obj/src/core/font_8x16.o
 	$(CC) $(LINK_FLAGS) -o $@ $^
 
 $(OUT)/test_dropout: $(OUT)/obj/tests/unit/test_dropout.o $(OUT)/obj/src/core/dropout.o \
@@ -234,6 +239,7 @@ test: $(LINUX_BIN) $(SDL2_BIN) $(UNIT_TESTS) $(OUT)/test_osd $(HTTP_LIVE)
 	python3 tests/http_live.py --bin $(HTTP_LIVE) --out $(TEST_OUT)/http
 	python3 tests/cheevos_live.py --runner $(LINUX_BIN) --sdl2 $(SDL2_BIN) --out $(TEST_OUT)/cheevos
 	python3 tests/acid2.py --runner $(LINUX_BIN) --sdl2 $(SDL2_BIN) --out $(TEST_OUT)
+	python3 tests/battery.py --runner $(LINUX_BIN) --sdl2 $(SDL2_BIN) --out $(TEST_OUT)/battery
 
 # ---- Editor support ----------------------------------------------------------
 

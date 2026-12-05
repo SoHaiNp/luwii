@@ -39,7 +39,14 @@ and the acid2 references:
     59.94, no missed refresh, memory);
   - a slow card (#73): with every sync of the log made slow on purpose
     (--test-slow-card), the game misses no refresh (the log is written by a
-    thread of its own), and the log on the card is whole.
+    thread of its own), and the log on the card is whole;
+  - battery saves (#30), with the counter ROM of tests/battery_rom.py (save
+    RAM and a clock), twice on the same card: first cut off by a power cut
+    (--test-power-cut), the card slow on purpose: the save written while
+    the game ran, on the save writer's thread, is on the card (counter 1)
+    and no refresh was missed; then a normal run: the counter goes to 2,
+    written at exit, and a clock set by hand on the card (in the Wii's
+    big-endian order) is loaded and kept.
 
 Negative controls show the picture checks can fail: one changed pixel in
 the framebuffer, the TV picture compared one block off, and a changed
@@ -60,13 +67,16 @@ import argparse
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import threading
+import time
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(REPO, "tests"))
 import acid2  # noqa: E402  (read_ppm, read_png, find_picture, downscale, compare)
+import battery_rom  # noqa: E402  (the counter ROM, #30)
 import cheevos_live  # noqa: E402  (the fake RetroAchievements server)
 from http.server import ThreadingHTTPServer  # noqa: E402
 
@@ -76,11 +86,12 @@ FRAMES = 300
 DOLPHIN_SECONDS = 120
 TV_TOLERANCE = 12  # per channel: YUV 4:2:2 and back loses a little
 FILL_RANGE = (0.5, 1.5)  # of the target, at the end (measured: 1.19 and 1.23); gross errors only
-OUR_MODULES = ("wii", "gx", "aud", "pad", "fe", "ra", "net", "http", "pace")
+OUR_MODULES = ("wii", "gx", "aud", "pad", "fe", "ra", "net", "http", "pace", "save")
 POWER_CUT_FRAMES = 480  # 8 s: past the first 5 s sync
 SLOW_FRAME, SLOW_MS = 60, 40  # main.c's SLOW_FRAME; 40 ms: 2 or 3 refreshes missed
 DROPOUT_POLLS = 12  # 200 ms: below input.c's half second, so no disconnection
 SLOW_CARD_FRAMES, SLOW_CARD_MS = 660, 300  # 11 s: a slow sync at the start, then every 5 s
+BATTERY_CUT_FRAMES, BATTERY_FRAMES, BATTERY_SLOW_MS = 420, 120, 300  # 7 s, then 2 s
 ACH_FRAMES = 240  # 4 s: the unlock (after 60 frames) shows from ~1 s for 4 s
 WII_UA_RE = re.compile(r"^LuWii/\d+\.\d+\.\d+ \(Wii\) gambatte_libretro/[A-Za-z0-9._-]+ "
                        r"rcheevos/\d+\.\d+(\.\d+)?$")
@@ -548,31 +559,32 @@ def run_slow_frame(dol, outdir):
     if len(lines) != 1:
         return [f"{len(lines)} 'missed' lines, expected 1 (the slow frame):"] + lines
     d = re.match(r"missed (\d+) refresh(?:es)? at [\d.]+ s, frame (\d+): pass ([\d.]+) ms = "
-                 r"log ([\d.]+), server ([\d.]+), core ([\d.]+), achievements ([\d.]+), "
+                 r"log ([\d.]+), save ([\d.]+), server ([\d.]+), core ([\d.]+), "
+                 r"achievements ([\d.]+), "
                  r"sound ([\d.]+), popup ([\d.]+), draw ([\d.]+), copy ([\d.]+); "
                  r"card writes ([\d.]+); (\d+) frames?$", lines[0])
     if not d:
         return [f"the line is not as expected: {lines[0]}"]
     missed, frame, pass_ms = int(d.group(1)), int(d.group(2)), float(d.group(3))
-    parts = [float(d.group(i)) for i in range(4, 12)]
+    parts = [float(d.group(i)) for i in range(4, 13)]  # log, save, server, core, ...
     if not 2 <= missed <= 3:
         problems.append(f"{missed} refreshes missed for {SLOW_MS} ms more, expected 2 or 3")
     if missed != total:
         problems.append(f"the line says {missed} missed, the exit summary {total}")
     if frame != SLOW_FRAME:
         problems.append(f"at frame {frame}, expected {SLOW_FRAME}")
-    if parts[2] < SLOW_MS:
-        problems.append(f"core {parts[2]} ms, expected at least {SLOW_MS}")
+    if parts[3] < SLOW_MS:
+        problems.append(f"core {parts[3]} ms, expected at least {SLOW_MS}")
     if not pass_ms - 1 <= sum(parts) <= pass_ms + 1:
         problems.append(f"the parts add up to {sum(parts):.1f} ms, the pass is {pass_ms}")
-    if int(d.group(13)) != 1:
-        problems.append(f"{d.group(13)} frames in the pass, expected 1")
+    if int(d.group(14)) != 1:
+        problems.append(f"{d.group(14)} frames in the pass, expected 1")
     problems += ["unexpected: " + n for n in ours_noisy(log)]
     card_log = os.path.join(base, "luwii.log")
     if not os.path.isfile(card_log) or lines[0] not in open(card_log).read():
         problems.append("luwii.log on the card lacks the line")
     return problems or (f"a frame {SLOW_MS} ms slow: one line, {missed} missed at frame {frame}, "
-                        f"core {parts[2]} ms of a {pass_ms} ms pass, as the exit summary")
+                        f"core {parts[3]} ms of a {pass_ms} ms pass, as the exit summary")
 
 
 def run_slow_card(dol, outdir):
@@ -620,6 +632,80 @@ def run_slow_card(dol, outdir):
     return problems or (f"{len(during)} log syncs {SLOW_CARD_MS} ms slower during the game: 0 "
                         f"refreshes missed in {SLOW_CARD_FRAMES} frames, the closing steps still "
                         f"wait for their lines, the log on the card whole")
+
+
+def run_battery(dol, outdir):
+    """Battery saves on the Wii (#30): see the module's docstring."""
+    base = fresh_card()
+    rom = os.path.join(base, "roms", "counter.gb")
+    with open(rom, "wb") as f:
+        f.write(battery_rom.make_rom())
+    srm = os.path.join(base, "saves", "counter.srm")
+    rtc = os.path.join(base, "saves", "counter.rtc")
+    with open(os.path.join(base, "args.txt"), "w") as f:
+        f.write(f"--frames {BATTERY_CUT_FRAMES} --test-power-cut "
+                f"--test-slow-card {BATTERY_SLOW_MS}\n")
+    proc, log = run_dolphin(dol)
+    with open(os.path.join(outdir, "battery-cut.log"), "w") as f:
+        f.write(log)
+    if "timed out" in proc.stderr:
+        return ["Dolphin did not stop when the program turned the Wii off"]
+    problems = []
+    count = battery_rom.counter(open(srm, "rb").read()) if os.path.isfile(srm) else None
+    if count != 1:
+        problems.append(f"after a power cut, counter.srm holds {count}, expected 1: the save "
+                        f"written while the game ran is not on the card")
+    if not re.search(r"\[save\] I wrote \S*counter\.srm \(8192 bytes\) in \d+ ms, on the save "
+                     r"writer thread", log):
+        problems.append("no 'wrote ...counter.srm ... on the save writer thread' line")
+    problems += re.findall(r"\[pace\] I missed .*", log)
+    if not os.path.isfile(rtc) or os.path.getsize(rtc) != 8:
+        problems.append("no 8-byte counter.rtc")
+    else:
+        t = struct.unpack(">Q", open(rtc, "rb").read())[0]  # the Wii's byte order
+        if abs(t - time.time()) > 2 * 24 * 3600:
+            problems.append(f"counter.rtc read big-endian is {t}, not near now: the clock is "
+                            f"not the core's 64-bit time in the Wii's order")
+    problems += ["unexpected: " + n for n in ours_noisy(log)]
+    if problems:
+        return problems
+
+    # A normal run on the same card, with a clock set 1000 days back.
+    old = int(time.time()) - 1000 * 24 * 3600
+    with open(rtc, "wb") as f:
+        f.write(struct.pack(">Q", old))
+    with open(os.path.join(base, "args.txt"), "w") as f:
+        f.write(f"--frames {BATTERY_FRAMES}\n")
+    if os.path.exists(sd_image()):
+        os.remove(sd_image())  # made again from the folder, with the new clock
+    proc, log = run_dolphin(dol)
+    with open(os.path.join(outdir, "battery.log"), "w") as f:
+        f.write(log)
+    if proc.returncode != 0 or "timed out" in proc.stderr:
+        return [f"run-dolphin.sh failed ({proc.returncode}) or the program did not exit"]
+    count = battery_rom.counter(open(srm, "rb").read()) if os.path.isfile(srm) else None
+    if count != 2:
+        problems.append(f"after the second run, counter.srm holds {count}, expected 2")
+    got = struct.unpack(">Q", open(rtc, "rb").read())[0] if os.path.isfile(rtc) else None
+    if got != old:
+        problems.append(f"counter.rtc holds {got}, not the {old} set before the run")
+    for want in ("I loaded sd:/luwii/saves/counter.srm (8192 bytes)",
+                 "I loaded sd:/luwii/saves/counter.rtc (8 bytes)",
+                 "I closing: the battery save", "battery save: 1 write handed over, 0 failed"):
+        if want not in log:
+            problems.append(f"no '{want}' line")
+    m = re.search(r"(\d+) refreshes, (\d+) missed", log)
+    if not m or int(m.group(2)) != 0:
+        problems.append(f"refreshes missed: {m.group(0) if m else 'no count'}")
+    problems += ["unexpected: " + n for n in ours_noisy(log)]
+    problems += exit_problems(log, f"--frames {BATTERY_FRAMES} done")
+    leftovers = sorted(set(os.listdir(os.path.join(base, "saves"))) -
+                       {"counter.srm", "counter.rtc"})
+    if leftovers:
+        problems.append(f"files left over in saves/: {leftovers}")
+    return problems or (f"a save written while the game ran survives a power cut (counter 1, "
+                        f"card {BATTERY_SLOW_MS} ms slower, 0 missed); the next run loads it "
+                        f"and writes 2 at exit; a clock set by hand is kept")
 
 
 def run_pad_dropout(dol, outdir):
@@ -770,6 +856,7 @@ def main():
     results.append(("net-stall", run_net_stall(dol, opts.out)))
     results.append(("slow-frame", run_slow_frame(dol, opts.out)))
     results.append(("slow-card", run_slow_card(dol, opts.out)))
+    results.append(("battery", run_battery(dol, opts.out)))
     results.append(("pad-dropout", run_pad_dropout(dol, opts.out)))
     results.append(("overlay", run_overlay(dol, opts.out)))
     failed = 0
