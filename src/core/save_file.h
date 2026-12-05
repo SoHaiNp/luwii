@@ -17,6 +17,10 @@
  *   - path.tmp alone: the write stopped between the delete and the
  *     rename; path.tmp is whole, and becomes path.
  *
+ * The same holds when the rename itself fails (a card failing): path.tmp
+ * is then the only copy, and the next write first puts it in place, never
+ * writing over it.
+ *
  * Any thread: no state of its own (the log is thread safe).
  */
 #ifndef LUWII_CORE_SAVE_FILE_H
@@ -27,14 +31,20 @@
 
 #define LW_SAVE_PATH_MAX 512
 #define LW_SAVE_KEEP_MAX 9 /* path.kept, path.kept2 ... path.kept9 */
+/* The longest path these functions take: path.kept9 must fit too. */
+#define LW_SAVE_PATH_LEN_MAX (LW_SAVE_PATH_MAX - sizeof ".kept9")
 
 enum lw_save_load {
 	LW_SAVE_LOADED,     /* the file filled the memory */
 	LW_SAVE_NONE,       /* no file yet: the memory is left as it was */
 	LW_SAVE_KEPT_ASIDE, /* a file of another size, renamed to kept and left
 	                       alone; the memory is left as it was */
-	LW_SAVE_FAILED      /* could not be read, or not kept aside: never write
-	                       over it (the memory is left as it was) */
+	LW_SAVE_KEEP_FULL,  /* a file of another size, and LW_SAVE_KEEP_MAX kept
+	                       aside already: never write over it (the memory is
+	                       left as it was) */
+	LW_SAVE_FAILED      /* could not be read, or not kept aside, or a path
+	                       longer than LW_SAVE_PATH_LEN_MAX: never write over
+	                       it (the memory is left as it was) */
 };
 
 /* Fills mem (size bytes) from path, as described above. kept receives the
@@ -44,7 +54,9 @@ enum lw_save_load lw_save_file_load(const char *path, void *mem, size_t size, ch
                                     size_t kept_size);
 
 /* Writes size bytes to path, as described above. false (logged) if any step
- * failed: path then holds the old save, or path.tmp the new one whole. */
+ * failed: path then holds the old save, or path.tmp the new one whole (or,
+ * if path.tmp was already the only copy and could not be put in place, that
+ * one, untouched). */
 bool lw_save_file_write(const char *path, const void *data, size_t size);
 
 #endif

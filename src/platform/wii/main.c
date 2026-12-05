@@ -602,6 +602,7 @@ static void log_memory(const char *when)
 
 /* The battery save (core/battery.h): main thread only. */
 static struct lw_battery battery;
+static bool save_thread = true; /* false: --test-save-no-thread */
 
 /* After the game is loaded, before its first frame: fills its save RAM and
  * clock from the card, and starts the writer if it has either. false: out
@@ -609,14 +610,14 @@ static struct lw_battery battery;
 static bool battery_open(const char *save_dir, const char *rom)
 {
 	static const struct lw_battery_io io = { NULL, lw_wii_save_write, lw_wii_save_failures };
-	size_t ram_size, clock_size;
-	void *ram = lw_frontend_memory(RETRO_MEMORY_SAVE_RAM, &ram_size);
-	void *rtc = lw_frontend_memory(RETRO_MEMORY_RTC, &clock_size);
+	size_t sizes[LW_BATTERY_KINDS];
+	void *ram = lw_frontend_memory(RETRO_MEMORY_SAVE_RAM, &sizes[LW_BATTERY_SAVE_RAM]);
+	void *rtc = lw_frontend_memory(RETRO_MEMORY_RTC, &sizes[LW_BATTERY_CLOCK]);
 
-	if (ram_size || clock_size)
-		lw_wii_save_writer_start(); /* else the writes happen here: logged */
-	return lw_battery_open(&battery, &io, save_dir, rom, ram, ram_size, rtc, clock_size,
-	                       clock_ms());
+	if (sizes[LW_BATTERY_SAVE_RAM] || sizes[LW_BATTERY_CLOCK])
+		lw_wii_save_writer_start(sizes, save_thread); /* else the writes happen here: logged */
+	return lw_battery_open(&battery, &io, save_dir, rom, ram, sizes[LW_BATTERY_SAVE_RAM], rtc,
+	                       sizes[LW_BATTERY_CLOCK], clock_ms());
 }
 
 /* At exit, before the core goes: what the game saved since the last write
@@ -626,11 +627,12 @@ static void battery_close(void)
 {
 	uint32_t start = clock_ms();
 	unsigned failures = lw_battery_failures(&battery), round;
+	bool handed = true;
 
 	if (lw_battery_active(&battery)) {
 		closing_step("the battery save");
 		for (round = 0; round < 2; round++) {
-			while (!lw_battery_flush(&battery, clock_ms()) &&
+			while (!(handed = lw_battery_flush(&battery, clock_ms())) &&
 			       clock_ms() - start < SAVE_EXIT_WAIT_MS)
 				usleep(1000);
 			while (!lw_wii_save_writer_idle() && clock_ms() - start < SAVE_EXIT_WAIT_MS)
@@ -639,6 +641,10 @@ static void battery_close(void)
 				break;
 			failures = lw_battery_failures(&battery);
 		}
+		if (!handed)
+			LW_LOGE(MOD, "the battery save's last changes could not be handed to the writer in "
+			             "%u ms (it was busy with the card): they are lost",
+			        (unsigned)(clock_ms() - start));
 	}
 	lw_battery_close(&battery);
 	if (!lw_wii_save_writer_stop())
@@ -671,6 +677,8 @@ static const char usage_text[] =
 	"  --test-slow-card MS with --frames: each sync of the log, and each\n"
 	"                      battery save write, takes MS ms longer (a slow card:\n"
 	"                      the game must not wait)\n"
+	"  --test-save-no-thread  with --frames: battery saves written by the\n"
+	"                      game's thread (the negative control of the above)\n"
 	"  --test-pad-dropout POLLS  with --frames: Wii Remote 1 unreadable for\n"
 	"                      POLLS polls, once (a dropout line in the log)\n"
 	"  --test-health-log MS  with --frames: the health line goes to the log\n"
@@ -776,6 +784,10 @@ int main(int argc, char **argv)
 			continue;
 		} else if (strcmp(arg, "--test-power-cut") == 0) {
 			power_cut = true;
+			continue;
+		} else if (strcmp(arg, "--test-save-no-thread") == 0) {
+			save_thread = false;
+			needs_frames = true;
 			continue;
 		} else if (strcmp(arg, "--overlay") == 0) {
 			overlay = true;

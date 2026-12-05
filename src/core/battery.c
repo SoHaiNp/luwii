@@ -75,8 +75,9 @@ bool lw_battery_add(struct lw_battery *b, enum lw_battery_kind kind, const char 
 		return true;
 	if (b->own_io)
 		b->io.user = b; /* b may have been copied since init */
-	if (strlen(path) >= sizeof p->path) {
-		LW_LOGE(MOD, "path too long: %s", path);
+	if (strlen(path) > LW_SAVE_PATH_LEN_MAX) {
+		LW_LOGE(MOD, "path too long (more than %u characters): %s",
+		        (unsigned)LW_SAVE_PATH_LEN_MAX, path);
 		lw_osd_push(LW_OSD_PROBLEM, HEADING, "Path too long: not saving", NULL);
 		return true;
 	}
@@ -102,6 +103,12 @@ bool lw_battery_add(struct lw_battery *b, enum lw_battery_kind kind, const char 
 	case LW_SAVE_KEPT_ASIDE:
 		lw_osd_push(LW_OSD_PROBLEM, HEADING, "Wrong size: old file kept aside", NULL);
 		p->on = true;
+		break;
+	case LW_SAVE_KEEP_FULL:
+		LW_LOGE(MOD, "the %s will not be saved this time: %s is left as it is",
+		        kind_name[kind], path);
+		lw_osd_push(LW_OSD_PROBLEM, HEADING, "Too many kept files: not saved", NULL);
+		p->on = false;
 		break;
 	case LW_SAVE_FAILED:
 		LW_LOGE(MOD, "the %s will not be saved this time: %s is left as it is",

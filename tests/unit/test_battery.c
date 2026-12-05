@@ -1,6 +1,9 @@
 /* Unit tests for src/core/battery.c and src/core/save_file.c (#30), in a
- * temporary folder. Run by `make test`. */
+ * temporary folder. Run by `make test`. Linked with -Wl,--wrap=rename: the
+ * renames go through __wrap_rename below, which can act as libfat's (the
+ * Wii) and fail on purpose. */
 #define _DEFAULT_SOURCE /* mkdtemp */
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -45,15 +48,39 @@ static void reset_log(void)
 	line_count = 0;
 }
 
-/* Some line has text. */
+/* How many lines have text. */
 static int logged(const char *text)
 {
-	int i;
+	int i, n = 0;
 
 	for (i = 0; i < line_count && i < MAX_LINES; i++)
 		if (strstr(lines[i], text))
-			return 1;
-	return 0;
+			n++;
+	return n;
+}
+
+/* ---- rename, as on the PC or as libfat ---------------------------------- */
+
+static bool rename_libfat; /* an existing name refused with EEXIST, as libfat does */
+static int rename_fail;    /* the next renames that would go through fail (EIO) */
+
+int __real_rename(const char *from, const char *to);
+int __wrap_rename(const char *from, const char *to);
+
+int __wrap_rename(const char *from, const char *to)
+{
+	struct stat st;
+
+	if (rename_libfat && stat(to, &st) == 0) {
+		errno = EEXIST;
+		return -1;
+	}
+	if (rename_fail > 0) {
+		rename_fail--;
+		errno = EIO;
+		return -1;
+	}
+	return __real_rename(from, to);
 }
 
 /* ---- files ------------------------------------------------------------- */
@@ -105,7 +132,9 @@ static int holds(const char *name, const void *data, size_t size)
 static void remove_all(void)
 {
 	static const char *const names[] = {
-		"g.srm", "g.srm.tmp", "g.srm.kept", "g.srm.kept2", "g.rtc", "g.rtc.tmp", "x.srm",
+		"g.srm", "g.srm.tmp", "g.srm.kept", "g.srm.kept2", "g.srm.kept3", "g.srm.kept4",
+		"g.srm.kept5", "g.srm.kept6", "g.srm.kept7", "g.srm.kept8", "g.srm.kept9", "g.rtc",
+		"g.rtc.tmp", "x.srm",
 	};
 	size_t i;
 
@@ -220,6 +249,138 @@ static void test_unfinished(void)
 	CHECK(holds("g.srm", whole, sizeof whole));
 	CHECK(file_size("g.srm.tmp") == -1);
 	CHECK(logged("recovered from"));
+}
+
+/* save_file on libfat (the Wii): an existing save is deleted, then the new
+ * one renamed. If that rename fails (a card failing), path.tmp is the only
+ * copy: a later write never writes over it, it puts it back first. */
+static void test_libfat(void)
+{
+	unsigned char v1[16], v2[16], v3[16], v4[16];
+
+	memset(v1, 1, sizeof v1);
+	memset(v2, 2, sizeof v2);
+	memset(v3, 3, sizeof v3);
+	memset(v4, 4, sizeof v4);
+	remove_all();
+	reset_log();
+	rename_libfat = true;
+	CHECK(lw_save_file_write(path("g.srm"), v1, sizeof v1)); /* no save yet: renamed */
+	CHECK(holds("g.srm", v1, sizeof v1));
+	CHECK(lw_save_file_write(path("g.srm"), v2, sizeof v2)); /* deleted, then renamed */
+	CHECK(holds("g.srm", v2, sizeof v2));
+	CHECK(file_size("g.srm.tmp") == -1);
+
+	/* The rename after the delete fails. */
+	rename_fail = 1;
+	CHECK(!lw_save_file_write(path("g.srm"), v3, sizeof v3));
+	CHECK(file_size("g.srm") == -1);
+	CHECK(holds("g.srm.tmp", v3, sizeof v3));
+	/* The next write cannot put it back either: it is left untouched. */
+	reset_log();
+	rename_fail = 1;
+	CHECK(!lw_save_file_write(path("g.srm"), v4, sizeof v4));
+	CHECK(holds("g.srm.tmp", v3, sizeof v3));
+	CHECK(file_size("g.srm") == -1);
+	CHECK(logged("cannot put"));
+	/* Then it is put back first, and the new save written after it. */
+	reset_log();
+	CHECK(lw_save_file_write(path("g.srm"), v4, sizeof v4));
+	CHECK(logged("put back from"));
+	CHECK(holds("g.srm", v4, sizeof v4));
+	CHECK(file_size("g.srm.tmp") == -1);
+	rename_libfat = false;
+	CHECK(rename_fail == 0);
+}
+
+/* LW_SAVE_KEEP_MAX files kept aside already: a save of another size is
+ * left as it is, and never written over. */
+static void test_keep_full(void)
+{
+	struct fake_io fio;
+	struct lw_battery_io io = { &fio, fake_write, fake_failures };
+	struct lw_battery b;
+	unsigned char small[10], mem[16], before[16];
+	char name[32], kept[256];
+	unsigned n;
+	uint32_t t;
+
+	memset(small, 7, sizeof small);
+	memset(before, 0xEE, sizeof before);
+	remove_all();
+	reset_log();
+	for (n = 1; n <= LW_SAVE_KEEP_MAX; n++) {
+		if (n == 1)
+			snprintf(name, sizeof name, "g.srm.kept");
+		else
+			snprintf(name, sizeof name, "g.srm.kept%u", n);
+		put(name, small, sizeof small);
+	}
+	put("g.srm", small, sizeof small);
+	memcpy(mem, before, sizeof mem);
+	CHECK(lw_save_file_load(path("g.srm"), mem, sizeof mem, kept, sizeof kept) ==
+	      LW_SAVE_KEEP_FULL);
+	CHECK(holds("g.srm", small, sizeof small));
+	CHECK(memcmp(mem, before, sizeof mem) == 0);
+	CHECK(logged("files are already kept aside"));
+
+	reset_log();
+	lw_osd_reset();
+	memset(&fio, 0, sizeof fio);
+	CHECK(lw_battery_open(&b, &io, dir, "g.gb", mem, sizeof mem, NULL, 0, 0));
+	CHECK(!lw_battery_active(&b));
+	CHECK(logged("will not be saved this time"));
+	lw_osd_update(0);
+	CHECK(lw_osd_showing());
+	mem[0] = 1;
+	for (t = 0; t < 10000; t += 16)
+		lw_battery_tick(&b, t);
+	CHECK(lw_battery_flush(&b, t));
+	CHECK(fio.writes == 0);
+	CHECK(holds("g.srm", small, sizeof small));
+	lw_battery_close(&b);
+}
+
+/* Paths up to LW_SAVE_PATH_LEN_MAX are taken (path.kept9 fits); a longer
+ * one is refused before any file is touched, and the player told. */
+static void test_path_limit(void)
+{
+	struct fake_io fio;
+	struct lw_battery_io io = { &fio, fake_write, fake_failures };
+	struct lw_battery b;
+	unsigned char ram[8] = { 0 };
+	char p[LW_SAVE_PATH_MAX + 8], kept[8];
+	size_t len;
+
+	/* Folders that do not exist, each name short enough for Linux. */
+	snprintf(p, sizeof p, "%s/no", dir);
+	while ((len = strlen(p)) < LW_SAVE_PATH_LEN_MAX - 4)
+		snprintf(p + len, sizeof p - len, "%s",
+		         LW_SAVE_PATH_LEN_MAX - 4 - len > 100 ? "/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" : "a");
+	snprintf(p + strlen(p), sizeof p - strlen(p), ".srm");
+	CHECK(strlen(p) == LW_SAVE_PATH_LEN_MAX);
+
+	reset_log();
+	lw_osd_reset();
+	memset(&fio, 0, sizeof fio);
+	lw_battery_init(&b, &io);
+	CHECK(lw_battery_add(&b, LW_BATTERY_SAVE_RAM, p, ram, sizeof ram, 0));
+	CHECK(lw_battery_active(&b)); /* no file yet */
+	CHECK(!logged("path too long"));
+	lw_battery_close(&b);
+
+	/* One character more. */
+	snprintf(p + strlen(p) - 4, sizeof p - (strlen(p) - 4), "a.srm");
+	CHECK(strlen(p) == LW_SAVE_PATH_LEN_MAX + 1);
+	lw_battery_init(&b, &io);
+	CHECK(lw_battery_add(&b, LW_BATTERY_SAVE_RAM, p, ram, sizeof ram, 0));
+	CHECK(!lw_battery_active(&b));
+	CHECK(logged("path too long"));
+	lw_osd_update(0);
+	CHECK(lw_osd_showing());
+	lw_battery_close(&b);
+	CHECK(lw_save_file_load(p, ram, sizeof ram, kept, sizeof kept) == LW_SAVE_FAILED);
+	CHECK(!lw_save_file_write(p, ram, sizeof ram));
 }
 
 /* save_file: another size is kept aside, never loaded nor written over;
@@ -359,7 +520,7 @@ static void test_failure(void)
 	struct lw_battery_io io = { &fio, fake_write, fake_failures };
 	struct lw_battery b;
 	unsigned char ram[8] = { 0 }, rtc[4] = { 0 };
-	uint32_t t;
+	uint32_t t, t0;
 
 	remove_all();
 	reset_log();
@@ -386,6 +547,23 @@ static void test_failure(void)
 	for (; t < 7000 + LW_BATTERY_RETRY_MS; t += 16)
 		lw_battery_tick(&b, t);
 	CHECK(fio.writes == 3);
+
+	/* Another failure soon after: logged, but no new note on screen. */
+	lw_osd_update(t + LW_OSD_SHOW_MS + 100);
+	CHECK(!lw_osd_showing());
+	t += LW_OSD_SHOW_MS + 100;
+	fio.fail = true;
+	ram[0] = 2;
+	for (t0 = t; t < t0 + LW_BATTERY_QUIET_MS + 3100; t += 16)
+		lw_battery_tick(&b, t);
+	CHECK(logged("of the battery save failed") == 2);
+	lw_osd_update(t);
+	CHECK(!lw_osd_showing());
+	/* Still failing LW_BATTERY_WARN_MS after the note: a new one. */
+	for (; t < 5000 + LW_BATTERY_WARN_MS + 2 * LW_BATTERY_RETRY_MS; t += 16)
+		lw_battery_tick(&b, t);
+	lw_osd_update(t);
+	CHECK(lw_osd_showing());
 	lw_battery_close(&b);
 }
 
@@ -491,6 +669,9 @@ int main(void)
 	test_write_load();
 	test_unfinished();
 	test_wrong_file();
+	test_libfat();
+	test_keep_full();
+	test_path_limit();
 	test_policy();
 	test_failure();
 	test_first_write();

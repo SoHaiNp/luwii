@@ -46,7 +46,9 @@ and the acid2 references:
     the game ran, on the save writer's thread, is on the card (counter 1)
     and no refresh was missed; then a normal run: the counter goes to 2,
     written at exit, and a clock set by hand on the card (in the Wii's
-    big-endian order) is loaded and kept.
+    big-endian order) is loaded and kept. Negative control: a third run
+    with the same slow card but the save written by the game's thread
+    (--test-save-no-thread) must miss refreshes.
 
 Negative controls show the picture checks can fail: one changed pixel in
 the framebuffer, the TV picture compared one block off, and a changed
@@ -694,6 +696,11 @@ def run_battery(dol, outdir):
                  "I closing: the battery save", "battery save: 1 write handed over, 0 failed"):
         if want not in log:
             problems.append(f"no '{want}' line")
+    closing = log.find("I closing: the battery save")
+    wrote = log.find("I wrote sd:/luwii/saves/counter.srm")
+    if closing < 0 or wrote < closing:
+        problems.append("the second run's save was not written at exit (after 'closing: the "
+                        "battery save')")
     m = re.search(r"(\d+) refreshes, (\d+) missed", log)
     if not m or int(m.group(2)) != 0:
         problems.append(f"refreshes missed: {m.group(0) if m else 'no count'}")
@@ -703,9 +710,36 @@ def run_battery(dol, outdir):
                        {"counter.srm", "counter.rtc"})
     if leftovers:
         problems.append(f"files left over in saves/: {leftovers}")
+    if problems:
+        return problems
+
+    # Negative control: the same slow card, the save written by the game's
+    # thread: refreshes are missed, so the first run's 0 means something.
+    with open(os.path.join(base, "args.txt"), "w") as f:
+        f.write(f"--frames {BATTERY_CUT_FRAMES} --test-power-cut "
+                f"--test-slow-card {BATTERY_SLOW_MS} --test-save-no-thread\n")
+    if os.path.exists(sd_image()):
+        os.remove(sd_image())
+    proc, log = run_dolphin(dol)
+    with open(os.path.join(outdir, "battery-no-thread.log"), "w") as f:
+        f.write(log)
+    if "timed out" in proc.stderr:
+        return ["the negative control: Dolphin did not stop when the program turned the Wii off"]
+    missed = re.findall(r"\[pace\] I missed .*card writes ([\d.]+)", log)
+    count = battery_rom.counter(open(srm, "rb").read()) if os.path.isfile(srm) else None
+    if "the save writer is off" not in log:
+        problems.append("the negative control: no 'the save writer is off' line")
+    if not missed or max(float(m) for m in missed) < BATTERY_SLOW_MS * 0.9:
+        problems.append(f"the negative control: the save written by the game's thread on a card "
+                        f"{BATTERY_SLOW_MS} ms slower missed no refresh, or none for the card "
+                        f"({missed}): the first run's 0 proves nothing")
+    if count != 3:
+        problems.append(f"the negative control: counter.srm holds {count}, expected 3")
     return problems or (f"a save written while the game ran survives a power cut (counter 1, "
-                        f"card {BATTERY_SLOW_MS} ms slower, 0 missed); the next run loads it "
-                        f"and writes 2 at exit; a clock set by hand is kept")
+                        f"card {BATTERY_SLOW_MS} ms slower, 0 missed; written by the game's "
+                        f"thread instead: {len(missed)} [pace] line(s), card writes up to "
+                        f"{max(float(m) for m in missed):.0f} ms); the next run loads it and "
+                        f"writes 2 at exit; a clock set by hand is kept")
 
 
 def run_pad_dropout(dol, outdir):

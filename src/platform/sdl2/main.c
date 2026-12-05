@@ -504,17 +504,22 @@ int main(int argc, char **argv)
 		goto out_sdl;
 	if (!(data = lw_cli_read_file(rom, &size)) || !lw_frontend_load(rom, data, size))
 		goto out;
-	if (!save_dir) {
-		if (!lw_cli_rom_dir(rom, rom_dir, sizeof rom_dir)) {
-			LW_LOGE(MOD, "the ROM's path is too long for a save directory: %s", rom);
-			goto out;
-		}
-		save_dir = rom_dir;
-	}
 	{
 		size_t ram_size, clock_size;
 		void *ram = lw_frontend_memory(RETRO_MEMORY_SAVE_RAM, &ram_size);
 		void *rtc = lw_frontend_memory(RETRO_MEMORY_RTC, &clock_size);
+
+		if (!save_dir) {
+			if (lw_cli_rom_dir(rom, rom_dir, sizeof rom_dir)) {
+				save_dir = rom_dir;
+			} else if (ram_size || clock_size) {
+				/* The game runs; only its save is not kept. */
+				LW_LOGW(MOD, "the ROM's folder is too long a path for battery saves (choose "
+				             "another with --save-dir): %s",
+				        rom);
+				lw_osd_push(LW_OSD_PROBLEM, "BATTERY SAVE", "Path too long: not saving", NULL);
+			}
+		}
 
 		if (!lw_battery_open(&battery, NULL, save_dir, rom, ram, ram_size, rtc, clock_size,
 		                     clock_ms()))

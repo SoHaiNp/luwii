@@ -177,7 +177,7 @@ $(OUT)/test_health: $(OUT)/obj/tests/unit/test_health.o $(OUT)/obj/src/core/heal
 $(OUT)/test_battery: $(OUT)/obj/tests/unit/test_battery.o $(OUT)/obj/src/core/battery.o \
   $(OUT)/obj/src/core/save_file.o $(OUT)/obj/src/core/log.o $(OUT)/obj/src/core/osd.o \
   $(OUT)/obj/src/core/font_8x16.o
-	$(CC) $(LINK_FLAGS) -o $@ $^
+	$(CC) $(LINK_FLAGS) -Wl,--wrap=rename -o $@ $^
 
 $(OUT)/test_dropout: $(OUT)/obj/tests/unit/test_dropout.o $(OUT)/obj/src/core/dropout.o \
   $(OUT)/obj/src/core/log.o

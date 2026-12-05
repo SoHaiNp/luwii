@@ -8,6 +8,7 @@
 
 #include <gctypes.h>
 
+#include "core/battery.h"
 #include "core/frontend.h"
 #include "core/log.h"
 #include "core/pace.h"
@@ -113,9 +114,11 @@ void lw_wii_input_test_disconnect(void);
 
 /* ---- save_writer.c ---------------------------------------------------- */
 
-/* The battery save's writer thread (core/battery.h). false (logged) if it
- * could not start: the writes then happen on the main thread. */
-bool lw_wii_save_writer_start(void);
+/* The battery save's writer (core/battery.h): a buffer of sizes[k] bytes
+ * for each kind of save, and the thread (unless thread is false: the
+ * --test-save-no-thread negative control). false (logged) without the
+ * thread: the writes then happen on the main thread. */
+bool lw_wii_save_writer_start(const size_t sizes[LW_BATTERY_KINDS], bool thread);
 /* struct lw_battery_io's write and failures. */
 bool lw_wii_save_write(void *user, unsigned slot, const char *path, const void *data,
                        size_t size);

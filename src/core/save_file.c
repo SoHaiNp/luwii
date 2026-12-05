@@ -5,6 +5,7 @@
 #include "core/save_file.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -22,37 +23,79 @@ static bool exists(const char *path)
 	return stat(path, &st) == 0;
 }
 
-static bool tmp_name(char *out, const char *path)
+/* Surely not there (not merely unreadable). */
+static bool missing(const char *path)
 {
-	int len = snprintf(out, LW_SAVE_PATH_MAX, "%s.tmp", path);
+	struct stat st;
 
-	return len > 0 && len < LW_SAVE_PATH_MAX;
+	return stat(path, &st) != 0 && errno == ENOENT;
 }
 
-/* path.kept, path.kept2...: the first free name. */
-static bool keep_aside(const char *path, char *kept, size_t kept_size)
+/* path.tmp; false (logged) if path is longer than LW_SAVE_PATH_LEN_MAX. */
+static bool tmp_name(char *out, const char *path)
+{
+	if (strlen(path) > LW_SAVE_PATH_LEN_MAX) {
+		LW_LOGE(MOD, "path too long: %s", path);
+		return false;
+	}
+	snprintf(out, LW_SAVE_PATH_MAX, "%s.tmp", path);
+	return true;
+}
+
+#ifdef __linux__
+/* On Linux a rename is on the disk only once its folder is synced. libfat
+ * (the Wii) syncs at each rename. */
+static void sync_folder(const char *path)
+{
+	char dir[LW_SAVE_PATH_MAX];
+	const char *slash = strrchr(path, '/');
+	int fd;
+
+	if (!slash)
+		snprintf(dir, sizeof dir, ".");
+	else if (slash == path)
+		snprintf(dir, sizeof dir, "/");
+	else
+		snprintf(dir, sizeof dir, "%.*s", (int)(slash - path), path);
+	fd = open(dir, O_RDONLY);
+	if (fd >= 0) {
+		fsync(fd);
+		close(fd);
+	}
+}
+#else
+static void sync_folder(const char *path)
+{
+	(void)path;
+}
+#endif
+
+/* path.kept, path.kept2...: the first free name (path is at most
+ * LW_SAVE_PATH_LEN_MAX long: checked by the caller). */
+static enum lw_save_load keep_aside(const char *path, char *kept, size_t kept_size)
 {
 	char name[LW_SAVE_PATH_MAX];
 	unsigned n;
 
 	for (n = 1; n <= LW_SAVE_KEEP_MAX; n++) {
-		int len = n == 1 ? snprintf(name, sizeof name, "%s.kept", path)
-		                 : snprintf(name, sizeof name, "%s.kept%u", path, n);
-
-		if (len <= 0 || len >= (int)sizeof name)
-			return false;
+		if (n == 1)
+			snprintf(name, sizeof name, "%s.kept", path);
+		else
+			snprintf(name, sizeof name, "%s.kept%u", path, n);
 		if (exists(name))
 			continue;
 		if (rename(path, name) != 0) {
 			LW_LOGE(MOD, "cannot rename %s to %s: %s", path, name, strerror(errno));
-			return false;
+			return LW_SAVE_FAILED;
 		}
 		if (kept_size)
 			snprintf(kept, kept_size, "%s", name);
-		return true;
+		return LW_SAVE_KEPT_ASIDE;
 	}
-	LW_LOGE(MOD, "%s: %d files already kept aside, none free", path, LW_SAVE_KEEP_MAX);
-	return false;
+	LW_LOGE(MOD, "%s has another size than the game's, and %d files are already kept aside: "
+	             "it is left as it is",
+	        path, LW_SAVE_KEEP_MAX);
+	return LW_SAVE_KEEP_FULL;
 }
 
 /* The whole file in a malloc'd buffer of exactly *size bytes (at most max
@@ -66,6 +109,7 @@ static unsigned char *read_whole(FILE *f, size_t max, size_t *size)
 		errno = ENOMEM;
 		return NULL;
 	}
+	errno = 0;
 	n = fread(buf, 1, max + 1, f);
 	if (ferror(f)) {
 		int err = errno ? errno : EIO;
@@ -83,15 +127,14 @@ enum lw_save_load lw_save_file_load(const char *path, void *mem, size_t size, ch
 {
 	char tmp[LW_SAVE_PATH_MAX];
 	unsigned char *buf;
+	enum lw_save_load aside;
 	size_t got = 0;
 	FILE *f;
 
 	if (kept_size)
 		kept[0] = '\0';
-	if (!tmp_name(tmp, path)) {
-		LW_LOGE(MOD, "path too long: %s", path);
+	if (!tmp_name(tmp, path))
 		return LW_SAVE_FAILED;
-	}
 	if (exists(tmp)) {
 		if (exists(path)) {
 			/* Stopped while writing it: it may be cut short. */
@@ -123,8 +166,9 @@ enum lw_save_load lw_save_file_load(const char *path, void *mem, size_t size, ch
 	}
 	if (got != size) {
 		free(buf);
-		if (!keep_aside(path, kept, kept_size))
-			return LW_SAVE_FAILED;
+		aside = keep_aside(path, kept, kept_size);
+		if (aside != LW_SAVE_KEPT_ASIDE)
+			return aside;
 		LW_LOGW(MOD, "%s has %s%lu bytes, the game %lu: kept aside as %s, the game starts "
 		             "without it",
 		        path, got > size ? "more than " : "", (unsigned long)(got > size ? size : got),
@@ -143,15 +187,24 @@ bool lw_save_file_write(const char *path, const void *data, size_t size)
 	FILE *f;
 	bool ok;
 
-	if (!tmp_name(tmp, path)) {
-		LW_LOGE(MOD, "path too long: %s", path);
+	if (!tmp_name(tmp, path))
 		return false;
+	if (exists(tmp) && missing(path)) {
+		/* The only copy: an earlier write stopped (or failed) between the
+		 * delete and the rename. In place first, never written over. */
+		if (rename(tmp, path) != 0) {
+			LW_LOGE(MOD, "cannot put %s back as %s: %s", tmp, path, strerror(errno));
+			return false;
+		}
+		LW_LOGW(MOD, "%s: put back from %s (an earlier write stopped just before the end)",
+		        path, tmp);
 	}
 	f = fopen(tmp, "wb");
 	if (!f) {
 		LW_LOGE(MOD, "cannot create %s: %s", tmp, strerror(errno));
 		return false;
 	}
+	errno = 0;
 	ok = fwrite(data, 1, size, f) == size && fflush(f) == 0 && fsync(fileno(f)) == 0;
 	if (!ok)
 		LW_LOGE(MOD, "cannot write %s: %s", tmp, strerror(errno ? errno : EIO));
@@ -163,8 +216,10 @@ bool lw_save_file_write(const char *path, const void *data, size_t size)
 		remove(tmp);
 		return false;
 	}
-	if (rename(tmp, path) == 0)
+	if (rename(tmp, path) == 0) {
+		sync_folder(path);
 		return true;
+	}
 	if (errno != EEXIST) {
 		/* path.tmp stays whole: the next load takes it if path is gone. */
 		LW_LOGE(MOD, "cannot rename %s to %s: %s", tmp, path, strerror(errno));

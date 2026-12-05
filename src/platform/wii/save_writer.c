@@ -2,14 +2,15 @@
  * the game never waits for the card (a real card at times takes ~130 ms per
  * sync, #73; a save write syncs three times, see core/save_file.h).
  *
- * One slot per kind of save (core/battery.h's slots): the main thread
- * copies the bytes into a free slot and wakes the writer; the writer takes
- * the slot, writes it with lw_save_file_write outside the lock, and frees
- * it. A slot still being written refuses a new write, which core/battery
- * tries again a second later.
+ * One slot per kind of save (core/battery.h's slots), its buffer made at
+ * start (the game's frames never allocate): the main thread copies the
+ * bytes into a free slot and wakes the writer; the writer takes the slot,
+ * writes it with lw_save_file_write outside the lock, and frees it. A slot
+ * still being written refuses a new write, which core/battery tries again a
+ * second later.
  *
- * Without the thread (it could not start), lw_wii_save_write writes at once,
- * on the main thread.
+ * Without the thread (it could not start, or the log has no lock for a
+ * second thread), lw_wii_save_write writes at once, on the main thread.
  */
 /* usleep with -std=c99 (newlib). */
 #define _DEFAULT_SOURCE
@@ -100,8 +101,31 @@ static void *writer_main(void *arg)
 	return NULL;
 }
 
-bool lw_wii_save_writer_start(void)
+bool lw_wii_save_writer_start(const size_t sizes[LW_BATTERY_KINDS], bool thread)
 {
+	unsigned k;
+
+	quit = false;
+	failures = 0;
+	card_ticks = 0;
+	for (k = 0; k < LW_BATTERY_KINDS; k++) {
+		if (!sizes[k] || slots[k].capacity >= sizes[k])
+			continue;
+		free(slots[k].buf);
+		slots[k].buf = malloc(sizes[k]);
+		slots[k].capacity = slots[k].buf ? sizes[k] : 0;
+		/* else made at the first write, logged if that fails too */
+	}
+	if (!thread) {
+		LW_LOGW(MOD, "the save writer is off (--test-save-no-thread): the game waits for the "
+		             "card when it saves");
+		return false;
+	}
+	if (!lw_log_has_lock()) {
+		LW_LOGW(MOD, "no log lock for a second thread: the game will wait for the card when it "
+		             "saves");
+		return false;
+	}
 	if (LWP_MutexInit(&lock, false) < 0)
 		goto fail;
 	if (LWP_CondInit(&wake) < 0) {
@@ -127,8 +151,16 @@ bool lw_wii_save_write(void *user, unsigned slot, const char *path, const void *
 	bool ok = false;
 
 	(void)user;
-	if (slot >= LW_BATTERY_KINDS || strlen(path) >= sizeof slots[slot].path)
-		return true; /* never happens (core/battery checks): dropped */
+	if (slot >= LW_BATTERY_KINDS || strlen(path) >= sizeof slots[slot].path) {
+		/* Never happens (core/battery checks): counted as a failed write. */
+		LW_LOGE(MOD, "cannot write %s: slot %u, or the path is too long", path, slot);
+		if (started)
+			LWP_MutexLock(lock);
+		failures++;
+		if (started)
+			LWP_MutexUnlock(lock);
+		return true;
+	}
 	if (started)
 		LWP_MutexLock(lock);
 	if (slots[slot].state == SLOT_FREE) {
