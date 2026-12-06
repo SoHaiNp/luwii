@@ -1,11 +1,13 @@
+/* SPDX-License-Identifier: MIT */
 /* LuWii's replacement for Gambatte's libretro/cc_resampler.c.
  *
  * Copyright (c) 2026 LuWii contributors. MIT License (see LICENSE in the
  * LuWii repository).
  *
- * Why: the upstream file is GPL-3.0, while the rest of Gambatte is
- * GPL-2.0-only, so a program containing both cannot be distributed
- * (THIRD_PARTY.md, #50). tools/build-core.sh copies this file over the
+ * Why: the upstream file's license cannot be combined with the rest of
+ * Gambatte (GPL-2.0-only) in a program that is distributed (THIRD_PARTY.md,
+ * #50; its wording is not repeated here, as tools/check-licenses.py would
+ * read it as this file's). tools/build-core.sh copies this file over the
  * upstream one in its out-of-tree copy of the core; the submodule is not
  * changed. Written from the interface in cc_resampler.h only.
  *
