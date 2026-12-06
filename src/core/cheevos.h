@@ -135,11 +135,20 @@ void lw_cheevos_test_retry(unsigned ms);
  * copy of the token meanwhile, wiped once logged in or given up. A token
  * the server refuses is not retried, nor a password login (not kept: who
  * typed it sees the error). A password login ends the token's retries.
+ * A login or set answered with a 5xx status counts as no answer, as does a
+ * cut connection; a 4xx or a JSON refusal does not. Answers cancelled by
+ * the exit are not retried.
  * Once logged in, a game waiting for the login loads as if it had just
  * started. A game's set that gets no answer is loaded again up to 3 times,
  * 15, 30 and 60 s after each failure. */
 void lw_cheevos_login_token(const char *username, const char *token);
-void lw_cheevos_login_password(const char *username, const char *password);
+/* false (logged), nothing sent, while a login is under way (a background
+ * retry of the stored token): the caller says "wait" and keeps the text. */
+bool lw_cheevos_login_password(const char *username, const char *password);
+/* While held (the Wii's keyboard is open, its own login to come), the
+ * stored login's retries wait; released, one that is due goes. Retries
+ * also wait while achievements are off, and go when they are turned on. */
+void lw_cheevos_hold_retries(bool hold);
 
 /* Identifies the loaded game (by hash) and loads its achievements. Waits
  * for the login if it is still running. Without a login (none yet, or it

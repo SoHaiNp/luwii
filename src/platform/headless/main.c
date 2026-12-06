@@ -32,6 +32,9 @@
 #define MOD "run"
 #define MAX_FRAMES 10000000ul /* about 46 hours of emulated time at 60 fps */
 #define MAX_SLOW_SET_MS 60000ul
+#define MAX_RETRY_MS 600000ul
+/* --test-ra-steps: how long a step waits for its condition. */
+#define STEP_WAIT_MS 20000u
 
 struct frame {
 	unsigned char *pixels; /* tightly packed copy of the last frame */
@@ -160,6 +163,116 @@ static int dump_ppm(const struct frame *fr, const char *path)
 	return ok;
 }
 
+static void step_sleep(unsigned ms)
+{
+	struct timespec ts = { (time_t)(ms / 1000), (long)(ms % 1000) * 1000000L };
+
+	while (nanosleep(&ts, &ts) == -1 && errno == EINTR)
+		;
+}
+
+static bool login_retry_waiting(void)
+{
+	struct lw_cheevos_summary s;
+
+	lw_cheevos_summary(&s);
+	return s.login_retrying && !s.logging_in;
+}
+
+static bool login_retry_in_flight(void)
+{
+	struct lw_cheevos_summary s;
+
+	lw_cheevos_summary(&s);
+	return s.login_retrying && s.logging_in;
+}
+
+static bool set_retry_waiting(void)
+{
+	struct lw_cheevos_summary s;
+
+	lw_cheevos_summary(&s);
+	return s.logged_in && lw_cheevos_retrying();
+}
+
+/* Polls (as between frames) until cond, at most STEP_WAIT_MS. */
+static bool step_wait(bool (*cond)(void))
+{
+	uint32_t start = clock_ms();
+
+	for (;;) {
+		lw_cheevos_poll();
+		lw_cheevos_idle();
+		if (cond())
+			return true;
+		if (clock_ms() - start >= STEP_WAIT_MS)
+			return false;
+		step_sleep(10);
+	}
+}
+
+/* --test-ra-steps (#92): the achievements driven as the Wii's HOME menu
+ * would, before the first frame, each step logged. false: a step's
+ * condition never came (logged). */
+static bool run_ra_steps(const char *steps, const char *rom, const void *data, size_t size)
+{
+	char list[512], *step, *save = NULL;
+
+	snprintf(list, sizeof list, "%s", steps);
+	for (step = strtok_r(list, ",", &save); step; step = strtok_r(NULL, ",", &save)) {
+		bool ok = true;
+
+		LW_LOGI(MOD, "--test-ra-steps: %s", step);
+		if (strcmp(step, "retrying") == 0) {
+			ok = step_wait(login_retry_waiting);
+		} else if (strcmp(step, "inflight") == 0) {
+			ok = step_wait(login_retry_in_flight);
+		} else if (strcmp(step, "setretry") == 0) {
+			ok = step_wait(set_retry_waiting);
+		} else if (strcmp(step, "off") == 0 || strcmp(step, "on") == 0) {
+			lw_cheevos_set_enabled(step[1] == 'n');
+		} else if (strcmp(step, "hold") == 0 || strcmp(step, "release") == 0) {
+			lw_cheevos_hold_retries(step[0] == 'h');
+		} else if (strncmp(step, "password=", 9) == 0) {
+			char password[256];
+			size_t n;
+
+			if (!fgets(password, sizeof password, stdin)) {
+				LW_LOGE(MOD, "--test-ra-steps: no password on stdin");
+				return false;
+			}
+			n = strcspn(password, "\r\n");
+			password[n] = '\0';
+			LW_LOGI(MOD, "--test-ra-steps: the password login %s",
+			        lw_cheevos_login_password(step + 9, password) ? "sent" : "refused");
+			memset(password, 0, sizeof password);
+		} else if (strcmp(step, "unload") == 0) {
+			lw_cheevos_unload_game();
+		} else if (strcmp(step, "load") == 0) {
+			lw_cheevos_load_game(rom, data, size);
+		} else if (strncmp(step, "sleep=", 6) == 0) {
+			unsigned long ms = strtoul(step + 6, NULL, 10);
+			uint32_t start = clock_ms();
+
+			while (clock_ms() - start < ms) {
+				lw_cheevos_poll();
+				lw_cheevos_idle();
+				step_sleep(10);
+			}
+		} else if (strcmp(step, "ready") == 0) {
+			lw_ra_wait_retries(STEP_WAIT_MS);
+		} else {
+			LW_LOGE(MOD, "--test-ra-steps: unknown step %s", step);
+			return false;
+		}
+		if (!ok) {
+			LW_LOGE(MOD, "--test-ra-steps: %s did not come in %u ms", step, STEP_WAIT_MS);
+			return false;
+		}
+	}
+	return true;
+}
+
 static void usage(FILE *out)
 {
 	fprintf(out,
@@ -178,6 +291,10 @@ static void usage(FILE *out)
 	        "  --test-retry-ms MS  with --achievements: a login or game's set that got no\n"
 	        "                      answer is tried again after MS ms (not 60 or 15 s),\n"
 	        "                      and the first frame waits through the retries\n"
+	        "  --test-ra-steps S   with --achievements: before the first frame, steps\n"
+	        "                      in turn (retrying, inflight, setretry, off, on, hold,\n"
+	        "                      release, password=USER (read from stdin), unload,\n"
+	        "                      load, sleep=MS, ready)\n"
 	        LW_RA_CLI_HELP
 	        LW_CLI_LOG_HELP);
 }
@@ -190,7 +307,7 @@ int main(int argc, char **argv)
 	struct lw_av_info av;
 	struct frame fr;
 	unsigned long frames = 300, hash_every = 0, slow_set_ms = 0, reset_frame = 0, retry_ms = 0, i;
-	const char *rom = NULL, *dump = NULL, *log_spec = NULL, *ra_login = NULL;
+	const char *rom = NULL, *dump = NULL, *log_spec = NULL, *ra_login = NULL, *ra_steps = NULL;
 	bool core_debug = false;
 	struct lw_ra_options ra;
 	static struct lw_battery battery;
@@ -249,11 +366,13 @@ int main(int argc, char **argv)
 			}
 			lw_cheevos_test_slow_set((unsigned)slow_set_ms);
 		} else if (strcmp(arg, "--test-retry-ms") == 0) {
-			if (!lw_cli_parse_count(val, MAX_SLOW_SET_MS, &retry_ms) || retry_ms == 0) {
+			if (!lw_cli_parse_count(val, MAX_RETRY_MS, &retry_ms) || retry_ms == 0) {
 				fprintf(stderr, "bad --test-retry-ms: %s\n", val);
 				return 2;
 			}
 			lw_cheevos_test_retry((unsigned)retry_ms);
+		} else if (strcmp(arg, "--test-ra-steps") == 0) {
+			ra_steps = val;
 		} else if (strcmp(arg, "--hash-every") == 0) {
 			if (!lw_cli_parse_count(val, MAX_FRAMES, &hash_every)) {
 				fprintf(stderr, "bad --hash-every: %s\n", val);
@@ -317,7 +436,10 @@ int main(int argc, char **argv)
 	if (ra.enabled && lw_ra_start(&ra, "Linux")) {
 		lw_cheevos_load_game(rom, data, size);
 		/* With a slow set, leave while it is still being built. */
-		if (retry_ms)
+		if (ra_steps) {
+			if (!run_ra_steps(ra_steps, rom, data, size))
+				goto out;
+		} else if (retry_ms)
 			lw_ra_wait_retries(30000);
 		else
 			lw_ra_wait_ready(slow_set_ms ? 0 : 15000);

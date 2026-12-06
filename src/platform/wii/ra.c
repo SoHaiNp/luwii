@@ -261,8 +261,9 @@ bool lw_wii_ra_login(const char *user, const char *password)
 	/* Asked for now: a network that failed is brought up again with this
 	 * request, not after its pause (#92). */
 	lw_http_wii_retry_now();
-	lw_cheevos_login_password(user, password); /* the request holds its own copy */
-	return true;
+	/* The request holds its own copy. Refused while a login is under way
+	 * (home.c checks that first). */
+	return lw_cheevos_login_password(user, password);
 }
 
 bool lw_wii_ra_token_saved(void)
