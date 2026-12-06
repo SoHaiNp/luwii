@@ -56,10 +56,12 @@
 
 static volatile bool net_up;
 /* The bring-ups after the first (#92): how many failed in a row, and when
- * the next may come (only the worker touches these, but for up_retry_at,
- * which lw_http_wii_retry_now sets from the main thread: one word). */
+ * the next may come (the worker's only). retry_asked is set by the main
+ * thread (lw_http_wii_retry_now) and cleared by the worker when it brings
+ * the network up: a bring-up failing meanwhile cannot lose it. */
 static unsigned up_failures;
-static volatile uint32_t up_retry_at;
+static uint32_t up_retry_at;
+static volatile bool retry_asked;
 static unsigned up_retry_ms = UP_RETRY_MS;
 static unsigned test_fail_ups; /* --test-net-fail: bring-ups made to fail */
 /* What the worker is doing, for the log when stopping it is slow: string
@@ -213,28 +215,36 @@ static s32 connect_one(uint32_t addr, unsigned port, uint32_t start, unsigned ti
 
 static bool network_up(struct lw_http_wii *h);
 
+/* Before each request, ahead of its timeouts (lw_net_ops.prepare): the
+ * network, if down, brought up again here on the worker, once the pause
+ * is over or a retry was asked for (one bring-up at a time: there is one
+ * worker; never on the game's thread); otherwise the request fails at
+ * once, as before #92. */
+static bool wii_prepare(void *user)
+{
+	int32_t left;
+
+	if (net_up)
+		return true;
+	left = (int32_t)(up_retry_at - clock_ms());
+	if (left > 0 && !retry_asked) {
+		LW_LOGD(MOD, "the network is down: next bring-up in %ld ms", (long)left);
+		return false;
+	}
+	return network_up(user);
+}
+
 static long wii_connect(void *user, const char *host, unsigned port, unsigned timeout_ms,
                         bool (*stop)(void *stop_user), void *stop_user)
 {
 	const struct lw_resolver resolver = { NULL, lookup, net_sleep_ms, net_clock_ms };
-	uint32_t addrs[LW_RESOLVE_MAX_ADDRS], addr, start;
+	uint32_t addrs[LW_RESOLVE_MAX_ADDRS], addr, start = clock_ms();
 	s32 s = -1, ret = -1;
 	int n, i, calls;
 
-	/* Down: brought up again here, on the worker, if the pause is over
-	 * (one bring-up at a time: there is one worker); otherwise this
-	 * request fails at once, as before #92. */
-	if (!net_up) {
-		int32_t left = (int32_t)(up_retry_at - clock_ms());
-
-		if (left > 0) {
-			LW_LOGD(MOD, "the network is down: next bring-up in %ld s", (long)(left + 999) / 1000);
-			return LW_NET_ERROR;
-		}
-		if (!network_up(user))
-			return LW_NET_ERROR;
-	}
-	start = clock_ms(); /* the timeout counts from now, not from the bring-up's start */
+	(void)user;
+	if (!net_up)
+		return LW_NET_ERROR;
 	set_doing("connecting");
 	/* timeout_ms covers the lookup and the connection, as on Linux. */
 	n = lw_resolve(&resolver, host, addrs, LW_RESOLVE_MAX_ADDRS, timeout_ms, stop, stop_user);
@@ -310,10 +320,10 @@ static void wii_close(void *user, long handle)
 	net_close((s32)handle);
 }
 
-/* user: the struct lw_http_wii (set by the worker: wii_connect may bring
+/* user: the struct lw_http_wii (set by the worker: wii_prepare may bring
  * the network up). */
 static const struct lw_net_ops net_wii = {
-	NULL, wii_connect, wii_send, wii_recv, wii_close, net_clock_ms, net_sleep_ms
+	NULL, wii_connect, wii_send, wii_recv, wii_close, net_clock_ms, net_sleep_ms, wii_prepare
 };
 
 /* ---- worker thread --------------------------------------------------------- */
@@ -425,6 +435,7 @@ static bool network_up(struct lw_http_wii *h)
 	uint32_t start = clock_ms(), pause;
 	s32 ret;
 
+	retry_asked = false; /* any bring-up answers the ask */
 	if (up_failures)
 		LW_LOGI(MOD, "bringing the network up again (retry %u)", up_failures);
 	else
@@ -445,9 +456,11 @@ static bool network_up(struct lw_http_wii *h)
 		pause = UP_RETRY_MAX_MS;
 	up_failures++;
 	up_retry_at = clock_ms() + pause;
+	/* The time it took is logged for the real Wii's rounds: a bring-up
+	 * runs on the worker, below the game, but IOS works meanwhile. */
 	LW_LOGW(MOD, "network unavailable (%d) after %lu ms: trying again with the next request "
-	             "after %lu s", (int)ret, (unsigned long)(clock_ms() - start),
-	        (unsigned long)(pause / 1000));
+	             "after %lu %s", (int)ret, (unsigned long)(clock_ms() - start),
+	        (unsigned long)(pause < 1000 ? pause : pause / 1000), pause < 1000 ? "ms" : "s");
 	return false;
 }
 
@@ -556,7 +569,7 @@ bool lw_http_wii_online(void)
 
 void lw_http_wii_retry_now(void)
 {
-	up_retry_at = clock_ms();
+	retry_asked = true;
 }
 
 void lw_http_wii_test_stall(unsigned ms)

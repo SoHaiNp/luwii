@@ -169,6 +169,13 @@ static long posix_send(void *user, long handle, const void *data, size_t len)
 		wait_fd((int)handle, POLLOUT, RECV_WAIT_MS);
 		return LW_NET_AGAIN;
 	}
+	/* The system's code, as the Wii logs IOS's (#92); this is the worker. */
+	{
+		int e = errno;
+
+		if (lw_log_has_lock())
+			LW_LOGD(MOD, "send failed: %d (%s)", -e, strerror(e));
+	}
 	return LW_NET_ERROR;
 }
 
@@ -182,7 +189,16 @@ static long posix_recv(void *user, long handle, void *buf, size_t len)
 	n = recv((int)handle, buf, len, 0);
 	if (n >= 0)
 		return (long)n;
-	return would_block() ? LW_NET_AGAIN : LW_NET_ERROR;
+	if (would_block())
+		return LW_NET_AGAIN;
+	/* The system's code, as the Wii logs IOS's (#92); this is the worker. */
+	{
+		int e = errno;
+
+		if (lw_log_has_lock())
+			LW_LOGD(MOD, "recv failed: %d (%s)", -e, strerror(e));
+	}
+	return LW_NET_ERROR;
 }
 
 static void posix_close(void *user, long handle)
@@ -192,7 +208,7 @@ static void posix_close(void *user, long handle)
 }
 
 static const struct lw_net_ops net_posix = {
-	NULL, posix_connect, posix_send, posix_recv, posix_close, posix_clock_ms, posix_sleep_ms
+	NULL, posix_connect, posix_send, posix_recv, posix_close, posix_clock_ms, posix_sleep_ms, NULL
 };
 
 const struct lw_net_ops *lw_net_posix(void)

@@ -45,6 +45,11 @@ struct lw_net_ops {
 	void (*close)(void *user, long handle);
 	uint32_t (*clock_ms)(void *user); /* any monotonic millisecond clock */
 	void (*sleep_ms)(void *user, unsigned ms);
+	/* May be NULL. Called first, before the request's timeouts start: the
+	 * network made ready (the Wii brings it up again after a failure, #92,
+	 * which may take ~30 s that must not count against the request).
+	 * false: the request fails with "could not connect". */
+	bool (*prepare)(void *user);
 };
 
 struct lw_http_request {

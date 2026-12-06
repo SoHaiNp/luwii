@@ -26,6 +26,7 @@ enum { LOADER_IDLE, LOADER_RUNNING, LOADER_DONE };
 /* How a request for a game's achievement set begins (rc_api puts r first). */
 #define SET_REQUEST "r=achievementsets&"
 #define AWARD_REQUEST "r=awardachievement&"
+#define LOGIN_REQUEST "r=login2&"
 /* Smaller answers are built on the main thread: in well under a ms, and
  * among them every "unknown game" answer (rc_client then makes it the
  * current game without its lock: it must not happen on the loader). */
@@ -55,6 +56,7 @@ struct call {
 	bool has_post, has_type;
 	bool set; /* asks for a game's achievement set */
 	bool award; /* an unlock: see without_remaining */
+	bool login; /* a login: a 5xx answer counts as none (#92) */
 };
 
 static struct {
@@ -105,6 +107,7 @@ static struct {
 	uint32_t login_retry_at;
 	char retry_user[LW_CHEEVOS_USER_MAX];
 	char retry_token[LW_CHEEVOS_TOKEN_MAX];
+	bool retries_held; /* lw_cheevos_hold_retries: the keyboard is open */
 	bool load_retry; /* the game's set got no answer: loaded again at load_retry_at */
 	unsigned load_retries;
 	uint32_t load_retry_at;
@@ -125,6 +128,23 @@ static uint32_t retry_pause(uint32_t first, unsigned n, uint32_t max)
 	while (n-- && pause < max)
 		pause *= 2;
 	return pause < max ? pause : max;
+}
+
+/* "300 ms", "4 s": a pause for the log. */
+static const char *pause_text(char *buf, size_t cap, uint32_t ms)
+{
+	if (ms < 1000)
+		snprintf(buf, cap, "%lu ms", (unsigned long)ms);
+	else
+		snprintf(buf, cap, "%lu s", (unsigned long)(ms + 999) / 1000);
+	return buf;
+}
+
+/* The queue is closing (the exit): an answer that is "cancelled" is not
+ * the server's, and nothing is tried again. */
+static bool exiting(void)
+{
+	return !ra.http || lw_http_queue_is_closed(ra.http);
 }
 
 /* No more login retries: the stored token's copy wiped. */
@@ -385,9 +405,9 @@ static void on_http_done(void *user, const struct lw_http_response *res)
 	rc_api_server_response_t response;
 	rc_client_server_callback_t callback;
 	void *data;
-	bool set;
+	bool set, no_answer;
 	uint32_t start;
-	char *edited = NULL;
+	char *edited = NULL, server_failed[40];
 
 	if (c->award && !rc_client_get_game_info(ra.client))
 		edited = without_remaining(res);
@@ -396,17 +416,23 @@ static void on_http_done(void *user, const struct lw_http_response *res)
 	callback = c->callback;
 	data = c->callback_data;
 	set = c->set && !res->error && res->status == 200;
+	/* A login's or a set's answer from a failing server (5xx, often an
+	 * HTML page from a proxy: rc_client would take it as a refusal) is no
+	 * answer: tried again (#92). A 4xx or a JSON refusal stays one. */
+	no_answer = res->error || ((c->login || c->set) && res->status >= 500);
 	free_call(c);
 	unlock();
 	/* A game's set, big enough to be worth a thread (LOADER_MIN_BYTES). */
 	if (set && res->body_len >= LOADER_MIN_BYTES && hand_to_loader(callback, data, res))
 		return;
 	memset(&response, 0, sizeof response);
-	if (res->error) {
+	if (no_answer) {
 		/* Never reached the server, or the answer was cut: rc_client
 		 * retries these (an unlock is kept until it gets through). */
-		response.body = res->error;
-		response.body_length = strlen(res->error);
+		if (!res->error)
+			snprintf(server_failed, sizeof server_failed, "server error %d", res->status);
+		response.body = res->error ? res->error : server_failed;
+		response.body_length = strlen(response.body);
 		response.http_status_code = RC_API_SERVER_RESPONSE_RETRYABLE_CLIENT_ERROR;
 	} else {
 		response.body = edited ? edited : res->body;
@@ -481,6 +507,8 @@ static void RC_CCONV server_call(const rc_api_request_t *request,
 		c->copy = NULL;
 		c->set = request->post_data &&
 		         strncmp(request->post_data, SET_REQUEST, sizeof SET_REQUEST - 1) == 0;
+		c->login = request->post_data &&
+		           strncmp(request->post_data, LOGIN_REQUEST, sizeof LOGIN_REQUEST - 1) == 0;
 		c->award = request->post_data &&
 		           strncmp(request->post_data, AWARD_REQUEST, sizeof AWARD_REQUEST - 1) == 0;
 		/* Failed unless sent or kept below: reported by the next poll. */
@@ -597,19 +625,26 @@ static void RC_CCONV login_done(int result, const char *error, rc_client_t *clie
 		 * the whole session. A refused token is not (#80's "log in
 		 * again"), nor a password, which is not kept: who typed it sees
 		 * the error and can send it again. */
+		if (!by_password && ra.login_error == LW_CHEEVOS_LOGIN_NO_ANSWER && ra.retry_user[0] &&
+		    exiting()) {
+			LW_LOGI(MOD, "the login was cancelled by the exit: no retry");
+			stop_login_retry();
+			return;
+		}
 		if (!by_password && ra.login_error == LW_CHEEVOS_LOGIN_NO_ANSWER && ra.retry_user[0]) {
 			uint32_t pause = retry_pause(LOGIN_RETRY_MS, ra.login_retries, LOGIN_RETRY_MAX_MS);
+			char in[24];
 
 			ra.login_retry = true;
 			ra.login_retry_at = lw_log_now_ms() + pause;
+			pause_text(in, sizeof in, pause);
 			if (ra.login_retries)
-				LW_LOGI(MOD, "login retry %u got no answer (%s): trying again in %lu s",
-				        ra.login_retries, error ? error : rc_error_str(result),
-				        (unsigned long)(pause + 999) / 1000);
+				LW_LOGI(MOD, "login retry %u got no answer (%s): trying again in %s",
+				        ra.login_retries, error ? error : rc_error_str(result), in);
 			else
 				note(LW_CHEEVOS_NOTE_PROBLEM, "Login failed: trying again",
-				     "RetroAchievements login failed: %s: trying again in %lu s",
-				     error ? error : rc_error_str(result), (unsigned long)(pause + 999) / 1000);
+				     "RetroAchievements login failed: %s: trying again in %s",
+				     error ? error : rc_error_str(result), in);
 			return;
 		}
 		if (ra.login_retries)
@@ -678,16 +713,25 @@ static void finish_load(int result, const char *error)
 		ra.load_started = false; /* the next successful login tries again */
 	/* No answer for the game's set (#92; a real Wii's request was cut 3 s
 	 * in): tried again a few times, as if the game had just started. */
+	if (result == RC_NO_RESPONSE && exiting()) {
+		LW_LOGI(MOD, "the game's achievements were cancelled by the exit: no retry");
+		ra.state = ra.login;
+		return;
+	}
 	if (result == RC_NO_RESPONSE && ra.wanted && !ra.disabled && ra.load_retries < LOAD_RETRIES) {
 		uint32_t pause = retry_pause(LOAD_RETRY_MS, ra.load_retries, (uint32_t)-1);
+		char in[24];
 
 		ra.load_retry = true;
 		ra.load_retry_at = lw_log_now_ms() + pause;
 		ra.state = LW_CHEEVOS_LOADING;
-		LW_LOGI(MOD, "the game's achievements got no answer (%s): trying again in %lu s",
-		        error ? error : rc_error_str(result), (unsigned long)(pause + 999) / 1000);
+		LW_LOGI(MOD, "the game's achievements got no answer (%s): trying again in %s",
+		        error ? error : rc_error_str(result), pause_text(in, sizeof in, pause));
 		return;
 	}
+	if (result == RC_NO_RESPONSE && ra.load_retries)
+		LW_LOGI(MOD, "the game's achievements got no answer after %u retries: given up",
+		        ra.load_retries);
 	if (result == RC_OK)
 		ra.load_retries = 0;
 	if (result == RC_NO_GAME_LOADED || (result == RC_OK && game && game->id == 0)) {
@@ -818,6 +862,11 @@ void lw_cheevos_test_retry(unsigned ms)
 	test_retry_ms = ms;
 }
 
+void lw_cheevos_hold_retries(bool hold)
+{
+	ra.retries_held = hold;
+}
+
 bool lw_cheevos_retrying(void)
 {
 	return ra.client && (ra.login_retry || ra.load_retry);
@@ -846,10 +895,18 @@ void lw_cheevos_login_token(const char *username, const char *token)
 	begin_token_login(username, token);
 }
 
-void lw_cheevos_login_password(const char *username, const char *password)
+bool lw_cheevos_login_password(const char *username, const char *password)
 {
 	if (!ra.client)
-		return;
+		return false;
+	/* A login under way (a background retry of the stored token, #92):
+	 * rc_client would refuse a second one, and aborting the first is not
+	 * safe (its late answer would be taken as this one's). The caller
+	 * says "wait". */
+	if (ra.login == LW_CHEEVOS_LOGGING_IN) {
+		LW_LOGI(MOD, "a login is under way: the password login was not sent");
+		return false;
+	}
 	/* Typed by the user: it replaces the stored token's retries (#92). */
 	stop_login_retry();
 	ra.state = ra.login = LW_CHEEVOS_LOGGING_IN;
@@ -857,6 +914,7 @@ void lw_cheevos_login_password(const char *username, const char *password)
 	ra.password_login = true;
 	LW_LOGI(MOD, "logging in as %s (password)", username);
 	rc_client_begin_login_with_password(ra.client, username, password, login_done, NULL);
+	return true;
 }
 
 static void start_load(void)
@@ -911,7 +969,7 @@ static void unload(void)
 		ra.loader = LOADER_IDLE;
 		unlock();
 	}
-	if (ra.state == LW_CHEEVOS_LOADING) {
+	if (ra.state == LW_CHEEVOS_LOADING && !ra.load_retry) { /* a retry waiting is no load */
 		ra.cancelled_load = true;
 		LW_LOGI(MOD, "the game's achievements were still loading: cancelled");
 	}
@@ -948,6 +1006,8 @@ void lw_cheevos_set_enabled(bool on)
 	}
 	LW_LOGI(MOD, "achievements turned on");
 	ra.load_retries = 0;
+	if (ra.login_retry)
+		ra.login_retry_at = lw_log_now_ms(); /* the login's retry, held while off: now */
 	if (ra.wanted && ra.login == LW_CHEEVOS_LOGGED_IN)
 		start_load();
 }
@@ -1072,7 +1132,9 @@ static void retries_due(void)
 {
 	uint32_t now = lw_log_now_ms();
 
-	if (ra.login_retry && ra.login == LW_CHEEVOS_FAILED &&
+	/* Not while achievements are off (nothing is sent then), nor while
+	 * the keyboard is open (its own login comes): kept for later. */
+	if (ra.login_retry && ra.login == LW_CHEEVOS_FAILED && !ra.disabled && !ra.retries_held &&
 	    (int32_t)(now - ra.login_retry_at) >= 0) {
 		ra.login_retries++;
 		LW_LOGI(MOD, "trying the RetroAchievements login again (retry %u)", ra.login_retries);

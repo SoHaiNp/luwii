@@ -22,9 +22,12 @@
  *
  * If the network does not come up, requests fail with "could not connect"
  * (and the reason is logged). The worker tries again (#92) with the first
- * request at least 60 s after the failure, the pause doubling up to 5 min:
- * always on the worker, so never more than one bring-up at a time and
- * never on the game's thread; requests in between fail at once. The log lock is installed by start
+ * request at least 60 s after the failure, the pause doubling up to 5 min,
+ * before the request's timeouts start (lw_net_ops.prepare): always on the
+ * worker, so never more than one bring-up at a time and never on the
+ * game's thread; requests in between fail at once.
+ *
+ * The log lock is installed by start
  * (LWP mutex); lw_http_wii_stop cancels what is left, waits for the worker
  * (never longer than it is told: a worker stuck in libogc is left behind,
  * with a warning saying what it was doing) and shuts the network down.
