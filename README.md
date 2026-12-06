@@ -51,7 +51,7 @@ make test-dolphin                           # the Wii program and its HTTP clien
 
 Cores are built out of tree, from a copy under `build/cores/`, so the submodules stay clean. Each core also yields `lib<core>_libretro_common.a`, the core's own copy of libretro-common: statically linked cores expect the frontend to provide it. The Linux build uses the host compiler; `LUWII_CFLAGS` adds flags such as sanitizers. `make` runs `tools/build-core.sh` when the core library is missing.
 
-`make` needs the SDL2 development files for the window program: `sudo apt install libsdl2-dev` (Debian, Ubuntu, Pop!_OS).
+`make` needs the SDL2 development files for the window program and zlib's for games in `.zip` files: `sudo apt install libsdl2-dev zlib1g-dev` (Debian, Ubuntu, Pop!_OS).
 
 ### Log levels
 

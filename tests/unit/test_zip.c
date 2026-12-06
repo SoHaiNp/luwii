@@ -221,6 +221,40 @@ int main(void)
 	CHECK(find(&z, LW_ZIP_GAME_MAX, &g) == LW_ZIP_OK && same(&g, rom, sizeof rom));
 	free(g.data);
 
+	/* A comment holding an end record of its own that fits but makes no
+	 * sense (its directory 1 MB away): passed over for the real one. */
+	{
+		static const unsigned char fake[22] = { 'P', 'K', 5, 6, 0, 0, 0, 0, 1, 0, 1, 0,
+		                                        0x10, 0, 0, 0, 0, 0, 0x10, 0, 0, 0 };
+
+		make_zip(&z, f, 1, NULL);
+		put16(z.bytes + z.eocd + 20, sizeof fake);
+		memcpy(z.bytes + z.len, fake, sizeof fake);
+		z.len += sizeof fake;
+		CHECK(find(&z, LW_ZIP_GAME_MAX, &g) == LW_ZIP_OK && same(&g, rom, sizeof rom));
+		free(g.data);
+		/* Without the real one, the fake one's reason. */
+		memset(z.bytes + z.eocd, 0, 4);
+		CHECK(find(&z, LW_ZIP_GAME_MAX, &g) == LW_ZIP_DAMAGED && !g.data);
+	}
+
+	/* Names over LW_ZIP_NAME_MAX are skipped: alone, no game; before a
+	 * game, the game. */
+	{
+		static char long_name[LW_ZIP_NAME_MAX + 10];
+
+		memset(long_name, 'a', sizeof long_name - 1);
+		memcpy(long_name + sizeof long_name - 4, ".gb", 4);
+		f[0] = file(long_name, other, sizeof other, 0);
+		make_zip(&z, f, 1, NULL);
+		CHECK(find(&z, LW_ZIP_GAME_MAX, &g) == LW_ZIP_NO_GAME && !g.data);
+		f[1] = file("Game.gb", rom, sizeof rom, 8);
+		make_zip(&z, f, 2, NULL);
+		CHECK(find(&z, LW_ZIP_GAME_MAX, &g) == LW_ZIP_OK && same(&g, rom, sizeof rom) &&
+		      strcmp(g.name, "Game.gb") == 0);
+		free(g.data);
+	}
+
 	/* Several files: a readme first, then two games: the first game. */
 	f[0] = file("readme.txt", readme, sizeof readme, 0);
 	f[1] = file("First.DMG", other, sizeof other, 8);

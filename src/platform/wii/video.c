@@ -611,10 +611,10 @@ void lw_wii_video_text(void)
 {
 	void *fb = xfb[current_xfb ^ 1]; /* the one on screen */
 
-	if (gx_on) {
-		GX_AbortFrame();
-		gx_on = false;
-	}
+	/* No GX_AbortFrame: GX would have to start again (gx_start), with a
+	 * second GX_Init and a second command queue, when the list comes back
+	 * after the error. The GPU is idle here (each copy waits with
+	 * GX_DrawDone), and the next copy goes to the other framebuffer. */
 	VIDEO_ClearFrameBuffer(rmode, fb, COLOR_BLACK);
 	console_init(fb, 40, 40, rmode->fbWidth, rmode->xfbHeight, rmode->fbWidth * VI_DISPLAY_PIX_SZ);
 	VIDEO_SetNextFramebuffer(fb);
