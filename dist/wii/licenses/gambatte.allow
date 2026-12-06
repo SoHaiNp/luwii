@@ -37,14 +37,15 @@ default cores/overrides/gambatte/                   MIT            # ours (LICEN
 default cores/gambatte/                             GPL-2.0-only   # cores/gambatte/COPYING
 default cores/gambatte/libgambatte/libretro-common/ MIT            # libretro-common is MIT
 
-# System libraries, from devkitPPC and libogc (versions in SOURCE.txt). A
-# new library is one line here and its text in this folder, e.g. zlib from
-# devkitPro's portlibs: archive portlibs/ppc/lib/libz.a zlib.txt
+# System libraries, from devkitPPC, libogc and devkitPro's portlibs (versions
+# in SOURCE.txt). A new library is one line here and its text in this folder.
 archive libogc/lib/wii/libogc.a                     libogc.txt
 archive libogc/lib/wii/libaesnd.a                   libogc.txt
 archive libogc/lib/wii/libwiiuse.a                  libogc-wiiuse-GPL-3.0-with-exception.txt
 archive libogc/lib/wii/libbte.a                     lwbt.txt
 archive libogc/lib/wii/libfat.a                     libfat-libdvm-ZPL-2.1.txt
+# zlib, for games in .zip files (#81).
+archive portlibs/ppc/lib/libz.a                     zlib.txt
 # devkitPPC's newlib package (crtmain.o and libsysbase.a included).
 archive devkitPPC/powerpc-eabi/lib/libc.a           newlib.txt
 archive devkitPPC/powerpc-eabi/lib/libm.a           newlib.txt
