@@ -1,10 +1,14 @@
 name: release
 
 # A GitHub Release from a version tag (#82): push `v0.1.0` and CI builds the
-# Wii program from that commit, checks it, zips it for the SD card and
-# publishes the zip with the CHANGELOG's notes. The tag must match
+# Wii program from that commit, checks it, zips it for the SD card and makes a
+# **draft** Release with the zip and the CHANGELOG's notes. The tag must match
 # src/core/version.h, and the CHANGELOG's section for it must carry a date
 # (not "unreleased"): set both, merge, then tag.
+#
+# A draft, because the image (devkitppc:latest) may have changed since the
+# last test on a Wii: the maintainer runs the draft's own zip on a real Wii
+# (#83), then publishes it (`gh release edit v0.1.0 --draft=false`).
 
 on:
   push:
@@ -69,4 +73,5 @@ jobs:
             --repo "${GITHUB_REPOSITORY}" \
             --title "LuWii ${GITHUB_REF_NAME}" \
             --notes-file release/notes.md \
-            --verify-tag
+            --verify-tag \
+            --draft

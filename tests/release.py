@@ -5,7 +5,8 @@ build needed.
 - A good app gives a zip with apps/luwii/ (every file, the licenses folder
   included) and an empty luwii/roms/, nothing else; the same folder gives
   the same bytes twice (reproducible).
-- Each thing a player would trip on stops it, named: a missing file, an
+- Each thing a player would trip on stops it, named: a missing file, a
+  file left from an older build, an
   icon that is not 128x48 or not a PNG, meta.xml's version not the
   program's, a SOURCE.txt with no commit, and, with --release, a build with
   uncommitted changes.
@@ -110,6 +111,7 @@ def main():
          "icon.png is not a PNG"),
         ("meta.xml's version not the program's",
          {"meta.xml": b"<app><version>0.0.1</version></app>"}, (), "meta.xml says version 0.0.1"),
+        ("a file left from an older build", {"old-boot.dol": b"x"}, (), "not made by the build"),
         ("a SOURCE.txt with no commit", {"licenses/SOURCE.txt": b"Built outside git\n"}, (),
          "names no commit"),
         ("--release with uncommitted changes",
@@ -143,6 +145,10 @@ def main():
     check(p.returncode == 0 and "- first" in p.stdout and "newer" not in p.stdout
           and "https://example" not in p.stdout and "luwii-0.1.0-wii.zip" in p.stdout,
           "release-notes prints only its version's section, with the install line (%r)" % p.stdout)
+    p = notes(two.replace("- first", "- first\n[note]: kept, not a link definition at the end"),
+              "0.1.0")
+    check(p.returncode == 0 and "[note]: kept" in p.stdout and "https://example" not in p.stdout,
+          "release-notes removes only the link definitions at the end (%r)" % p.stdout)
     p = notes(two.replace("2026-12-07", "unreleased"), "0.1.0")
     check(p.returncode == 1 and "set its date" in p.stderr,
           "release-notes refuses a section still marked unreleased")

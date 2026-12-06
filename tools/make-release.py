@@ -13,8 +13,13 @@ icon.png is a 128x48 PNG, and licenses/SOURCE.txt names a commit. With
 --release (CI, from a tag) the source must also be clean: a published .dol
 must match its source archive exactly (GPL-2.0, see THIRD_PARTY.md).
 
+Anything else in the app folder (a file left from an older build) stops it:
+the zip carries only what a build makes.
+
 The zip is reproducible: entries sorted, times fixed (SOURCE_DATE_EPOCH if
-set, else 1 January 1980), so the same app folder gives the same bytes.
+set, else 1 January 1980), so the same app folder gives the same bytes with
+the same Python and zlib. (The source archive inside is not reproducible
+itself: it is made by tar and gzip at build time.)
 
     tools/make-release.py --app build/wii/apps/luwii --version 0.1.0 \
         --out build/release/luwii-0.1.0-wii.zip [--release]
@@ -31,6 +36,8 @@ import time
 import zipfile
 
 REQUIRED = ("boot.dol", "meta.xml", "icon.png", "licenses/SOURCE.txt", "luwii-source.tar.gz")
+# What a build puts in the app folder: the files above and licenses/*.txt.
+ALLOWED = set(REQUIRED)
 ICON_SIZE = (128, 48)
 
 
@@ -50,6 +57,12 @@ def check(app, version, release):
             problems.append("%s: missing (run `make wii`)" % os.path.join(app, rel))
     if problems:
         return problems
+    for root, _dirs, files in os.walk(app):
+        for f in files:
+            rel = os.path.relpath(os.path.join(root, f), app).replace(os.sep, "/")
+            if rel not in ALLOWED and not re.fullmatch(r"licenses/[^/]+\.txt", rel):
+                problems.append("%s: not made by the build (left from an older one?): "
+                                "`make clean` or remove it" % rel)
     meta = open(os.path.join(app, "meta.xml"), encoding="utf-8").read()
     m = re.search(r"<version>([^<]*)</version>", meta)
     if not m:
@@ -86,11 +99,11 @@ def entries(app):
 
 
 def write_zip(out, app):
-    epoch = int(os.environ.get("SOURCE_DATE_EPOCH", "315532800"))  # 1980-01-01
+    epoch = int(os.environ.get("SOURCE_DATE_EPOCH") or "315532800")  # 1980-01-01
     stamp = time.gmtime(max(epoch, 315532800))[:6]
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
     tmp = out + ".tmp"
-    with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
+    with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
         for name, path in entries(app):
             info = zipfile.ZipInfo(name, stamp)
             info.create_system = 3  # Unix, so the modes below are read
@@ -99,9 +112,8 @@ def write_zip(out, app):
                 z.writestr(info, b"")
             else:
                 info.external_attr = 0o100644 << 16
-                info.compress_type = zipfile.ZIP_DEFLATED
                 with open(path, "rb") as f:
-                    z.writestr(info, f.read())
+                    z.writestr(info, f.read(), zipfile.ZIP_DEFLATED, 9)
     os.replace(tmp, out)
 
 

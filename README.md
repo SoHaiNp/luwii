@@ -9,13 +9,16 @@ A homebrew emulation hub for the Nintendo Wii with [RetroAchievements](https://r
 You need a Wii with the [Homebrew Channel](https://wiibrew.org/wiki/Homebrew_Channel), an SD card (or a USB drive) and your own Game Boy games. LuWii comes with no games.
 
 1. Download `luwii-<version>-wii.zip` from the [latest release](https://github.com/SoHaiNp/luwii/releases/latest).
-2. Unpack it at the **root** of the SD card. It adds two folders:
-   - `apps/luwii/`, the program, for the Homebrew Channel;
-   - `luwii/roms/`, empty, for your games.
-3. Put your games in `luwii/roms/`: `.gb`, `.gbc` or `.dmg` files, or a `.zip` with one inside.
-4. Put the card in the Wii, open the Homebrew Channel and start **LuWii**.
+2. Unpack it on your computer. Inside are two folders:
+   - `apps/`, with `luwii/` in it: the program, for the Homebrew Channel;
+   - `luwii/`, with an empty `roms/` in it: for your games.
+3. Copy both folders to the **root** of the SD card, next to the card's own `apps/` if it has one.
+   - **Merge, never replace.** If the card already has `apps/`, the copy must add `luwii/` to it. Windows merges folders by itself. On a Mac, Finder's **Replace** deletes the card's `apps/` with every other app in it: hold **Option** while dragging and choose **Merge**.
+   - **The folders must be at the root.** Windows' "Extract All" puts them in a `luwii-<version>-wii` folder: copy what is inside it, not the folder. The Homebrew Channel only looks in `apps/` at the root.
+4. Put your games in `luwii/roms/`: `.gb`, `.gbc` or `.dmg` files, or a `.zip` with one inside.
+5. Put the card in the Wii, open the Homebrew Channel and start **LuWii**.
 
-To update, unpack a newer zip the same way: it replaces `apps/luwii/` only. Your saves, login and settings are in `luwii/` and stay.
+**To update,** copy only `apps/luwii/` from the new zip over the card's `apps/luwii/`. **Never copy the zip's `luwii/` folder onto the card again:** with Replace, it would delete your games, saves and login.
 
 ### Controls
 
@@ -26,6 +29,8 @@ To update, unpack a newer zip the same way: it replaces `apps/luwii/` only. Your
 | Start / Select | + / − | + / − | Start / Z |
 | HOME menu | HOME | HOME | Start + Z held a second |
 | Health overlay | A + B held a second | L + R held a second | L + R held a second |
+
+The GameCube controller has only been tried in Dolphin so far, not on a real Wii.
 
 - **The game list** opens first:
   - up and down move one game, left and right one page;
@@ -45,15 +50,27 @@ To update, unpack a newer zip the same way: it replaces `apps/luwii/` only. Your
 
 1. Make an account at [retroachievements.org](https://retroachievements.org).
 2. In a game, press HOME, choose **Achievements**, then **Log in**.
-3. Type your user name and password on the on-screen keyboard (+ is Done).
+3. Type your user name and password on the on-screen keyboard. The password shows as dots.
+
+| Keyboard | Wii Remote, held sideways | Classic Controller |
+|---|---|---|
+| move | D-pad | D-pad |
+| type the key | 2 | a |
+| erase | 1 | b |
+| Shift | − | − or L |
+| symbols | B | R |
+| space | A | x |
+| Done | + | + |
+| cancel | HOME | HOME |
 
 Know this first:
 
-- **Casual only.** RetroAchievements has not approved LuWii yet, so it counts only casual (softcore) unlocks. Hardcore is refused.
+- **Casual only.** LuWii is not yet approved by RetroAchievements, so it plays in casual (softcore) mode only: there is no hardcore.
 - **Your password is not encrypted.** The Wii cannot use HTTPS, so the password travels in clear text over the network, once, at login. **Use a password you use nowhere else.**
 - **Only a token is kept.** After login, the card keeps a login token, never the password, in `luwii/retroachievements.cfg`. Anyone who copies the card can use that token.
-- **Log out deletes the file.** That does not revoke the token on the server.
-- **No account, no network.** Without a login, LuWii never starts the Wii's network. **Achievements: Off** stops it from sending anything.
+- **Log out deletes the file.** That does not revoke the token on the server. Changing your password on the RetroAchievements site does.
+- **No account, no network.** Without a login, LuWii never starts the Wii's network.
+- **Achievements: Off** stops LuWii from sending anything to RetroAchievements. If the network is already up, it stays up until you leave LuWii.
 
 ### Where things go
 
@@ -62,14 +79,15 @@ Everything is in `luwii/` on the card (or on the USB drive, if the card has no `
 | | |
 |---|---|
 | `roms/` | your games |
-| `saves/` | battery saves (`<game>.srm`) and cartridge clocks (`<game>.rtc`), named as in RetroArch, so they move between the two |
+| `saves/` | battery saves (`<game>.srm`) and cartridge clocks (`<game>.rtc`), named after the game's file as in RetroArch, so they move between the two. A game in `Tetris.zip` and a loose `Tetris.gb` share `Tetris.srm`; different names get different saves |
 | `luwii.log` | the last run's log; the four before it are `luwii.1.log` to `luwii.4.log` |
 | `retroachievements.cfg` | the RetroAchievements login (the token) |
 | `settings.cfg` | settings, such as Achievements On or Off |
 | `last-game.dat` | the last game played, where the list opens |
+| `system/` | BIOS files, for cores that need them (Game Boy does not) |
 | `args.txt` | optional extra arguments, as on the PC (for testing) |
 
-**Found a problem?** Open an [issue](https://github.com/SoHaiNp/luwii/issues) with what you did and `luwii/luwii.log` from right after it happened. The log never contains your password or token.
+**Found a problem?** Open an [issue](https://github.com/SoHaiNp/luwii/issues) with what you did and `luwii/luwii.log` from right after it happened. The log never contains your password or token. It does contain your RetroAchievements user name and your Wii's address on your home network: remove them before posting if you prefer.
 
 ## Goals
 
@@ -232,7 +250,7 @@ The Classic's x / y / L / R / ZL / ZR and the GameCube's X / Y / L / R are the R
 WII_IP=<wii-ip> tools/send-wii.sh build/wii/luwii-gambatte.dol
 ```
 
-Or copy `build/wii/apps/luwii/` to `apps/luwii/` on the SD card: it shows up in the Homebrew Channel. `make release` (in the build container, after `make wii`) makes the same zip the releases carry, in `build/release/`, after checking the app: every file there, `meta.xml`'s version the program's, the icon's size. A `v*` tag makes CI publish it as a GitHub Release (`.github/workflows/release.yml`), with the notes from `CHANGELOG.md`. That folder also holds `licenses/` and `luwii-source.tar.gz` (the exact source, about 1.7 MB): the program is GPL-2.0 (Gambatte), and whoever passes it on passes on the whole folder. CI uploads it as the `luwii-wii` artifact.
+Or copy `build/wii/apps/luwii/` to `apps/luwii/` on the SD card: it shows up in the Homebrew Channel. `make release` (in the build container, after `make wii`) makes the same zip the releases carry, in `build/release/`, after checking the app: every file there, `meta.xml`'s version the program's, the icon's size. A `v*` tag makes CI build it into a draft GitHub Release (`.github/workflows/release.yml`), with the notes from `CHANGELOG.md`; the maintainer tests that zip on a Wii, then publishes it. `build/wii/apps/luwii/` also holds `licenses/` and `luwii-source.tar.gz` (the exact source, about 2 MB): the program is GPL-2.0 (Gambatte), and whoever passes it on passes on the whole folder. CI uploads it as the `luwii-wii` artifact.
 
 ### Battery saves
 

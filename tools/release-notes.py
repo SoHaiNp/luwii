@@ -14,9 +14,12 @@ import argparse
 import re
 import sys
 
-INSTALL = ("**Install:** unpack `luwii-{v}-wii.zip` at the root of the SD card (or a USB "
-           "drive), put your Game Boy games in `luwii/roms/`, and start LuWii from the "
-           "Homebrew Channel. The full guide is in the README.\n\n")
+INSTALL = ("**Install:** copy the two folders in `luwii-{v}-wii.zip`, `apps/` and `luwii/`, to "
+           "the root of the SD card (or a USB drive), merging with the card's own `apps/` (on a "
+           "Mac, Option + drag, then Merge: Replace would delete your other apps). Put your Game "
+           "Boy games in `luwii/roms/` and start LuWii from the Homebrew Channel. **To update,** "
+           "copy only `apps/luwii/`. The full guide is in the "
+           "[README](https://github.com/SoHaiNp/luwii#install-on-a-wii).\n\n")
 
 
 def section(text, version):
@@ -26,7 +29,8 @@ def section(text, version):
     rest = text[m.end():]
     end = re.search(r"^## ", rest, re.M)
     body = rest[:end.start()] if end else rest
-    body = re.sub(r"^\[[^\]]+\]: .*$", "", body, flags=re.M)  # link definitions
+    # The link definitions at the end of the file ([0.1.0]: https://...).
+    body = re.sub(r"(?:\n\[[^\]\n]+\]: \S+[ \t]*)+\s*$", "", body.rstrip())
     return m.group(1).strip(), body.strip() + "\n"
 
 

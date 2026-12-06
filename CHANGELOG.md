@@ -10,7 +10,7 @@ The first public release: **Game Boy and Game Boy Color on a Wii, with RetroAchi
 
 - **Games:** Game Boy and Game Boy Color, through the [Gambatte](https://github.com/libretro/gambatte-libretro) core, from `luwii/roms/` on the SD card (or a USB drive):
   - loose `.gb`, `.gbc` and `.dmg` files, or **inside a `.zip`** (#81);
-  - a zipped game and the same game loose share one save, and RetroAchievements knows them as one game.
+  - a zip and a loose game with the same name (`Tetris.zip`, `Tetris.gb`) share one save, and RetroAchievements knows a game the same zipped or not.
 - **A game list** when LuWii starts (#78). It opens on the last game played.
 - **The HOME menu** in a game (#79): Resume, Achievements, Reset, Quit game (back to the list). The game is paused under it.
 - **Battery saves** (`.srm`) and the **cartridge clock** (`.rtc`, Pokémon Gold and Silver) in `luwii/saves/` (#30):
@@ -27,13 +27,13 @@ The first public release: **Game Boy and Game Boy Color on a Wii, with RetroAchi
 - **Controllers:**
   - the Wii Remote, held sideways;
   - the Classic Controller;
-  - the GameCube controller (Start + Z held for HOME).
+  - the GameCube controller (Start + Z held for HOME), tried in Dolphin only so far.
 - **A health overlay:** frame rate, timings, memory and network. L + R, or A + B on the Wii Remote, held for a second (#13).
 - **Logs:** `luwii/luwii.log` and the four before it, for reporting problems (#62, #73).
 
 ### Known limits
 
-- **Casual only:** RetroAchievements has not approved LuWii, so hardcore unlocks are refused. Its approval period starts with this release.
+- **Casual only:** LuWii is not yet approved by RetroAchievements, so it plays in casual (softcore) mode only.
 - **No encryption:** the Wii has no TLS. The password (once, at login) and the token travel over **plain HTTP**. Use a password you use nowhere else.
 - **Only `.zip` archives:** `.7z` is not read.
 - **Game Boy only** for now: other systems come in later releases.
@@ -49,6 +49,6 @@ The first public release: **Game Boy and Game Boy Color on a Wii, with RetroAchi
   - Dolphin cases;
   - all also run with AddressSanitizer and UndefinedBehaviorSanitizer (#34).
 - **A license check** of everything linked into the Wii program, in CI (#54).
-- **The release zip** is made by `make release`, and published by CI from a `v*` tag (#82).
+- **The release zip** is made by `make release`; CI builds it from a `v*` tag into a draft GitHub Release (#82).
 
 [0.1.0]: https://github.com/SoHaiNp/luwii/releases/tag/v0.1.0

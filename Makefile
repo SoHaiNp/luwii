@@ -355,7 +355,7 @@ wii-licenses:
 	cp $(RC_DIR)/LICENSE $(WII_APP)/licenses/rcheevos-MIT.txt
 ifeq ($(IN_GIT),yes)
 	{ echo "Built from https://github.com/SoHaiNp/luwii"; \
-	  echo "commit $$(git rev-parse HEAD)$$(test -z "$$(git status --porcelain)" || \
+	  echo "commit $$(git rev-parse HEAD)$$(s=$$(git status --porcelain 2>&1) && test -z "$$s" || \
 	    echo ' (with uncommitted changes or untracked files)')"; \
 	  echo "submodules:"; git submodule status --recursive; \
 	  echo "toolchain: $$($(WII_CC) --version | head -1); libogc $$(sed -n \
@@ -430,13 +430,14 @@ $(WII_APP)/icon.png: dist/wii/icon.png
 # apps/luwii/ (the app above) and an empty luwii/roms/ for the games.
 # tools/make-release.py checks the app first (every file there, meta.xml's
 # version the program's, the icon's size, a commit in SOURCE.txt); CI's
-# release workflow adds RELEASE=1, which also requires a clean build.
+# release workflow (and the PR CI) add RELEASE=1, which also requires a clean
+# build. A failing `git status` counts as not clean.
 VERSION := $(shell sed -n 's/^\#define LW_VERSION "\(.*\)"/\1/p' src/core/version.h)
 RELEASE_ZIP := build/release/luwii-$(VERSION)-wii.zip
 
-release: wii
+release: wii check-licenses
 	python3 tools/make-release.py --app $(WII_APP) --version $(VERSION) --out $(RELEASE_ZIP) \
-	  $(if $(RELEASE),--release)
+	  $(if $(filter 1,$(RELEASE)),--release)
 
 # Local only: needs the Dolphin Flatpak and builds the Wii program through
 # Docker (tools/build.sh), so it is not part of `make test`.
