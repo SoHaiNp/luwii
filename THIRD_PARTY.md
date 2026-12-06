@@ -30,7 +30,8 @@ Components used or planned, with their licenses. A component is listed under **I
   - wiiuse is used unmodified, as libogc ships it;
   - every copy of the `.dol` goes with its licenses (`dist/wii/licenses/`, copied by `make wii` into `apps/luwii/licenses/`, with `SOURCE.txt` naming the commit, submodules and toolchain) and with the exact source, submodules included (`apps/luwii/luwii-source.tar.gz`, which builds without git); CI uploads the folder as the `luwii-wii` artifact;
   - Gambatte's GPL-3.0 `cc_resampler.c` is replaced at build time (above);
-  - a future core under another license needs this checked again.
+  - a future core under another license needs this checked again;
+  - `make check-licenses` (CI, #54) checks every file linked into the `.dol` against `dist/wii/licenses/gambatte.allow` (the classes compatible with the GPL-2.0-only) and that every system library has its text in `licenses/`.
 - **rcheevos and Spleen in the Wii `.dol` (#57).** rcheevos (MIT, with its `md5.c` under a zlib-style notice) and the Spleen font (BSD-2-Clause) are permissive and GPL-2.0-compatible: the `.dol` stays under the GPL-2.0, and their notices travel in `licenses/` (`rcheevos-MIT.txt`, copied from the submodule at build time, `rcheevos-md5-zlib.txt`, `spleen-BSD-2-Clause.txt`).
 
 ## Spleen license
