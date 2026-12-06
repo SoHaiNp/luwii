@@ -81,6 +81,7 @@
 #define SLOW_FRAME 60 /* --test-slow-frame */
 #define SAVE_EXIT_WAIT_MS 5000 /* the battery save at exit waits this long for the card */
 #define MAX_SLOW_MS 1000ul
+#define MAX_SLOW_SET_MS 60000ul
 
 static u64 t0;
 static bool video_ok;
@@ -575,7 +576,7 @@ static void health_extra(struct lw_health_extra *x, bool ra_on)
 	else if (lw_cheevos_state() == LW_CHEEVOS_FAILED)
 		x->network = "failed";
 	else
-		x->network = lw_cheevos_busy() ? "busy" : "idle";
+		x->network = lw_cheevos_network_busy() ? "busy" : "idle";
 	x->link_ms = lw_wii_input_link_ms();
 }
 
@@ -687,7 +688,12 @@ static const char usage_text[] =
 	"                      link, once (logged with its reason)\n"
 	"  --test-null-read    with --frames: frame 60 reads address 0, for the\n"
 	"                      Dolphin test's check of invalid accesses (on a real\n"
-	"                      Wii, a crash)\n";
+	"                      Wii, a crash)\n"
+	"  --test-slow-set MS  with --frames: building the game's achievement set\n"
+	"                      takes MS ms longer (a busy wait on its thread: the game\n"
+	"                      must not wait)\n"
+	"  --test-set-inline   with --frames: the achievement set is built on the\n"
+	"                      game's thread (the negative control of the above)\n";
 
 int main(int argc, char **argv)
 {
@@ -799,6 +805,10 @@ int main(int argc, char **argv)
 			null_read = true;
 			needs_frames = true;
 			continue;
+		} else if (strcmp(arg, "--test-set-inline") == 0) {
+			lw_wii_ra_test_inline();
+			needs_frames = true;
+			continue;
 		} else if (strcmp(arg, "--test-pad-disconnect") == 0) {
 			lw_wii_input_test_disconnect();
 			needs_frames = true;
@@ -869,6 +879,15 @@ int main(int argc, char **argv)
 			}
 			slow_card_ms = (unsigned)ms;
 			lw_wii_save_test_slow((unsigned)ms);
+		} else if (strcmp(arg, "--test-slow-set") == 0) {
+			unsigned long ms;
+
+			if (!lw_cli_parse_count(val, MAX_SLOW_SET_MS, &ms) || ms == 0) {
+				show_error(wait, "Bad --test-slow-set.");
+				goto out_log;
+			}
+			lw_cheevos_test_slow_set((unsigned)ms);
+			needs_frames = true;
 		} else if (strcmp(arg, "--test-slow-frame") == 0) {
 			if (!lw_cli_parse_count(val, MAX_SLOW_MS, &slow_ms) || slow_ms == 0) {
 				show_error(wait, "Bad --test-slow-frame.");
@@ -959,7 +978,7 @@ int main(int argc, char **argv)
 	while (!reset_pressed && !power_pressed) {
 		unsigned n = lw_pace_frames(&pace, passed), k;
 
-		lw_wii_input_set_network_busy(ra_on && lw_cheevos_busy());
+		lw_wii_input_set_network_busy(ra_on && lw_cheevos_network_busy());
 
 		for (k = 0; k < n && !(max_frames && frame == max_frames); k++) {
 			/* With the frame handed to the backend (the texture filled). */
@@ -1071,7 +1090,7 @@ int main(int argc, char **argv)
 		}
 		lw_wii_video_copy();
 		lw_missed_add(&missed, LW_MISSED_COPY, lap_us());
-		if (ra_on && lw_cheevos_busy())
+		if (ra_on && lw_cheevos_network_busy())
 			lw_missed_mark(&missed, LW_MISSED_NETWORK);
 		{
 			uint32_t pass_us = (uint32_t)ticks_to_microsecs(lap_mark - pass_start);
@@ -1092,7 +1111,7 @@ int main(int argc, char **argv)
 		lw_battery_tick(&battery, clock_ms()); /* the writing is the save writer's */
 		lw_missed_add(&missed, LW_MISSED_SAVE, lap_us());
 		if (ra_on) {
-			if (lw_cheevos_busy()) /* answered now: not busy at the end */
+			if (lw_cheevos_network_busy()) /* answered now: not busy at the end */
 				lw_missed_mark(&missed, LW_MISSED_NETWORK);
 			lw_cheevos_poll(); /* between frames: answers from the server */
 		}

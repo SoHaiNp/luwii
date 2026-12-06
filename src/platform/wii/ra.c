@@ -24,14 +24,86 @@
 #define PATH_MAX_LEN 512
 /* How long the exit waits for the network worker to finish. */
 #define STOP_WAIT_MS 3000
+/* The loader thread (core/cheevos.h, #87): below the main thread (64), the
+ * network (48) and the card writers (40), so it only gets the time they
+ * leave idle. 0x80: no time slicing, as the others. */
+#define LOADER_PRIORITY 30
+#define LOADER_NO_TIMESLICE 0x80
+/* rcheevos' parsers keep little on the stack; its data goes to the heap. */
+#define LOADER_STACK (64 * 1024)
 
 static struct lw_http_wii http;
 static bool started;
+static bool loader_off; /* --test-set-inline */
+static bool loader_lock_made;
+static mutex_t loader_mutex;
+static lwp_t loader_thread;
+static void (*loader_fn)(void *arg);
+static void *loader_arg;
 
 static void on_note(void *user, const struct lw_cheevos_message *msg)
 {
 	(void)user;
 	lw_osd_push_cheevos(msg);
+}
+
+static void loader_lock(void *user)
+{
+	(void)user;
+	LWP_MutexLock(loader_mutex);
+}
+
+static void loader_unlock(void *user)
+{
+	(void)user;
+	LWP_MutexUnlock(loader_mutex);
+}
+
+static void *loader_entry(void *unused)
+{
+	(void)unused;
+	loader_fn(loader_arg);
+	return NULL;
+}
+
+static bool loader_start(void *user, void (*fn)(void *arg), void *arg)
+{
+	(void)user;
+	loader_fn = fn;
+	loader_arg = arg;
+	return LWP_CreateThread(&loader_thread, loader_entry, NULL, NULL, LOADER_STACK,
+	                        LOADER_PRIORITY | LOADER_NO_TIMESLICE) >= 0;
+}
+
+static void loader_join(void *user)
+{
+	(void)user;
+	LWP_JoinThread(loader_thread, NULL);
+}
+
+/* After the network worker started (it installs the log lock). Without
+ * the thread, the set is built on the game's thread, as before #87. */
+static void attach_loader(void)
+{
+	const struct lw_cheevos_threads threads = { NULL, loader_lock, loader_unlock, loader_start,
+	                                            loader_join };
+
+	if (loader_off) {
+		LW_LOGI(MOD, "--test-set-inline: the achievement set is built on the game's thread");
+		return;
+	}
+	if (LWP_MutexInit(&loader_mutex, false) < 0) {
+		LW_LOGW(MOD, "no lock for the loader thread: the achievement set is built on the "
+		             "game's thread");
+		return;
+	}
+	loader_lock_made = true;
+	lw_cheevos_attach_threads(&threads);
+}
+
+void lw_wii_ra_test_inline(void)
+{
+	loader_off = true;
 }
 
 /* base/retroachievements.cfg: user and token. false (and a log line) if
@@ -90,6 +162,7 @@ bool lw_wii_ra_start(const char *base, const char *host)
 	}
 	started = true;
 	lw_cheevos_attach_http(&http.queue);
+	attach_loader();
 	lw_cheevos_login_token(user, token); /* rc_client keeps its own copy */
 	lw_cheevos_wipe(token, sizeof token);
 	return true;
@@ -121,5 +194,8 @@ void lw_wii_ra_stop(unsigned flush_ms)
 	/* Delivers the cancelled answers; a stuck worker is left behind. */
 	lw_http_wii_stop(&http, STOP_WAIT_MS);
 	lw_cheevos_deinit(); /* answers what is left itself, not through the queue */
+	if (loader_lock_made) /* the loader was joined by lw_cheevos_deinit */
+		LWP_MutexDestroy(loader_mutex);
+	loader_lock_made = false;
 	started = false;
 }

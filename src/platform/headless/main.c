@@ -31,6 +31,7 @@
 
 #define MOD "run"
 #define MAX_FRAMES 10000000ul /* about 46 hours of emulated time at 60 fps */
+#define MAX_SLOW_SET_MS 60000ul
 
 struct frame {
 	unsigned char *pixels; /* tightly packed copy of the last frame */
@@ -171,6 +172,8 @@ static void usage(FILE *out)
 	        "  --save-dir DIR      load and write battery saves there (default: none)\n"
 	        "  --achievements      RetroAchievements on (casual; waits for login and the\n"
 	        "                      game's set before the first frame)\n"
+	        "  --test-slow-set MS  with --achievements: building the game's set takes MS\n"
+	        "                      ms longer, and the first frame does not wait for it\n"
 	        LW_RA_CLI_HELP
 	        LW_CLI_LOG_HELP);
 }
@@ -182,7 +185,7 @@ int main(int argc, char **argv)
 	struct lw_platform platform;
 	struct lw_av_info av;
 	struct frame fr;
-	unsigned long frames = 300, hash_every = 0, i;
+	unsigned long frames = 300, hash_every = 0, slow_set_ms = 0, i;
 	const char *rom = NULL, *dump = NULL, *log_spec = NULL, *ra_login = NULL;
 	bool core_debug = false;
 	struct lw_ra_options ra;
@@ -230,6 +233,12 @@ int main(int argc, char **argv)
 				fprintf(stderr, "bad --frames: %s\n", val);
 				return 2;
 			}
+		} else if (strcmp(arg, "--test-slow-set") == 0) {
+			if (!lw_cli_parse_count(val, MAX_SLOW_SET_MS, &slow_set_ms) || slow_set_ms == 0) {
+				fprintf(stderr, "bad --test-slow-set: %s\n", val);
+				return 2;
+			}
+			lw_cheevos_test_slow_set((unsigned)slow_set_ms);
 		} else if (strcmp(arg, "--hash-every") == 0) {
 			if (!lw_cli_parse_count(val, MAX_FRAMES, &hash_every)) {
 				fprintf(stderr, "bad --hash-every: %s\n", val);
@@ -292,7 +301,8 @@ int main(int argc, char **argv)
 	}
 	if (ra.enabled && lw_ra_start(&ra, "Linux")) {
 		lw_cheevos_load_game(rom, data, size);
-		lw_ra_wait_ready(15000);
+		/* With a slow set, leave while it is still being built. */
+		lw_ra_wait_ready(slow_set_ms ? 0 : 15000);
 	}
 
 	/* Allocate once, outside the frame loop. */

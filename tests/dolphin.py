@@ -48,7 +48,15 @@ and the acid2 references:
     written at exit, and a clock set by hand on the card (in the Wii's
     big-endian order) is loaded and kept. Negative control: a third run
     with the same slow card but the save written by the game's thread
-    (--test-save-no-thread) must miss refreshes.
+    (--test-save-no-thread) must miss refreshes;
+  - a big achievement set (#87): the fake server's big made-up set
+    (hundreds of achievements, leaderboards, a long rich presence script)
+    is built on the loader thread: no refresh missed, the two achievements
+    that hold still earned. Negative control: the same set built on the
+    game's thread (--test-set-inline) must miss refreshes (its time is the
+    baseline measurement). Then a loader made slow on purpose
+    (--test-slow-set, a busy wait longer than the run): the game misses no
+    refresh while it works, and the exit waits for it and ends cleanly.
 
 Every run, any case: Dolphin's log must have no invalid memory access by
 the program ("Invalid read from ...", logged instead of a dialog: see
@@ -933,6 +941,122 @@ def run_overlay(dol, outdir):
                         f"in the log, FPS {re.match(r'FPS ([\d.]+)', lines[-1]).group(1)}")
 
 
+SET_FRAMES = 600  # 10 s: the big set built (Dolphin: ~1 s) and 60 frames for the unlock
+SLOW_SET_MS = 20000  # longer than the run (and the 5 s the exit waits for requests)
+
+
+def run_set(dol, outdir, name, extra, big):
+    """A session with the fake server; returns (problems, log, granted,
+    missed refreshes, [pace] lines)."""
+    rom = cheevos_live.ROM
+    state = cheevos_live.FakeRA(cheevos_live.rom_hash(rom))
+    state.reset(big=big)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), cheevos_live.make_handler(state))
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    host = "http://127.0.0.1:%d" % server.server_address[1]
+    base = fresh_card()
+    shutil.copy(rom, os.path.join(base, "roms"))
+    with open(os.path.join(base, "retroachievements.cfg"), "w") as f:
+        f.write("user=%s\ntoken=%s\n" % (cheevos_live.USER, cheevos_live.TOKEN))
+    with open(os.path.join(base, "args.txt"), "w") as f:
+        f.write(f"--frames {SET_FRAMES} --ra-host {host} {extra}\n")
+    try:
+        proc, log = run_dolphin(dol)
+    finally:
+        server.shutdown()
+    with open(os.path.join(outdir, name + ".log"), "w") as f:
+        f.write(log)
+    with state.lock:
+        granted = sorted(state.granted)
+    problems = []
+    if proc.returncode != 0 or "timed out" in proc.stderr:
+        problems.append(f"run-dolphin.sh failed ({proc.returncode}) or the program did not exit")
+    problems += exit_problems(log, f"--frames {SET_FRAMES} done")
+    m = re.search(r"(\d+) refreshes, (\d+) missed", log)
+    if not m:
+        problems.append("no refresh count in the log")
+    missed = int(m.group(2)) if m else -1
+    return problems, log, granted, missed, re.findall(r"\[pace\] I (missed .*)", log)
+
+
+def set_problems(log, granted, where):
+    """The big set built on `where` ("loader thread" or "game's thread"),
+    all of it, and the achievements that hold still earned."""
+    problems = []
+    want = sorted([cheevos_live.ACH_OK, cheevos_live.ACH_WIDE])
+    if granted != want:
+        problems.append(f"unlocks sent: {granted}, expected {want}")
+    m = re.search(r"achievement set prepared in (\d+) ms on the " + re.escape(where) +
+                  r" \((\d+) KB\)", log)
+    if not m or int(m.group(2)) < 100:
+        problems.append(f"no 'achievement set prepared ... on the {where}' line for 100 KB or more")
+    noisy = ours_noisy(log)
+    if noisy:
+        problems.append("warnings or errors from LuWii:\n" + "\n".join(noisy))
+    return problems, int(m.group(1)) if m else None
+
+
+def run_big_set(dol, outdir):
+    problems, log, granted, missed, pace = run_set(dol, outdir, "big-set", "", True)
+    more, ms = set_problems(log, granted, "loader thread")
+    problems += more
+    if missed != 0 or pace:
+        problems.append(f"{missed} refreshes missed with the set built on the loader thread:")
+        problems += pace
+    live = re.search(r"achievement set made live in (\d+) ms on the game's thread", log)
+    if not live:
+        problems.append("no 'achievement set made live' line (the last step on the game's thread)")
+    return problems or (f"a {cheevos_live.BIG_ACHIEVEMENTS}-achievement set built on the loader "
+                        f"thread in {ms} ms while the game ran, made live on the game's thread in "
+                        f"{live.group(1)} ms: 0 refreshes missed, both unlocks sent")
+
+
+def run_big_set_inline(dol, outdir):
+    """Negative control of big-set, and the measurement of the time the
+    game's thread spends building it (as before #87)."""
+    problems, log, granted, missed, pace = run_set(dol, outdir, "big-set-inline",
+                                                   "--test-set-inline", True)
+    more, ms = set_problems(log, granted, "game's thread")
+    # The game's thread stopped that long: Wii Remote reports pile up in
+    # libogc's queue and some are dropped (logged at exit). Expected here.
+    problems += [p for p in more if not re.fullmatch(
+        r"warnings or errors from LuWii:\n[^\n]*\[pad \] W Wii Remote 1: \d+ reports dropped "
+        r"\(libogc's queue was full\)", p)]
+    server = [float(x) for x in re.findall(r"server ([\d.]+),", "\n".join(pace))]
+    if missed < 1 or not server or max(server) < 50:
+        problems.append(f"{missed} refreshes missed (server part at most {max(server or [0])} ms) "
+                        "with the set built on the game's thread: the check above is blind")
+    return problems or (f"built on the game's thread in {ms} ms: {missed} refreshes missed, "
+                        f"one pass with {max(server)} ms in 'server' (the check can fail)")
+
+
+def run_slow_set(dol, outdir):
+    """The loader thread busy for longer than the whole run: the game does
+    not wait for it, and neither does anything but the very end of the exit.
+    (The busy wait comes before the build: this checks the priorities and
+    the exit's wait, not two threads contending for a lock.)"""
+    problems, log, granted, missed, pace = run_set(
+        dol, outdir, "slow-set", f"--test-slow-set {SLOW_SET_MS}", True)
+    if missed != 0 or pace:
+        problems.append(f"{missed} refreshes missed while the loader thread worked:")
+        problems += pace
+    if "I waiting for the achievement set being prepared" not in log:
+        problems.append("the exit did not wait for the loader thread")
+    if "achievement set prepared in" not in log:
+        problems.append("the loader thread never finished")
+    t_wait = log_times(log, "I waiting for the achievement set being prepared")
+    t_done = log_times(log, "I achievement set prepared in")
+    if granted:
+        problems.append(f"unlocks sent: {granted}, expected none (the set never went live)")
+    # Expected at exit: the requests the set would make were never sent.
+    noisy = [n for n in ours_noisy(log) if "leaving with requests unfinished" not in n]
+    if noisy:
+        problems.append("warnings or errors from LuWii:\n" + "\n".join(noisy))
+    return problems or (f"a loader busy {SLOW_SET_MS} ms: 0 refreshes missed in {SET_FRAMES} "
+                        f"frames; the exit waited for it from {t_wait} to {t_done} ms")
+
+
 def run_no_game(dol, outdir):
     base = fresh_card()
     with open(os.path.join(base, "args.txt"), "w") as f:
@@ -999,7 +1123,9 @@ def main():
              ("power-cut", run_power_cut), ("net-stall", run_net_stall),
              ("slow-frame", run_slow_frame), ("slow-card", run_slow_card),
              ("battery", run_battery), ("pad-dropout", run_pad_dropout),
-             ("overlay", run_overlay), ("null-read", run_null_read)]
+             ("overlay", run_overlay), ("null-read", run_null_read),
+             ("big-set", run_big_set), ("big-set-inline", run_big_set_inline),
+             ("slow-set", run_slow_set)]
     results = []
     for name, run in runs:
         RUN_ACCESSES["problems"].clear()

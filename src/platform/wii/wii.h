@@ -144,5 +144,8 @@ bool lw_wii_ra_start(const char *base, const char *host);
 /* Waits up to flush_ms for requests in flight (an unlock just earned),
  * then stops the worker and the achievements. Nothing if not started. */
 void lw_wii_ra_stop(unsigned flush_ms);
+/* --test-set-inline: no loader thread, the game's achievement set is built
+ * on the game's thread (the negative control of #87). Before start. */
+void lw_wii_ra_test_inline(void);
 
 #endif
