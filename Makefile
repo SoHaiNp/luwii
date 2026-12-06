@@ -20,6 +20,11 @@
 #                    AddressSanitizer and UndefinedBehaviorSanitizer, the core
 #                    included, in build/linux-san/: any memory error or
 #                    undefined behaviour stops the program with a report
+#   make check-licenses  check the licenses of everything linked into the Wii
+#                    program, from its link map, against
+#                    dist/wii/licenses/<core>.allow (after make wii; CI runs
+#                    it); check-licenses-linux: the same for the Linux
+#                    programs, warnings only (tools/check-licenses.py)
 #   make clean       remove build/linux, build/linux-san and build/wii (not
 #                    the core libraries)
 #
@@ -133,16 +138,18 @@ HTTP_LIVE  := $(OUT)/test_http_live
 HTTP_CORE_OBJ := $(patsubst %.c,$(OUT)/obj/%.o,src/core/http.c src/core/http_client.c \
                    src/core/http_queue.c src/core/log.c)
 
-.PHONY: all test core-wii wii wii-licenses wii-source test-dolphin clean compile-commands
+.PHONY: all test core-wii wii wii-licenses wii-source test-dolphin clean compile-commands \
+        check-licenses check-licenses-linux
 # The editor database describes the normal build only.
 all: $(LINUX_BIN) $(SDL2_BIN) $(if $(SAN_FLAGS),,compile_commands.json)
 
-# Linked with the C++ driver: the cores are C++ (libstdc++).
+# Linked with the C++ driver: the cores are C++ (libstdc++). The link maps
+# are for tools/check-licenses.py.
 $(LINUX_BIN): $(LINUX_OBJ) $(RC_OBJ) $(CORE_LIBS)
-	$(CXX) $(LINK_FLAGS) -pthread -o $@ $(LINUX_OBJ) $(RC_OBJ) $(CORE_LIBS) -lm
+	$(CXX) $(LINK_FLAGS) -pthread -Wl,-Map,$@.map -o $@ $(LINUX_OBJ) $(RC_OBJ) $(CORE_LIBS) -lm
 
 $(SDL2_BIN): $(SDL2_OBJ) $(RC_OBJ) $(CORE_LIBS)
-	$(CXX) $(LINK_FLAGS) -pthread -o $@ $(SDL2_OBJ) $(RC_OBJ) $(CORE_LIBS) $(SDL2_LIBS) -lm
+	$(CXX) $(LINK_FLAGS) -pthread -Wl,-Map,$@.map -o $@ $(SDL2_OBJ) $(RC_OBJ) $(CORE_LIBS) $(SDL2_LIBS) -lm
 
 # Only the achievements module sees rcheevos' headers.
 $(OUT)/obj/src/core/cheevos.o build/wii/obj/src/core/cheevos.o: CPPFLAGS += $(RC_DEFS) $(RC_INC)
@@ -258,6 +265,14 @@ test: $(LINUX_BIN) $(SDL2_BIN) $(UNIT_TESTS) $(OUT)/test_osd $(OUT)/test_game_li
 	python3 tests/cheevos_live.py --runner $(LINUX_BIN) --sdl2 $(SDL2_BIN) --out $(TEST_OUT)/cheevos
 	python3 tests/acid2.py --runner $(LINUX_BIN) --sdl2 $(SDL2_BIN) --out $(TEST_OUT)
 	python3 tests/battery.py --runner $(LINUX_BIN) --sdl2 $(SDL2_BIN) --out $(TEST_OUT)/battery
+	python3 tests/check_licenses.py --out $(TEST_OUT)/licenses
+
+# The licenses of everything linked into the Linux programs (#54), from their
+# link maps: warnings only, as they are not distributed, and the PC's own
+# libraries are not checked (--sources-only).
+check-licenses-linux: $(LINUX_BIN) $(SDL2_BIN)
+	python3 tools/check-licenses.py --map $(LINUX_BIN).map --core $(CORE) --sources-only --warn-only
+	python3 tools/check-licenses.py --map $(SDL2_BIN).map --core $(CORE) --sources-only --warn-only
 
 # ---- Editor support ----------------------------------------------------------
 
@@ -355,6 +370,14 @@ ifeq ($(IN_GIT),yes)
 else
 	@echo "not a git checkout: no source archive made" >&2
 endif
+
+# Everything linked into the .dol against dist/wii/licenses/$(CORE).allow
+# (#54): a file whose notice names a license not allowed there, or a system
+# archive without its text in dist/wii/licenses/, fails. Reads the map the
+# link writes (make wii first: an out-of-date .elf is relinked, which needs
+# devkitPPC). Needs Python 3 only; without a map it exits with status 2.
+check-licenses: $(WII_ELF)
+	python3 tools/check-licenses.py --map $(WII_ELF).map --core $(CORE)
 
 build/wii/obj/src/platform/wii/%.o build/wii/obj/tests/%.o: CPPFLAGS += -isystem $(DEVKITPRO)/libogc/include
 

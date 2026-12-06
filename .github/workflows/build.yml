@@ -27,6 +27,10 @@ jobs:
       # allows (#50, THIRD_PARTY.md). Never upload the .dol without them.
       - name: Build the Wii program (.dol), its licenses and its source
         run: make wii
+      # Every file and library linked into the .dol, from its link map,
+      # against dist/wii/licenses/gambatte.allow (#54).
+      - name: Check the licenses of everything linked into the .dol
+        run: make check-licenses
       - uses: actions/upload-artifact@v4
         with:
           name: luwii-wii
@@ -50,6 +54,9 @@ jobs:
         run: tools/build-core.sh gambatte linux
       - name: Build the headless runner and the SDL2 program
         run: make
+      # Warnings only: the Linux programs are not distributed.
+      - name: Check the licenses of what the Linux programs link (warnings only)
+        run: make check-licenses-linux
       - name: Test against the acid2 reference images
         run: make test
       - uses: actions/upload-artifact@v4
