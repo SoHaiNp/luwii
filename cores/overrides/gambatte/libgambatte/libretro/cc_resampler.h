@@ -1,5 +1,6 @@
-/* LuWii's replacement for Gambatte's libretro/cc_resampler.h (whose notice
- * says GPL-3.0; see cc_resampler.c next to this file).
+/* SPDX-License-Identifier: MIT */
+/* LuWii's replacement for Gambatte's libretro/cc_resampler.h (whose license
+ * does not fit the rest of Gambatte; see cc_resampler.c next to this file).
  *
  * Copyright (c) 2026 LuWii contributors. MIT License (see LICENSE in the
  * LuWii repository).

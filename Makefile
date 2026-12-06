@@ -372,11 +372,11 @@ else
 endif
 
 # Everything linked into the .dol against dist/wii/licenses/$(CORE).allow
-# (#54): a file whose header names a license not allowed there, or a system
+# (#54): a file whose notice names a license not allowed there, or a system
 # archive without its text in dist/wii/licenses/, fails. Reads the map the
-# link writes; does not build (make wii first). Needs Python 3 only.
-check-licenses:
-	@test -f $(WII_ELF).map || { echo "no $(WII_ELF).map: build the Wii program first (tools/build.sh . wii)" >&2; exit 1; }
+# link writes (make wii first: an out-of-date .elf is relinked, which needs
+# devkitPPC). Needs Python 3 only; without a map it exits with status 2.
+check-licenses: $(WII_ELF)
 	python3 tools/check-licenses.py --map $(WII_ELF).map --core $(CORE)
 
 build/wii/obj/src/platform/wii/%.o build/wii/obj/tests/%.o: CPPFLAGS += -isystem $(DEVKITPRO)/libogc/include
