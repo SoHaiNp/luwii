@@ -175,6 +175,9 @@ static void usage(FILE *out)
 	        "  --test-slow-set MS  with --achievements: building the game's set takes MS\n"
 	        "                      ms longer, and the first frame does not wait for it\n"
 	        "  --test-reset-frame N  the console's Reset (as the HOME menu's) after frame N\n"
+	        "  --test-retry-ms MS  with --achievements: a login or game's set that got no\n"
+	        "                      answer is tried again after MS ms (not 60 or 15 s),\n"
+	        "                      and the first frame waits through the retries\n"
 	        LW_RA_CLI_HELP
 	        LW_CLI_LOG_HELP);
 }
@@ -186,7 +189,7 @@ int main(int argc, char **argv)
 	struct lw_platform platform;
 	struct lw_av_info av;
 	struct frame fr;
-	unsigned long frames = 300, hash_every = 0, slow_set_ms = 0, reset_frame = 0, i;
+	unsigned long frames = 300, hash_every = 0, slow_set_ms = 0, reset_frame = 0, retry_ms = 0, i;
 	const char *rom = NULL, *dump = NULL, *log_spec = NULL, *ra_login = NULL;
 	bool core_debug = false;
 	struct lw_ra_options ra;
@@ -245,6 +248,12 @@ int main(int argc, char **argv)
 				return 2;
 			}
 			lw_cheevos_test_slow_set((unsigned)slow_set_ms);
+		} else if (strcmp(arg, "--test-retry-ms") == 0) {
+			if (!lw_cli_parse_count(val, MAX_SLOW_SET_MS, &retry_ms) || retry_ms == 0) {
+				fprintf(stderr, "bad --test-retry-ms: %s\n", val);
+				return 2;
+			}
+			lw_cheevos_test_retry((unsigned)retry_ms);
 		} else if (strcmp(arg, "--hash-every") == 0) {
 			if (!lw_cli_parse_count(val, MAX_FRAMES, &hash_every)) {
 				fprintf(stderr, "bad --hash-every: %s\n", val);
@@ -308,7 +317,10 @@ int main(int argc, char **argv)
 	if (ra.enabled && lw_ra_start(&ra, "Linux")) {
 		lw_cheevos_load_game(rom, data, size);
 		/* With a slow set, leave while it is still being built. */
-		lw_ra_wait_ready(slow_set_ms ? 0 : 15000);
+		if (retry_ms)
+			lw_ra_wait_retries(30000);
+		else
+			lw_ra_wait_ready(slow_set_ms ? 0 : 15000);
 	}
 
 	/* Allocate once, outside the frame loop. */

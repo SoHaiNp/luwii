@@ -77,6 +77,12 @@ and the acid2 references:
     boot). Quit game writes the battery save, goes back to the list, and
     the next game picked runs, its achievements loaded with the same login
     (the fake server).
+  - network retries (#92): the first bring-up made to fail
+    (--test-net-fail), the first request for the game's set dropped by the
+    fake server; the Achievements screen says "Login failed: trying again"
+    (tests/osd/account-retrying-dmg-acid2-640x480.ppm), then the network,
+    the login and the set come with the retries, mid-game, and the unlocks
+    reach the server.
 
 Every run, any case: Dolphin's log must have no invalid memory access by
 the program ("Invalid read from ...", logged instead of a dialog: see
@@ -1315,13 +1321,15 @@ def keyboard_keys(text, at=KEYBOARD_START):
     return words, (row, col)
 
 
-def ra_session(dol, args, account, settings=None, frames=ACH_FRAMES):
+def ra_session(dol, args, account, settings=None, frames=ACH_FRAMES, drop=None):
     """A run of dmg-acid2 with the fake server: args (with {host}); account:
-    write the PC's account file; settings: settings.cfg's text. Returns
-    (proc, log, state, base)."""
+    write the PC's account file; settings: settings.cfg's text; drop: the
+    fake server's requests answered by a closed connection (FakeRA.drop).
+    Returns (proc, log, state, base)."""
     dmg = next(c for c in CASES if c["name"] == "dmg-acid2")
     state = cheevos_live.FakeRA(cheevos_live.rom_hash(cheevos_live.ROM))
     state.password = WII_PASSWORD
+    state.drop = dict(drop or {})
     server = ThreadingHTTPServer(("127.0.0.1", 0), cheevos_live.make_handler(state))
     threading.Thread(target=server.serve_forever, daemon=True).start()
     host = "http://127.0.0.1:%d" % server.server_address[1]
@@ -1508,6 +1516,76 @@ def run_home_login(dol, outdir):
                         "Achievements screen as test_menu draws them; log out deletes the "
                         "account file and nothing more is sent; off is saved, and nothing is "
                         "sent while off; turned on in the menu, the achievements start")
+
+
+NET_RETRY_FRAMES = 1200  # 20 s: two 4 s pauses, then the unlock after 60 frames
+NET_RETRY_MS = 4000
+
+
+def run_net_retry(dol, outdir):
+    """#92: the first network bring-up fails (--test-net-fail 1, -24 at
+    once, as on a real Wii) and the fake server drops the first request for
+    the game's set. The HOME menu's Achievements screen, opened meanwhile,
+    says "Login failed: trying again" (pixel for pixel test_menu's
+    account-retrying reference); after the pause (--test-retry-ms) the
+    network comes up with the login's retry, in the middle of the game, the
+    set's request is tried again, and both unlocks reach the server."""
+    plain = os.path.join(outdir, "dmg-acid2-efb.ppm")
+    if not os.path.isfile(plain):
+        return ["no dmg-acid2 framebuffer to compare with (the dmg-acid2 case runs first)"]
+    problems = []
+    proc, log, state, base = ra_session(
+        dol, f"--test-net-fail 1 --test-retry-ms {NET_RETRY_MS} --test-menu down,a,home,home "
+        "--test-menu-shot sd:/luwii/menu.ppm --ra-host {host} --log-level info,net=debug",
+        account=True, frames=NET_RETRY_FRAMES, drop={"achievementsets": 1})
+    with open(os.path.join(outdir, "net-retry.log"), "w") as f:
+        f.write(log)
+    if proc.returncode != 0 or "timed out" in proc.stderr:
+        return [f"run-dolphin.sh failed ({proc.returncode}) or no exit"]
+    problems += in_order(log, [
+        "--test-net-fail: this bring-up fails (-24)",
+        "[net ] W network unavailable (-24)",
+        "RetroAchievements login failed: could not connect: trying again in 4 s",
+        "[home] I Achievements screen opened", "[home] I HOME menu closed",
+        # In the game, after the menu: the network and the login...
+        "[ra  ] I trying the RetroAchievements login again (retry 1)",
+        "[net ] I bringing the network up again (retry 1)", "[net ] I network up: ",
+        "[ra  ] I login retry 1 answered: logged in",
+        # ...then the game's set, its first answer cut.
+        "the game's achievements got no answer",
+        "[ra  ] I loading the game's achievements again (retry 1 of 3)",
+        "achievement set made live", "Unlocked: Test unlock (5 points)"], "net retry")
+    for line in ("trying the RetroAchievements login again", "bringing the network up again",
+                 "loading the game's achievements again"):
+        if log.count(line) != 1:
+            problems.append(f"'{line}' {log.count(line)} times, expected once")
+    with state.lock:
+        kinds = [f.get("r") for f, _ in state.requests]
+        granted = sorted(state.granted)
+    if kinds.count("login2") != 1 or kinds.count("achievementsets") != 2:
+        problems.append(f"the server got {kinds.count('login2')} logins and "
+                        f"{kinds.count('achievementsets')} set requests, expected 1 and 2")
+    if granted != sorted([cheevos_live.ACH_OK, cheevos_live.ACH_WIDE]):
+        problems.append(f"unlocks sent {granted}")
+    shot = os.path.join(base, "menu-account-1.ppm")
+    if os.path.isfile(shot):
+        acid2.write_png(os.path.join(outdir, "net-retry-account-1.png"), acid2.read_ppm(shot))
+        problems += ["account screen: " + p for p in menu_shot_problems(
+            shot, plain, os.path.join(REPO, "tests", "osd", "account-retrying-dmg-acid2-640x480.ppm"))]
+    else:
+        problems.append("no account screenshot")
+    problems += secret_problems(log, base, "net retry")
+    expected = ("network unavailable (-24)", "login failed: could not connect",
+                "Login failed: could not connect", "-> could not connect",
+                "-> connection closed without a response",
+                "Load failed (-28): Login required",  # the game waited for the login
+                "Load failed (-32): connection closed")  # the set's request cut: retried
+    problems += ["unexpected: " + n for n in ours_noisy(log) if not any(e in n for e in expected)]
+    problems += exit_problems(log, f"--frames {NET_RETRY_FRAMES} done")
+    return problems or ("the first bring-up failed (-24), the Achievements screen said "
+                        "'Login failed: trying again' (as test_menu draws it); after the pause "
+                        "the network came up with the login's retry mid-game, the set's cut "
+                        "request was tried again, both unlocks sent")
 
 
 def run_home_menu(dol, outdir):
@@ -1784,7 +1862,7 @@ def main():
              ("big-set", run_big_set), ("big-set-inline", run_big_set_inline),
              ("slow-set", run_slow_set), ("game-list", run_game_list),
              ("home-menu", run_home_menu),
-             ("home-login", run_home_login)]
+             ("home-login", run_home_login), ("net-retry", run_net_retry)]
     if opts.only:
         only = opts.only.split(",")
         unknown = [n for n in only if n not in [name for name, _ in runs]]

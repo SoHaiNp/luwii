@@ -106,6 +106,9 @@ static void status_lines(const struct lw_wii_account *a, const char *heading,
 	} else if (!a->started) {
 		LINE("Unavailable");
 		LINE("(see the log)");
+	} else if (sum->login_retrying) { /* no answer: tried again in the background (#92) */
+		LINE("Login failed:");
+		LINE("trying again");
 	} else if (sum->logging_in) { /* a token login: the game may be loading */
 		LINE("Logging in...");
 	} else {
