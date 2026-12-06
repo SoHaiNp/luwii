@@ -75,8 +75,10 @@ void lw_wii_video_copy(void);
 unsigned lw_wii_video_wait(void);
 /* The scale the picture was drawn at (0 before the first frame). */
 unsigned lw_wii_video_scale(void);
-/* Stops GX drawing and shows text on the screen (libogc's console), for an
- * error the player must see. printf then writes there. */
+/* Shows text on the screen (libogc's console), for an error the player
+ * must see; printf then writes there. GX stays as it is (idle: every pass
+ * ends with GX_DrawDone), so the list or a game can draw again after it
+ * without starting the GPU a second time. */
 void lw_wii_video_text(void);
 
 /* ---- audio.c ---------------------------------------------------------- */
@@ -212,8 +214,12 @@ bool lw_wii_settings_save(const char *base, const struct lw_settings *s);
  * screen, starting on the last one picked, until one is picked (A; 2 on
  * the sideways Wii Remote), the way out (HOME, or Start + Z held on the
  * GameCube controller), or stop() (the console's Reset or Power). On a pick, rom
- * receives its path (and base/last-game.dat its name). After
- * lw_wii_video_init; the list's screen is gone when it returns.
+ * receives its path; base/last-game.dat gets its name only once the game
+ * has loaded (lw_wii_list_remember), so a zip that cannot be read is not
+ * the one the list starts on next time. HOME counts only once it has been
+ * up during this showing: the HOME that closed an error screen, still
+ * held, does not leave the list. After lw_wii_video_init; the list's
+ * screen is gone when it returns.
  *
  * test_keys (--test-list, else NULL): core/test_keys.h's scripts, the
  * first for the list's first showing, the next after a "Quit game", e.g.
@@ -229,6 +235,9 @@ enum lw_wii_list {
 };
 enum lw_wii_list lw_wii_game_list(const char *base, bool (*stop)(void), const char *test_keys,
                                   const char *test_shot, char *rom, size_t size);
+/* The game last picked in the list loaded: its name goes to
+ * base/last-game.dat (once; nothing if none was picked since). */
+void lw_wii_list_remember(const char *base);
 /* A --test-list value that lw_wii_game_list takes. */
 bool lw_wii_list_test_valid(const char *keys);
 

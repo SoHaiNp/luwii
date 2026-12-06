@@ -192,8 +192,9 @@ int main(int argc, char **argv)
 	struct lw_ra_options ra;
 	static struct lw_battery battery;
 	const char *save_dir = NULL;
-	void *data = NULL;
-	size_t size = 0;
+	struct lw_core_info core;
+	struct lw_cli_rom game = { NULL, 0, "" };
+	char load_error[160];
 	int status = 1;
 	int a;
 
@@ -294,7 +295,9 @@ int main(int argc, char **argv)
 		status = lw_ra_login_command(ra_login, &ra, "Linux");
 		goto out;
 	}
-	if (!(data = lw_cli_read_file(rom, &size)) || !lw_frontend_load(rom, data, size))
+	lw_frontend_core_info(&core);
+	if (!lw_cli_read_rom(rom, core.extensions, &game, load_error, sizeof load_error) ||
+	    !lw_frontend_load(rom, game.data, game.size))
 		goto out;
 	{
 		size_t ram_size, clock_size;
@@ -306,7 +309,7 @@ int main(int argc, char **argv)
 			goto out;
 	}
 	if (ra.enabled && lw_ra_start(&ra, "Linux")) {
-		lw_cheevos_load_game(rom, data, size);
+		lw_cheevos_load_game(game.hash_path, game.data, game.size);
 		/* With a slow set, leave while it is still being built. */
 		lw_ra_wait_ready(slow_set_ms ? 0 : 15000);
 	}
@@ -359,6 +362,6 @@ out:
 	lw_ra_stop(5000);
 	lw_frontend_deinit();
 	free(fr.pixels);
-	free(data);
+	free(game.data);
 	return status;
 }

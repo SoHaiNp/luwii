@@ -20,6 +20,11 @@ Negative controls prove the comparison can fail:
   - two runs with a setting that changes the colours (a coloured palette for
     DMG, colour correction for CGB) must not match the reference.
 
+Games in .zip files (#81): dmg-acid2 and cgb-acid2 zipped (deflate, with a
+readme first in the zip) must give the same pictures, in the headless runner
+and in the SDL2 window; and zips that are damaged, hold no game or a game too
+large are refused with an error in plain words.
+
 Python standard library only (no Pillow). Writes each emulator frame as a PNG
 to the output folder, plus a diff image when a test fails.
 Exit status: 0 if everything passed, 1 otherwise.
@@ -31,6 +36,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import zipfile
 import zlib
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -82,6 +88,9 @@ CASES = [
         "expect_match": False,
     },
 ]
+
+# The same pictures from zipped ROMs (#81).
+CASES += [dict(c, name=c["name"] + "-zip", zip=True) for c in CASES if c["expect_match"]]
 
 # Shade index of each grey in upstream's 2-bit reference.
 REFERENCE_SHADES = {0xFF: 0, 0xAA: 1, 0x55: 2, 0x00: 3}
@@ -322,6 +331,54 @@ def downscale(rows, scale):
     return out
 
 
+def zip_rom(rom, path):
+    """The ROM deflated in a zip, after a readme: the game is not the first file."""
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("readme.txt", "A test ROM, zipped by tests/acid2.py.\n")
+        z.write(rom, os.path.basename(rom))
+    return path
+
+
+def zip_errors(runner, tmpdir):
+    """Zips that cannot be played: the runner fails with the reason in plain
+    words. Returns a list of problems (empty: all passed)."""
+    rom = os.path.join(ROMS, "dmg-acid2", "dmg-acid2.gb")
+    with open(rom, "rb") as f:
+        data = f.read()
+    cases = []
+    # A byte of the game changed in a stored zip: its CRC no longer matches.
+    path = os.path.join(tmpdir, "crc.zip")
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_STORED) as z:
+        z.writestr("dmg-acid2.gb", data)
+    raw = bytearray(open(path, "rb").read())
+    at = raw.find(data[0x134:0x13c])
+    raw[at] ^= 0x01
+    open(path, "wb").write(bytes(raw))
+    cases.append(("a CRC mismatch", path, "The zip file is damaged."))
+    path = os.path.join(tmpdir, "cut.zip")
+    zip_rom(rom, path)
+    open(path, "r+b").truncate(os.path.getsize(path) // 2)
+    cases.append(("a zip cut in half", path, "The zip file is damaged."))
+    path = os.path.join(tmpdir, "no-game.zip")
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("readme.txt", "no game here")
+        z.writestr("game.gba", data)
+    cases.append(("no game inside", path, "There is no Game Boy game in the zip file."))
+    # 8 MiB + 1 of zeros: deflates to a few KB, refused by its size.
+    path = os.path.join(tmpdir, "large.zip")
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("large.gb", bytes(8 * 1024 * 1024 + 1))
+    cases.append(("a game over 8 MiB", path, "The game in the zip file is too large"))
+    problems = []
+    for what, path, words in cases:
+        proc = subprocess.run([runner, "--frames", "10", path], capture_output=True, text=True,
+                              timeout=RUNNER_TIMEOUT)
+        if proc.returncode == 0 or words not in proc.stderr:
+            problems.append(f"{what}: exit {proc.returncode}, expected a failure saying "
+                            f"{words!r}:\n{proc.stderr[-2000:]}")
+    return problems, len(cases)
+
+
 def run_case(case, runner, sdl2, outdir, tmpdir):
     check_sha256(case["rom"])
     check_sha256(case["reference"])
@@ -342,7 +399,10 @@ def run_case(case, runner, sdl2, outdir, tmpdir):
         cmd = [runner, "--frames", str(FRAMES), "--dump", ppm]
     for key, value in options.items():
         cmd += ["--option", f"{key}={value}"]
-    cmd.append(os.path.join(ROMS, case["rom"]))
+    rom = os.path.join(ROMS, case["rom"])
+    if case.get("zip"):
+        rom = zip_rom(rom, os.path.join(tmpdir, case["name"] + ".zip"))
+    cmd.append(rom)
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=RUNNER_TIMEOUT,
                               env=env)
@@ -418,6 +478,12 @@ def main():
                 ok, detail = False, str(e)
             print(f"{'PASS' if ok else 'FAIL'} {case['name']}: {detail}")
             failed += not ok
+        problems, n = zip_errors(args.runner, tmpdir)
+        cases.append({"name": "zip-errors"})
+        print(f"{'FAIL' if problems else 'PASS'} zip-errors: " +
+              ("\n  - ".join([""] + problems) if problems
+               else f"{n} broken zips refused, each with its reason in plain words"))
+        failed += bool(problems)
     print(f"{len(cases) - failed}/{len(cases)} passed; images in {args.out}")
     return 1 if failed else 0
 
