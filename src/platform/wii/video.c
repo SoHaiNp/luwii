@@ -435,7 +435,7 @@ void lw_wii_video_draw(void)
 	GX_End();
 	if (screen_ready) /* the HOME menu, its alpha dimming the game */
 		draw_box(&screen_obj, &screen_box, screen_tex_w, screen_tex_h);
-	if (osd_ready && lw_osd_showing())
+	else if (osd_ready && lw_osd_showing()) /* not over the menu: it waits (lw_osd_pause) */
 		draw_box(&osd_obj, &osd_box, osd_tex_w, osd_tex_h);
 	if (panel_ready)
 		draw_box(&panel_obj, &panel_box, panel_tex_w, panel_tex_h);

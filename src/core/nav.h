@@ -26,9 +26,16 @@ enum {
 	LW_NAV_BACK = 1u << 5,  /* B */
 	LW_NAV_HOME = 1u << 6,  /* HOME (a menu takes it as B) */
 	LW_NAV_PLUS = 1u << 7,  /* + (Start) */
-	LW_NAV_MINUS = 1u << 9  /* - (Select) */
+	LW_NAV_MINUS = 1u << 9, /* - (Select) */
+	/* The keyboard's shortcuts (#80); the Wii Remote held sideways gives
+	 * its A as X and its B as R. */
+	LW_NAV_L = 1u << 10,
+	LW_NAV_R = 1u << 11,
+	LW_NAV_X = 1u << 12
 };
-#define LW_NAV_PRESSES (LW_NAV_PICK | LW_NAV_BACK | LW_NAV_HOME | LW_NAV_PLUS | LW_NAV_MINUS)
+#define LW_NAV_PRESSES                                                                    \
+	(LW_NAV_PICK | LW_NAV_BACK | LW_NAV_HOME | LW_NAV_PLUS | LW_NAV_MINUS | LW_NAV_L | \
+	 LW_NAV_R | LW_NAV_X)
 #define LW_NAV_MOVES (LW_NAV_UP | LW_NAV_DOWN | LW_NAV_LEFT | LW_NAV_RIGHT)
 
 struct lw_nav {
@@ -41,7 +48,8 @@ struct lw_nav {
 void lw_nav_init(struct lw_nav *n);
 
 /* The buttons held now and the time (any start, wraps fine). Returns one
- * button: PICK, BACK, HOME, PLUS or MINUS if newly pressed (in that order),
+ * button: PICK, BACK, HOME, PLUS, MINUS, L, R or X if newly pressed (in
+ * that order),
  * else a move newly pressed or repeating (up, down, left, right first),
  * else 0. */
 unsigned lw_nav_poll(struct lw_nav *n, unsigned buttons, uint32_t now_ms);

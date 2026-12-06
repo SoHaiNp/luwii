@@ -148,6 +148,22 @@ static void toggle_shift(struct lw_keyboard *k)
 	k->symbols = false;
 }
 
+/* The last column of a row of keys (0 for an empty one). */
+static int last_col(const struct lw_keyboard *k, int row)
+{
+	size_t n = strlen(row_keys(k, row));
+
+	return n ? (int)n - 1 : 0;
+}
+
+static void toggle_symbols(struct lw_keyboard *k)
+{
+	k->symbols = !k->symbols;
+	k->shift = false;
+	if (k->row >= 0 && k->row < LW_KEYBOARD_ROWS && k->col > last_col(k, k->row))
+		k->col = last_col(k, k->row); /* a shorter row of the other page */
+}
+
 static enum lw_keyboard_action press_a(struct lw_keyboard *k)
 {
 	char c;
@@ -167,8 +183,7 @@ static enum lw_keyboard_action press_a(struct lw_keyboard *k)
 		toggle_shift(k);
 		break;
 	case LW_KEYBOARD_SYMBOLS:
-		k->symbols = !k->symbols;
-		k->shift = false;
+		toggle_symbols(k);
 		break;
 	case LW_KEYBOARD_SPACE:
 		type(k, ' ');
@@ -182,13 +197,6 @@ static enum lw_keyboard_action press_a(struct lw_keyboard *k)
 	return LW_KEYBOARD_CHANGED;
 }
 
-/* The last column of a row of keys (0 for an empty one). */
-static int last_col(const struct lw_keyboard *k, int row)
-{
-	size_t n = strlen(row_keys(k, row));
-
-	return n ? (int)n - 1 : 0;
-}
 
 static enum lw_keyboard_action move(struct lw_keyboard *k, unsigned ev)
 {
@@ -203,23 +211,23 @@ static enum lw_keyboard_action move(struct lw_keyboard *k, unsigned ev)
 			return LW_KEYBOARD_NONE;
 		k->row++;
 		break;
+	/* Left and right wrap around within the row, as most on-screen
+	 * keyboards do (Luiz, 07-12-2026). */
 	case LW_NAV_LEFT:
-		if (k->row < 0 || (k->row == LW_KEYBOARD_ROW_SPECIAL ? k->col / 2 == 0 : k->col == 0))
+		if (k->row < 0)
 			return LW_KEYBOARD_NONE;
-		k->col = k->row == LW_KEYBOARD_ROW_SPECIAL ? (k->col / 2 - 1) * 2 : k->col - 1;
+		if (k->row == LW_KEYBOARD_ROW_SPECIAL)
+			k->col = k->col / 2 <= 0 ? 2 * LW_KEYBOARD_DONE : (k->col / 2 - 1) * 2;
+		else
+			k->col = k->col <= 0 ? last_col(k, k->row) : k->col - 1;
 		break;
 	case LW_NAV_RIGHT:
 		if (k->row < 0)
 			return LW_KEYBOARD_NONE;
-		if (k->row == LW_KEYBOARD_ROW_SPECIAL) {
-			if (k->col / 2 >= LW_KEYBOARD_DONE)
-				return LW_KEYBOARD_NONE;
-			k->col = (k->col / 2 + 1) * 2;
-		} else {
-			if (k->col >= last_col(k, k->row))
-				return LW_KEYBOARD_NONE;
-			k->col++;
-		}
+		if (k->row == LW_KEYBOARD_ROW_SPECIAL)
+			k->col = k->col / 2 >= LW_KEYBOARD_DONE ? 0 : (k->col / 2 + 1) * 2;
+		else
+			k->col = k->col >= last_col(k, k->row) ? 0 : k->col + 1;
 		break;
 	default:
 		return LW_KEYBOARD_NONE;
@@ -264,6 +272,17 @@ enum lw_keyboard_action lw_keyboard_input(struct lw_keyboard *k, unsigned button
 		return LW_KEYBOARD_CHANGED;
 	case LW_NAV_HOME:
 		return LW_KEYBOARD_CANCEL;
+	case LW_NAV_L: /* shortcuts: wherever the cursor is */
+		toggle_shift(k);
+		return LW_KEYBOARD_CHANGED;
+	case LW_NAV_R:
+		toggle_symbols(k);
+		return LW_KEYBOARD_CHANGED;
+	case LW_NAV_X:
+		if (k->row < 0)
+			k->row = 0; /* as A on a field: the keys type */
+		type(k, ' ');
+		return LW_KEYBOARD_CHANGED;
 	default:
 		return move(k, ev);
 	}
@@ -320,7 +339,12 @@ void lw_keyboard_draw(const struct lw_keyboard *k, uint32_t *pixels, size_t pitc
 {
 	static const struct lw_ui_legend legend[] = {
 		{ { "A", NULL }, "Type" }, { { "B", NULL }, "Erase" }, { { "+", NULL }, "Done" },
-		{ { "-", NULL }, "Shift" }, { { "HOME", NULL }, "Cancel" },
+		{ { "HOME", NULL }, "Cancel" },
+	};
+	/* The shortcuts, in the Classic Controller's names (the sideways Wii
+	 * Remote: B is R, A is X). */
+	static const struct lw_ui_legend shortcuts[] = {
+		{ { "-", "L" }, "Shift" }, { { "R", NULL }, "Symbols" }, { { "X", NULL }, "Space" },
 	};
 	int s = lw_osd_scale(w, h), cw = LW_FONT_W * s, clock_n = clock ? lw_ui_chars(clock) : 0;
 	int r, c, i;
@@ -364,5 +388,6 @@ void lw_keyboard_draw(const struct lw_keyboard *k, uint32_t *pixels, size_t pitc
 		         i == LW_KEYBOARD_SYMBOLS && k->symbols ? "abc" : special[i],
 		         !k->busy && k->row == LW_KEYBOARD_ROW_SPECIAL && k->col / 2 == i, lit);
 	}
+	lw_ui_legend_row(pixels, pitch, w, h, s, shortcuts, sizeof shortcuts / sizeof shortcuts[0], 1);
 	lw_ui_legend(pixels, pitch, w, h, s, legend, sizeof legend / sizeof legend[0]);
 }

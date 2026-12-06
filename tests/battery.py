@@ -5,6 +5,8 @@
   - each run adds one to the counter: the save is loaded and written;
   - the clock is kept: a .rtc set by hand is what the next run starts with
     and writes back (not the time of that run);
+  - a Reset (the HOME menu's) keeps the clock, as a cartridge's battery
+    does: Gambatte's own reset sets it to zero (found on a real Wii, #80);
   - without --save-dir, the headless runner writes nothing;
   - a .srm of another size is kept aside (.srm.kept), untouched, and the
     game starts afresh;
@@ -44,8 +46,8 @@ def run(cmd, env=None):
     return proc.returncode, proc.stderr
 
 
-def headless(runner, rom, save_dir=None):
-    cmd = [runner, "--frames", str(FRAMES)]
+def headless(runner, rom, save_dir=None, extra=()):
+    cmd = [runner, "--frames", str(FRAMES)] + list(extra)
     if save_dir:
         cmd += ["--save-dir", save_dir]
     return run(cmd + [rom])
@@ -212,7 +214,23 @@ def case_sdl2(runner, sdl2, tmp):
     return problems or "next to the ROM by default, in --save-dir when given"
 
 
-CASES = [case_counter, case_clock, case_no_dir, case_wrong_size, case_unfinished,
+def case_reset_clock(runner, sdl2, tmp):
+    d, rom, srm, rtc = fresh(tmp, "reset-clock")
+    old = int(time.time()) - 1000 * DAY
+    write(rtc, struct.pack("<Q", old))
+    code, err = headless(runner, rom, d, ["--test-reset-frame", str(FRAMES // 2)])
+    if code != 0:
+        return [f"the run failed ({code}):\n{err}"]
+    if "game reset at frame" not in err:
+        return ["no 'game reset at frame' line: the Reset did not happen"]
+    got = struct.unpack("<Q", read(rtc))[0]
+    if got != old:
+        return [f"after a Reset the .rtc holds {got} ({(got - old) // DAY} days later), not the "
+                f"{old} set before the run: the Reset moved the game's clock"]
+    return "a Reset keeps a clock set 1000 days back"
+
+
+CASES = [case_counter, case_clock, case_reset_clock, case_no_dir, case_wrong_size, case_unfinished,
          case_unreadable, case_sdl2]
 
 

@@ -244,10 +244,30 @@ static void keyboard_tests(const char *ref, const char *out, bool update)
 	tap(&k, LW_NAV_RIGHT);
 	taps(&k, LW_NAV_DOWN, 4);
 	CHECK(k.row == LW_KEYBOARD_ROW_SPECIAL && k.col / 2 == LW_KEYBOARD_SHIFT);
-	CHECK(tap(&k, LW_NAV_LEFT) == LW_KEYBOARD_NONE && k.col >= 0 && k.col / 2 == LW_KEYBOARD_SHIFT);
+	/* Left from the first key wraps to the last (Done), never off the
+	 * keys; right from the last back to the first. */
+	CHECK(tap(&k, LW_NAV_LEFT) == LW_KEYBOARD_CHANGED && k.col / 2 == LW_KEYBOARD_DONE);
+	CHECK(tap(&k, LW_NAV_RIGHT) == LW_KEYBOARD_CHANGED && k.col == 0);
 	CHECK(tap(&k, LW_NAV_PICK) == LW_KEYBOARD_CHANGED && k.shift);
 	tap(&k, LW_NAV_UP);
 	CHECK(k.row == 3 && k.col >= 0 && k.col <= 1);
+	/* A row of keys wraps too, in its own row: z <-> @. */
+	CHECK(tap(&k, LW_NAV_LEFT) == LW_KEYBOARD_CHANGED && k.row == 3 && k.col == 9);
+	CHECK(lw_keyboard_key(&k, 3, 9) == '@');
+	CHECK(tap(&k, LW_NAV_RIGHT) == LW_KEYBOARD_CHANGED && k.row == 3 && k.col == 0);
+	/* The shortcuts: L Shift (on and off), R the symbols page (the cursor
+	 * kept on a key of the shorter row), X a space; anywhere. */
+	k.shift = false;
+	CHECK(tap(&k, LW_NAV_L) == LW_KEYBOARD_CHANGED && k.shift);
+	CHECK(tap(&k, LW_NAV_L) == LW_KEYBOARD_CHANGED && !k.shift);
+	tap(&k, LW_NAV_LEFT); /* @, column 9 */
+	CHECK(tap(&k, LW_NAV_R) == LW_KEYBOARD_CHANGED && k.symbols && k.col == 1 &&
+	      lw_keyboard_key(&k, 3, k.col) == '~');
+	CHECK(tap(&k, LW_NAV_R) == LW_KEYBOARD_CHANGED && !k.symbols);
+	CHECK(tap(&k, LW_NAV_X) == LW_KEYBOARD_CHANGED && strcmp(k.user, " ") == 0);
+	taps(&k, LW_NAV_UP, 5); /* the user field */
+	CHECK(k.row == LW_KEYBOARD_ROW_USER && tap(&k, LW_NAV_X) == LW_KEYBOARD_CHANGED &&
+	      strcmp(k.user, "  ") == 0 && k.row == 0);
 	lw_keyboard_close(&k);
 	/* Limits: 32 characters of a name. */
 	lw_keyboard_open(&k, NULL);

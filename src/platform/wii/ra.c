@@ -289,6 +289,26 @@ bool lw_wii_ra_logout(void)
 	return ok;
 }
 
+void lw_wii_ra_game_started(void)
+{
+	struct lw_cheevos_summary sum;
+	struct lw_cheevos_message msg;
+
+	if (!started)
+		return;
+	lw_cheevos_summary(&sum);
+	if (sum.state != LW_CHEEVOS_LOGGED_OUT || sum.logging_in || !sum.enabled)
+		return;
+	/* The popup's line holds 34 characters. */
+	memset(&msg, 0, sizeof msg);
+	msg.kind = LW_CHEEVOS_NOTE_INFO;
+	msg.text = "not logged in: this game's achievements wait for a login (HOME menu, "
+	           "Achievements)";
+	msg.screen = "Not logged in: log in via HOME";
+	LW_LOGI(MOD, "%s", msg.text);
+	lw_osd_push_cheevos(&msg);
+}
+
 const char *lw_wii_ra_last_user(void)
 {
 	return last_user;

@@ -172,6 +172,14 @@ int main(int argc, char **argv)
 		CHECK(lw_osd_update(t0 + LW_OSD_SHOW_MS) && !lw_osd_showing());
 		CHECK(!lw_osd_update(t0 + 2 * LW_OSD_SHOW_MS) && !lw_osd_showing());
 		CHECK(!lw_osd_layout(640, 480, &box)); /* nothing to lay out */
+		/* Paused 20 s under a menu, 1 s after it showed: 3 s are left
+		 * after the resume. */
+		lw_osd_push(LW_OSD_INFO, NULL, "paused", NULL);
+		CHECK(lw_osd_update(t0) && lw_osd_showing());
+		lw_osd_pause(t0 + 1000);
+		lw_osd_resume(t0 + 21000);
+		CHECK(!lw_osd_update(t0 + 21000 + LW_OSD_SHOW_MS - 1000 - 1) && lw_osd_showing());
+		CHECK(lw_osd_update(t0 + 21000 + LW_OSD_SHOW_MS - 1000) && !lw_osd_showing());
 	}
 
 	/* Unlocks first: ahead of waiting notes, and cutting an information

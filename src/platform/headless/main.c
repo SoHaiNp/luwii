@@ -174,6 +174,7 @@ static void usage(FILE *out)
 	        "                      game's set before the first frame)\n"
 	        "  --test-slow-set MS  with --achievements: building the game's set takes MS\n"
 	        "                      ms longer, and the first frame does not wait for it\n"
+	        "  --test-reset-frame N  the console's Reset (as the HOME menu's) after frame N\n"
 	        LW_RA_CLI_HELP
 	        LW_CLI_LOG_HELP);
 }
@@ -185,7 +186,7 @@ int main(int argc, char **argv)
 	struct lw_platform platform;
 	struct lw_av_info av;
 	struct frame fr;
-	unsigned long frames = 300, hash_every = 0, slow_set_ms = 0, i;
+	unsigned long frames = 300, hash_every = 0, slow_set_ms = 0, reset_frame = 0, i;
 	const char *rom = NULL, *dump = NULL, *log_spec = NULL, *ra_login = NULL;
 	bool core_debug = false;
 	struct lw_ra_options ra;
@@ -231,6 +232,11 @@ int main(int argc, char **argv)
 		if (strcmp(arg, "--frames") == 0) {
 			if (!lw_cli_parse_count(val, MAX_FRAMES, &frames) || frames == 0) {
 				fprintf(stderr, "bad --frames: %s\n", val);
+				return 2;
+			}
+		} else if (strcmp(arg, "--test-reset-frame") == 0) {
+			if (!lw_cli_parse_count(val, MAX_FRAMES, &reset_frame) || reset_frame == 0) {
+				fprintf(stderr, "bad --test-reset-frame: %s\n", val);
 				return 2;
 			}
 		} else if (strcmp(arg, "--test-slow-set") == 0) {
@@ -319,6 +325,11 @@ int main(int argc, char **argv)
 		lw_cheevos_do_frame();
 		lw_cheevos_poll();
 		lw_battery_tick(&battery, clock_ms());
+		if (i == reset_frame) {
+			lw_frontend_reset();
+			lw_cheevos_reset();
+			LW_LOGI(MOD, "game reset at frame %lu", i);
+		}
 		if (fr.too_big) {
 			LW_LOGE(MOD, "frame %lu is larger than the declared maximum %ux%u",
 			        i, av.max_width, av.max_height);

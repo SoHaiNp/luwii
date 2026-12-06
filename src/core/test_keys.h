@@ -4,7 +4,7 @@
  * one for each time the screen shows (the game list after a "Quit game":
  * "a|down,a").
  *
- * Words: up, down, left, right, a (PICK), b (BACK), plus, minus and home
+ * Words: up, down, left, right, a (PICK), b (BACK), plus, minus, l, r, x and home
  * (LW_TEST_KEY_HOME: the platform presses its HOME button, as a player
  * would: in a menu that is BACK, in the game list the way out). A first
  * "held-a" holds A from the first refresh (as the A that started the

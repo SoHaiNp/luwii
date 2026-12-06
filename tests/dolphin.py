@@ -1175,7 +1175,8 @@ def run_game_list(dol, outdir):
     base = list_card("counter.gb")
     dmg = next(c for c in CASES if c["name"] == "dmg-acid2")
     with open(os.path.join(base, "args.txt"), "w") as f:
-        f.write(f"--frames {LIST_SHOT_FRAMES} --test-list held-a,down,a "
+        # --no-achievements: no "Not logged in" popup over the game's picture.
+        f.write(f"--frames {LIST_SHOT_FRAMES} --test-list held-a,down,a --no-achievements "
                 f"--test-list-shot sd:/luwii/list.ppm --screenshot sd:/luwii/shot.ppm\n"
                 + " ".join(option_args(dmg["options"])) + "\n")
     proc, log = run_dolphin(dol)
@@ -1398,6 +1399,10 @@ def run_home_login(dol, outdir):
         "[home] I logging in as tester from the keyboard",
         "token saved to", "[home] I logged in from the keyboard",
         "[home] I HOME menu closed"], "login")
+    # The popup at the game's start (no account, achievements on); the
+    # menu's screens below are compared while it is up: it waits under them.
+    if "not logged in: this game's achievements wait for a login" not in log:
+        problems.append("login: no 'not logged in' popup at the game's start")
     with state.lock:
         logins = [(r.get("u"), r.get("p"), r.get("t")) for r, _ in state.requests
                   if r.get("r") == "login2"]
@@ -1455,6 +1460,8 @@ def run_home_login(dol, outdir):
                                "logged out: ", "settings saved: achievements off",
                                "[home] I achievements turned off", "[home] I HOME menu closed"],
                          "logout")
+    if "not logged in: this game's achievements wait" in log:
+        problems.append("logout: the 'not logged in' popup with an account on the card")
     after = log[log.find("logged out: "):]
     if "logged out: " in log and re.search(r"\] [IW] (POST|GET) ", after):
         problems.append("logout: a request went to the server after the log out")
@@ -1481,6 +1488,8 @@ def run_home_login(dol, outdir):
     problems += in_order(log, ["achievements off", "settings saved: achievements on",
                                "[home] I achievements turned on", "[home] I HOME menu closed"],
                          "turn on")
+    if "not logged in: this game's achievements wait" in log:
+        problems.append("turn on: the 'not logged in' popup with achievements off")
     before = log[:log.find("settings saved: achievements on")]
     if re.search(r"\] [IW] (POST|GET) ", before):
         problems.append("turn on: a request went to the server while achievements were off")
@@ -1511,7 +1520,8 @@ def run_home_menu(dol, outdir):
     # game, then the game as without the menu.
     base = list_card(None)
     with open(os.path.join(base, "args.txt"), "w") as f:
-        f.write(f"--frames {MENU_FRAMES} --test-menu down,up,home "
+        # --no-achievements: no "Not logged in" popup over the game's picture.
+        f.write(f"--frames {MENU_FRAMES} --test-menu down,up,home --no-achievements "
                 f"--test-menu-shot sd:/luwii/menu.ppm --screenshot sd:/luwii/shot.ppm "
                 "sd:/luwii/roms/dmg-acid2.gb\n" + " ".join(option_args(dmg["options"])) + "\n")
     proc, log = run_dolphin(dol)
@@ -1561,11 +1571,18 @@ def run_home_menu(dol, outdir):
         return problems
 
     # 2. Reset (down, down, A) in the counter ROM: it boots a second time,
-    # counting it in its save, written at exit.
+    # counting it in its save, written at exit; its clock (a .rtc set 1000
+    # days back, big-endian as the Wii writes it) is kept, not started over
+    # (Gambatte's own reset zeroes it: found on a real Wii, #80).
     base = fresh_card()
     with open(os.path.join(base, "roms", "counter.gb"), "wb") as f:
         f.write(battery_rom.make_rom())
     srm = os.path.join(base, "saves", "counter.srm")
+    rtc = os.path.join(base, "saves", "counter.rtc")
+    old_clock = int(time.time()) - 1000 * 86400
+    os.makedirs(os.path.dirname(rtc), exist_ok=True)
+    with open(rtc, "wb") as f:
+        f.write(struct.pack(">Q", old_clock))
     with open(os.path.join(base, "args.txt"), "w") as f:
         f.write(f"--frames {MENU_FRAMES} --test-menu down,down,a\n")
     proc, log = run_dolphin(dol)
@@ -1579,6 +1596,10 @@ def run_home_menu(dol, outdir):
     if count != 2:
         problems.append(f"after a Reset, counter.srm holds {count}, expected 2 (two boots; a "
                         "run without the Reset counts 1, see the battery case)")
+    clock = struct.unpack(">Q", open(rtc, "rb").read())[0] if os.path.isfile(rtc) else None
+    if clock != old_clock:
+        problems.append(f"after a Reset, counter.rtc holds {clock}, not the {old_clock} set "
+                        "before: the Reset moved the game's clock")
     problems += ["unexpected: " + n for n in ours_noisy(log)]
     problems += exit_problems(log, f"--frames {MENU_FRAMES} done")
     if problems:

@@ -95,8 +95,15 @@ void lw_ui_text_centred(uint32_t *px, size_t pitch, int w, int h, int cx, int y,
 void lw_ui_legend(uint32_t *px, size_t pitch, int w, int h, int s,
                   const struct lw_ui_legend *entries, size_t n)
 {
+	lw_ui_legend_row(px, pitch, w, h, s, entries, n, 0);
+}
+
+void lw_ui_legend_row(uint32_t *px, size_t pitch, int w, int h, int s,
+                      const struct lw_ui_legend *entries, size_t n, int row)
+{
 	int total = 0, x;
-	int y = h - (LW_UI_LEGEND_BOTTOM + LW_UI_LEGEND_H) * s + (LW_UI_LEGEND_H - LW_UI_KEY_H) * s / 2;
+	int y = h - (LW_UI_LEGEND_BOTTOM + (row + 1) * LW_UI_LEGEND_H) * s +
+	        (LW_UI_LEGEND_H - LW_UI_KEY_H) * s / 2;
 	size_t i, k;
 
 	for (i = 0; i < n; i++) {

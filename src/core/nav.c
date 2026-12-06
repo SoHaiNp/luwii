@@ -33,7 +33,7 @@ unsigned lw_nav_poll(struct lw_nav *n, unsigned buttons, uint32_t now_ms)
 		n->repeat_move = 0;
 	if (pressed & LW_NAV_PRESSES) {
 		static const unsigned order[] = { LW_NAV_PICK, LW_NAV_BACK, LW_NAV_HOME, LW_NAV_PLUS,
-		                                  LW_NAV_MINUS };
+		                                  LW_NAV_MINUS, LW_NAV_L,    LW_NAV_R,    LW_NAV_X };
 		size_t i;
 
 		for (i = 0; i < sizeof order / sizeof order[0]; i++)

@@ -17,7 +17,8 @@
  *
  * In the list and the menu (lw_wii_input_nav, core/nav.h): the D-pad or a
  * stick moves, A chooses (not Start: Start + Z is the GameCube's HOME),
- * B or HOME goes back.
+ * B or HOME goes back. The login's keyboard also takes + and -, and L, R
+ * and X (the sideways Wii Remote's B and A).
  *
  * For validation on a real Wii, the log (module "pad") records each
  * controller connected or disconnected (any port, with the Wii Remote's
@@ -586,6 +587,9 @@ void lw_wii_input_init(lw_clock_ms_fn clock)
 		gc_ports[i].logged = gc_ports[i].pending = NOT_CONNECTED;
 }
 
+/* Wii Remote 1's buttons at the last poll, for lw_wii_input_nav. */
+static u32 nav_remote;
+
 void lw_wii_input_poll(void *user)
 {
 	u32 remote, gc, gc_connected;
@@ -600,6 +604,7 @@ void lw_wii_input_poll(void *user)
 	watch_ports(gc_connected);
 	watch_dropouts(was1);
 	remote = WPAD_ButtonsHeld(0);
+	nav_remote = remote;
 	gc = PAD_ButtonsHeld(0);
 	s_remote = apply(remote_sideways, sizeof remote_sideways / sizeof remote_sideways[0], remote);
 	s_classic = apply(classic, sizeof classic / sizeof classic[0], remote);
@@ -711,6 +716,9 @@ unsigned lw_wii_input_nav(void)
 		{ RETRO_DEVICE_ID_JOYPAD_B, LW_NAV_BACK },
 		{ RETRO_DEVICE_ID_JOYPAD_START, LW_NAV_PLUS },
 		{ RETRO_DEVICE_ID_JOYPAD_SELECT, LW_NAV_MINUS },
+		{ RETRO_DEVICE_ID_JOYPAD_L, LW_NAV_L },
+		{ RETRO_DEVICE_ID_JOYPAD_R, LW_NAV_R },
+		{ RETRO_DEVICE_ID_JOYPAD_X, LW_NAV_X },
 	};
 	unsigned b = home ? LW_NAV_HOME : 0;
 	size_t i;
@@ -718,6 +726,12 @@ unsigned lw_wii_input_nav(void)
 	for (i = 0; i < sizeof map / sizeof map[0]; i++)
 		if (state & (1u << map[i].id))
 			b |= map[i].nav;
+	/* The Wii Remote held sideways has no L, R or X: its A and B (which
+	 * play nothing in a game) are the keyboard's X and R. */
+	if (nav_remote & WPAD_BUTTON_A)
+		b |= LW_NAV_X;
+	if (nav_remote & WPAD_BUTTON_B)
+		b |= LW_NAV_R;
 	return b;
 }
 

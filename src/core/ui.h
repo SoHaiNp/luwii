@@ -61,5 +61,8 @@ struct lw_ui_legend {
 /* The entries in a row, centred in the bottom band. */
 void lw_ui_legend(uint32_t *px, size_t pitch, int w, int h, int s,
                   const struct lw_ui_legend *entries, size_t n);
+/* The same, row bands up from the bottom one (0: the bottom band). */
+void lw_ui_legend_row(uint32_t *px, size_t pitch, int w, int h, int s,
+                      const struct lw_ui_legend *entries, size_t n, int row);
 
 #endif

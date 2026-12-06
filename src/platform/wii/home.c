@@ -27,6 +27,7 @@
 #include "core/keyboard.h"
 #include "core/log.h"
 #include "core/menu.h"
+#include "core/osd.h"
 #include "core/test_keys.h"
 #include "core/ui.h"
 
@@ -249,8 +250,7 @@ static void account_chosen(void)
 		bool deleted = lw_wii_ra_logout();
 
 		lw_menu_set_message(&h.account,
-		                    deleted ? "Logged out: the token was deleted."
-		                            : "Logged out, but the token could not be deleted.",
+		                    deleted ? "Logged out." : "Logged out (see the log).",
 		                    deleted ? LW_UI_GOLD : LW_UI_ACCENT);
 		refresh_account();
 		return;
@@ -362,6 +362,7 @@ enum lw_wii_home lw_wii_home_menu(const char *game, const struct lw_wii_home_hoo
 		return LW_WII_HOME_FAILED;
 	}
 	lw_wii_audio_pause();
+	lw_osd_pause(opened); /* a popup waits under the menu, its time kept */
 	lw_menu_open(&h.menu, game, NULL);
 	refresh_menu_status();
 	h.has_clock = !h.test && clock_text(h.clock, sizeof h.clock);
@@ -509,7 +510,6 @@ enum lw_wii_home lw_wii_home_menu(const char *game, const struct lw_wii_home_hoo
 		if (redraw)
 			show(); /* the texture exists: cannot fail */
 		hooks->tick();
-		lw_wii_video_osd(lw_log_now_ms());
 		lw_wii_video_draw();
 		if (test_shot) {
 			if (refresh == TEST_SHOT && !lw_wii_video_screenshot(test_shot))
@@ -523,6 +523,7 @@ enum lw_wii_home lw_wii_home_menu(const char *game, const struct lw_wii_home_hoo
 		lw_wii_video_show();
 	}
 	lw_wii_video_screen_end();
+	lw_osd_resume(lw_log_now_ms());
 	lw_wii_input_mask_held(); /* the A that chose Resume is not the game's */
 	LW_LOGI(MOD, "HOME menu closed after %lu ms%s", (unsigned long)(lw_log_now_ms() - opened),
 	        result == LW_WII_HOME_RESUME ? ": the game goes on" : "");

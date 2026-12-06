@@ -16,11 +16,12 @@
  * #+= (symbols), Space, Erase and Done, and the legend. Opaque (a dark
  * panel): the game behind would only get in the way of the text.
  *
- * Moving: the D-pad over the keys; up from the top row reaches the fields
- * (the one reached is where the keys type). A types the key (or, on a
- * field, goes back to the keys), B erases, + is Done (from the user name to
- * the password; on the password, submit), - is Shift (the next letter in
- * capitals), HOME cancels. + and - act when released, and only if nothing
+ * Moving: the D-pad over the keys, left and right wrapping around within
+ * the row; up from the top row reaches the fields (the one reached is
+ * where the keys type). A types the key (or, on a field, goes back to the
+ * keys), B erases, + is Done (from the user name to the password; on the
+ * password, submit), - or L is Shift (the next letter in capitals), R the
+ * symbols page (and back), X a space, HOME cancels. + and - act when released, and only if nothing
  * else was pressed meanwhile: on the GameCube controller, + is Start and -
  * is Z, and Start + Z held is its HOME, which must not type or submit.
  *

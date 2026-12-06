@@ -184,6 +184,9 @@ bool lw_wii_ra_login(const char *user, const char *password);
 bool lw_wii_ra_token_saved(void);
 /* Log out: the account file deleted. false if it could not be (logged). */
 bool lw_wii_ra_logout(void);
+/* After a game's achievements were asked for: with achievements on and
+ * nobody logged in, a popup saying so (Luiz, 07-12-2026). */
+void lw_wii_ra_game_started(void);
 /* The last account's user name ("" for none), kept after a log out. */
 const char *lw_wii_ra_last_user(void);
 /* The network is up. */

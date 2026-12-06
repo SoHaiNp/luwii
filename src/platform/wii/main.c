@@ -854,8 +854,10 @@ static enum played play_game(struct session *ss, const char *rom)
 	if (ss->use_ra && ss->settings.achievements)
 		start_achievements(ss);
 	ra_on = ss->ra_on;
-	if (ra_on)
+	if (ra_on) {
 		lw_cheevos_load_game(rom, data, size);
+		lw_wii_ra_game_started();
+	}
 	if (!video_ok || !lw_wii_video_start(&av, lw_frontend_pixel_format()) ||
 	    !lw_pace_init(&pace, av.fps, lw_wii_video_refresh_hz())) {
 		show_error(ss->wait, "The video could not start (see the log).");
