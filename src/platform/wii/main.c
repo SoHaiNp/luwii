@@ -59,6 +59,7 @@
 #include "core/log.h"
 #include "core/health.h"
 #include "core/missed.h"
+#include "core/settings.h"
 #include "core/test_keys.h"
 #include "platform/common/cli.h"
 #include "platform/wii/args.h"
@@ -577,7 +578,7 @@ static void health_extra(struct lw_health_extra *x, bool ra_on)
 	x->mem1_free_kb = (long)(((u32)SYS_GetArena1Hi() - (u32)SYS_GetArena1Lo()) / 1024);
 	x->mem2_free_kb = (long)(((u32)SYS_GetArena2Hi() - (u32)SYS_GetArena2Lo()) / 1024);
 	x->heap_used_kb = (long)(mi.uordblks / 1024);
-	if (!ra_on)
+	if (!ra_on || !lw_wii_ra_network_started()) /* none without an account (#80) */
 		x->network = "off";
 	else if (lw_cheevos_state() == LW_CHEEVOS_FAILED)
 		x->network = "failed";
@@ -724,7 +725,10 @@ struct session {
 	const char *base, *save_dir, *shot, *ra_host;
 	const char *menu_keys, *menu_shot; /* --test-menu: the first game only */
 	unsigned long max_frames, slow_ms, menu_frame;
+	const char *rom; /* the game being played */
 	void *data; /* the last game's ROM: freed after the core (rc_client hashed it) */
+	size_t size;
+	struct lw_settings settings; /* settings.cfg */
 	bool wait, use_ra, ra_tried, ra_on, power_cut, null_read, overlay;
 	struct lw_health *health_screen, *health_log;
 };
@@ -736,13 +740,13 @@ enum played {
 };
 
 /* What goes on in the HOME menu, with the game paused: the achievements'
- * timers (a failed unlock's retry) and the server's answers, the battery
- * save, the log. */
-static bool home_ra_on;
+ * timers (a failed unlock's retry) and the server's answers (a login's
+ * too), the battery save, the log. */
+static struct session *home_ss;
 
 static void home_tick(void)
 {
-	if (home_ra_on) {
+	if (home_ss->ra_on) {
 		lw_cheevos_idle();
 		lw_cheevos_poll();
 	}
@@ -751,62 +755,52 @@ static void home_tick(void)
 		log_sync(false);
 }
 
-/* The Achievements item's lines. */
-static void menu_status(const struct session *ss, struct lw_menu_status *st)
+static void home_account(struct lw_wii_account *a)
 {
-	struct lw_cheevos_summary sum;
-	unsigned n = 0;
+	a->available = home_ss->use_ra;
+	a->on = home_ss->settings.achievements;
+	a->started = home_ss->ra_on;
+	a->online = lw_wii_ra_online();
+	if (a->started)
+		lw_cheevos_summary(&a->sum);
+}
 
-	memset(st, 0, sizeof *st);
-#define LINE(...) snprintf(st->lines[n++], sizeof st->lines[0], __VA_ARGS__)
-	LINE("RetroAchievements");
-	if (!ss->use_ra) {
-		LINE("Turned off");
-		LINE("(--no-achievements)");
-	} else if (!ss->ra_on) {
-		LINE("Not logged in");
-		LINE("No account on the card");
-	} else {
-		lw_cheevos_summary(&sum);
-		if (sum.user[0])
-			LINE("%s", sum.user);
-		switch (sum.state) {
-		case LW_CHEEVOS_ACTIVE:
-			LINE("%u of %u unlocked", sum.unlocked, sum.total);
-			LINE("Casual mode");
-			break;
-		case LW_CHEEVOS_LOGGING_IN:
-			LINE("Logging in...");
-			break;
-		case LW_CHEEVOS_LOADING:
-		case LW_CHEEVOS_LOGGED_IN:
-			LINE("Loading achievements...");
-			break;
-		case LW_CHEEVOS_NO_GAME:
-			LINE("No achievements");
-			LINE("for this game");
-			break;
-		default:
-			LINE(sum.user[0] ? "Unavailable" : "Login failed");
-			if (n < LW_MENU_STATUS_LINES)
-				LINE("(see the log)");
-			break;
-		}
+/* Starts the achievements (with the first game, or when turned on), and
+ * loads the game's. */
+static void start_achievements(struct session *ss)
+{
+	if (!ss->ra_tried) {
+		ss->ra_tried = true;
+		ss->ra_on = lw_wii_ra_start(ss->base, ss->ra_host);
 	}
-#undef LINE
-	st->count = n;
+}
+
+static bool home_set_achievements(bool on)
+{
+	struct session *ss = home_ss;
+	bool saved;
+
+	ss->settings.achievements = on;
+	saved = lw_wii_settings_save(ss->base, &ss->settings);
+	if (on && !ss->ra_tried) {
+		start_achievements(ss);
+		if (ss->ra_on && ss->data)
+			lw_cheevos_load_game(ss->rom, ss->data, ss->size);
+	} else if (ss->ra_on) {
+		lw_cheevos_set_enabled(on);
+	}
+	return saved;
 }
 
 /* The HOME menu over the paused game. test: the --test-menu run (once). */
 static enum lw_wii_home open_menu(struct session *ss, const char *game, bool test)
 {
-	static const struct lw_wii_home_hooks hooks = { stop_requested, home_tick };
-	struct lw_menu_status st;
+	static const struct lw_wii_home_hooks hooks = { stop_requested, home_tick, home_account,
+		                                        home_set_achievements };
 	enum lw_wii_home chosen;
 
-	menu_status(ss, &st);
-	home_ra_on = ss->ra_on;
-	chosen = lw_wii_home_menu(game, &st, &hooks, test ? ss->menu_keys : NULL,
+	home_ss = ss;
+	chosen = lw_wii_home_menu(game, &hooks, test ? ss->menu_keys : NULL,
 	                          test ? ss->menu_shot : NULL);
 	if (test)
 		ss->menu_keys = NULL;
@@ -844,6 +838,8 @@ static enum played play_game(struct session *ss, const char *rom)
 		return PLAYED_FAILED;
 	}
 	ss->data = data;
+	ss->rom = rom;
+	ss->size = size;
 	lw_frontend_av_info(&av);
 	lw_frontend_core_info(&info);
 	LW_LOGI(MOD, "%s %s: %s, %ux%u, %.4f fps, %.0f Hz", info.name, info.version, rom,
@@ -855,10 +851,8 @@ static enum played play_game(struct session *ss, const char *rom)
 	/* Logging in (with the first game, once: it lasts from game to game)
 	 * and identifying the game happen on the network thread while the game
 	 * runs; data stays loaded until the game goes. */
-	if (ss->use_ra && !ss->ra_tried) {
-		ss->ra_tried = true;
-		ss->ra_on = lw_wii_ra_start(ss->base, ss->ra_host);
-	}
+	if (ss->use_ra && ss->settings.achievements)
+		start_achievements(ss);
 	ra_on = ss->ra_on;
 	if (ra_on)
 		lw_cheevos_load_game(rom, data, size);
@@ -919,6 +913,7 @@ static enum played play_game(struct session *ss, const char *rom)
 
 				LW_LOGI(MOD, "HOME menu at frame %lu (%s)", frame, lw_wii_input_home_reason());
 				chosen = open_menu(ss, name, ss->menu_keys != NULL);
+				ra_on = ss->ra_on; /* turned on in the menu: started there */
 				paused += gettime() - opened;
 				home_held = lw_wii_input_home();
 				(void)lw_wii_input_overlay_toggle(); /* L + R held in the menu: not for the game */
@@ -1387,6 +1382,7 @@ int main(int argc, char **argv)
 	ss.overlay = overlay;
 	ss.health_screen = &health_screen;
 	ss.health_log = &health_log;
+	lw_wii_settings_load(base, &ss.settings);
 	/* No game given: the list, for the player to pick one (a test run
 	 * without --test-list has no one to pick: its first game). Again after
 	 * each "Quit game". */

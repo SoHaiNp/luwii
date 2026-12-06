@@ -187,6 +187,9 @@ size_t lw_http_queue_poll(struct lw_http_queue *q)
 		if (s->done)
 			s->done(s->done_user, &s->res);
 		lw_http_response_free(&s->res);
+		/* The request held the password or the token: not left in a free slot. */
+		lw_http_wipe(s->url, sizeof s->url);
+		lw_http_wipe(s->body, s->body_len);
 		lock(q);
 		s->state = SLOT_FREE;
 		unlock(q);

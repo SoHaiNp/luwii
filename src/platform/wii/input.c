@@ -709,8 +709,10 @@ unsigned lw_wii_input_nav(void)
 		{ RETRO_DEVICE_ID_JOYPAD_RIGHT, LW_NAV_RIGHT },
 		{ RETRO_DEVICE_ID_JOYPAD_A, LW_NAV_PICK },
 		{ RETRO_DEVICE_ID_JOYPAD_B, LW_NAV_BACK },
+		{ RETRO_DEVICE_ID_JOYPAD_START, LW_NAV_PLUS },
+		{ RETRO_DEVICE_ID_JOYPAD_SELECT, LW_NAV_MINUS },
 	};
-	unsigned b = home ? LW_NAV_BACK : 0;
+	unsigned b = home ? LW_NAV_HOME : 0;
 	size_t i;
 
 	for (i = 0; i < sizeof map / sizeof map[0]; i++)

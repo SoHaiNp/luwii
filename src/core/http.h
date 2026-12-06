@@ -97,4 +97,8 @@ void lw_http_parser_free(struct lw_http_parser *p);
  * written. */
 size_t lw_http_redact(char *out, size_t cap, const char *in, size_t len);
 
+/* n bytes of p set to 0, in a way the compiler keeps: for memory that held
+ * a request (its password or token) before it is freed or reused. */
+void lw_http_wipe(void *p, size_t n);
+
 #endif

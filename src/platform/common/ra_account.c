@@ -136,14 +136,16 @@ static bool make_parent(const char *path)
 
 bool lw_ra_write_account(const char *path, const char *user, const char *token)
 {
-	char tmp[1100];
+	char tmp[1100], text[LW_CHEEVOS_USER_MAX + LW_CHEEVOS_TOKEN_MAX + 128];
+	size_t len = lw_cheevos_format_account(text, sizeof text, user, token);
 	FILE *f;
 	int fd;
 	bool ok;
 
-	if (strchr(user, '\n') || strchr(token, '\n') || !make_parent(path) ||
+	if (!len || !make_parent(path) ||
 	    snprintf(tmp, sizeof tmp, "%s.tmp", path) >= (int)sizeof tmp) {
 		LW_LOGE(MOD, "cannot create %s", path);
+		lw_cheevos_wipe(text, sizeof text);
 		return false;
 	}
 	unlink(tmp);
@@ -154,11 +156,12 @@ bool lw_ra_write_account(const char *path, const char *user, const char *token)
 		LW_LOGE(MOD, "cannot write %s: %s", tmp, strerror(errno));
 		if (fd >= 0)
 			close(fd);
+		lw_cheevos_wipe(text, sizeof text);
 		return false;
 	}
-	fprintf(f, "# LuWii: RetroAchievements login. Keep it private; delete it to log out.\n"
-	           "user=%s\ntoken=%s\n", user, token);
-	ok = fflush(f) == 0 && fsync(fd) == 0;
+	ok = fwrite(text, 1, len, f) == len;
+	lw_cheevos_wipe(text, sizeof text);
+	ok = fflush(f) == 0 && fsync(fd) == 0 && ok;
 	ok = fclose(f) == 0 && ok;
 	if (!ok || rename(tmp, path) != 0) {
 		LW_LOGE(MOD, "cannot write %s: %s", path, strerror(errno));

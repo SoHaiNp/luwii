@@ -1,5 +1,6 @@
 #include "core/cheevos_account.h"
 
+#include <stdio.h>
 #include <string.h>
 
 /* Copies the value of the first "key=value" line; the line ends at '\n' or
@@ -37,6 +38,26 @@ bool lw_cheevos_parse_account(const char *text, char *user, size_t user_cap, cha
 	if (token_cap)
 		lw_cheevos_wipe(token, token_cap);
 	return false;
+}
+
+size_t lw_cheevos_format_account(char *buf, size_t cap, const char *user, const char *token)
+{
+	int n;
+
+	if (!cap)
+		return 0;
+	buf[0] = '\0';
+	if (!*user || !*token || strpbrk(user, "\r\n") || strpbrk(token, "\r\n"))
+		return 0;
+	n = snprintf(buf, cap,
+	             "# LuWii: RetroAchievements login. Keep it private; delete it to log out.\n"
+	             "user=%s\ntoken=%s\n",
+	             user, token);
+	if (n < 0 || (size_t)n >= cap) {
+		lw_cheevos_wipe(buf, cap);
+		return 0;
+	}
+	return (size_t)n;
 }
 
 void lw_cheevos_wipe(void *p, size_t n)

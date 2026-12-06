@@ -572,3 +572,11 @@ size_t lw_http_redact(char *out, size_t cap, const char *in, size_t len)
 	out[o] = '\0';
 	return o;
 }
+
+void lw_http_wipe(void *p, size_t n)
+{
+	volatile unsigned char *q = p;
+
+	while (n--)
+		*q++ = 0;
+}

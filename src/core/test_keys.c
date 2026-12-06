@@ -11,7 +11,7 @@ static const struct {
 } words[] = {
 	{ "up", LW_NAV_UP },       { "down", LW_NAV_DOWN }, { "left", LW_NAV_LEFT },
 	{ "right", LW_NAV_RIGHT }, { "a", LW_NAV_PICK },    { "b", LW_NAV_BACK },
-	{ "home", LW_TEST_KEY_HOME },
+	{ "plus", LW_NAV_PLUS },   { "minus", LW_NAV_MINUS }, { "home", LW_TEST_KEY_HOME },
 };
 
 /* One script: [p, end). */

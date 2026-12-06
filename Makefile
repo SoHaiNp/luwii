@@ -121,7 +121,8 @@ SDL2_LIBS   := $(shell pkg-config --libs sdl2 2>/dev/null)
 UNIT_TESTS := $(OUT)/test_audio_ring $(OUT)/test_log $(OUT)/test_http $(OUT)/test_http_client \
               $(OUT)/test_pace $(OUT)/test_tile $(OUT)/test_args $(OUT)/test_cc_resampler \
               $(OUT)/test_net_resolve $(OUT)/test_cheevos_account $(OUT)/test_log_rotate \
-              $(OUT)/test_missed $(OUT)/test_dropout $(OUT)/test_health $(OUT)/test_battery
+              $(OUT)/test_missed $(OUT)/test_dropout $(OUT)/test_health $(OUT)/test_battery \
+              $(OUT)/test_settings
 
 # Files of ours that tools/build-core.sh copies over the core's own (see
 # cores/overrides/), and the submodule's checked-out commit: the core is
@@ -171,6 +172,7 @@ $(OUT)/test_game_list: $(OUT)/obj/tests/unit/test_game_list.o $(OUT)/obj/src/cor
 	$(CC) $(LINK_FLAGS) -o $@ $^
 
 $(OUT)/test_menu: $(OUT)/obj/tests/unit/test_menu.o $(OUT)/obj/src/core/menu.o \
+  $(OUT)/obj/src/core/ui.o $(OUT)/obj/src/core/keyboard.o \
   $(OUT)/obj/src/core/nav.o $(OUT)/obj/src/core/test_keys.o $(OUT)/obj/src/core/osd.o \
   $(OUT)/obj/src/core/font_8x16.o
 	$(CC) $(LINK_FLAGS) -o $@ $^
@@ -196,6 +198,9 @@ $(OUT)/test_dropout: $(OUT)/obj/tests/unit/test_dropout.o $(OUT)/obj/src/core/dr
 
 $(OUT)/test_cheevos_account: $(OUT)/obj/tests/unit/test_cheevos_account.o \
   $(OUT)/obj/src/core/cheevos_account.o
+	$(CC) $(LINK_FLAGS) -o $@ $^
+
+$(OUT)/test_settings: $(OUT)/obj/tests/unit/test_settings.o $(OUT)/obj/src/core/settings.o
 	$(CC) $(LINK_FLAGS) -o $@ $^
 
 $(OUT)/test_net_resolve: $(OUT)/obj/tests/unit/test_net_resolve.o $(OUT)/obj/src/core/net_resolve.o \

@@ -154,6 +154,8 @@ bool lw_http_perform(const struct lw_net_ops *net, const struct lw_http_request 
 out:
 	if (handle >= 0)
 		net->close(net->user, handle);
+	if (request)
+		lw_http_wipe(request, request_len + 1); /* it holds the password or token */
 	free(request);
 	free(chunk);
 	res->status = error ? 0 : parser.status;
