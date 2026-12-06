@@ -2,7 +2,92 @@
 
 A homebrew emulation hub for the Nintendo Wii with [RetroAchievements](https://retroachievements.org) support, built **without RetroArch**: our own frontend, libretro cores linked statically, and [`rcheevos`](https://github.com/RetroAchievements/rcheevos) for achievements.
 
-> **Status: pre-alpha.** Game Boy and Game Boy Color games are playable **on Linux** (SDL2 window, sound, keyboard or controller), with RetroAchievements, and **in Dolphin** (the Wii program: picture, sound and controllers; no achievements on the Wii yet, they need its network layer, #12). The frontend passes the dmg-acid2 and cgb-acid2 picture tests on both. Not yet tried on a real Wii.
+> **Status: 0.1.0, the first release.** Game Boy and Game Boy Color games play on a real Wii (tested on a CRT over AV, with a Wii Remote and a Classic Controller), with battery saves, the cartridge clock and RetroAchievements (casual only). The same frontend also runs on Linux (SDL2) and in Dolphin, where the tests run. See [CHANGELOG.md](CHANGELOG.md) for what is in each release.
+
+## Install on a Wii
+
+You need a Wii with the [Homebrew Channel](https://wiibrew.org/wiki/Homebrew_Channel), an SD card (or a USB drive) and your own Game Boy games. LuWii comes with no games.
+
+1. Download `luwii-<version>-wii.zip` from the [latest release](https://github.com/SoHaiNp/luwii/releases/latest).
+2. Unpack it on your computer. Inside are two folders:
+   - `apps/`, with `luwii/` in it: the program, for the Homebrew Channel;
+   - `luwii/`, with an empty `roms/` in it: for your games.
+3. Copy both folders to the **root** of the SD card, next to the card's own `apps/` if it has one.
+   - **Merge, never replace.** If the card already has `apps/`, the copy must add `luwii/` to it. Windows merges folders by itself. On a Mac, Finder's **Replace** deletes the card's `apps/` with every other app in it: hold **Option** while dragging and choose **Merge**.
+   - **The folders must be at the root.** Windows' "Extract All" puts them in a `luwii-<version>-wii` folder: copy what is inside it, not the folder. The Homebrew Channel only looks in `apps/` at the root.
+4. Put your games in `luwii/roms/`: `.gb`, `.gbc` or `.dmg` files, or a `.zip` with one inside.
+5. Put the card in the Wii, open the Homebrew Channel and start **LuWii**.
+
+**To update,** copy only `apps/luwii/` from the new zip over the card's `apps/luwii/`. **Never copy the zip's `luwii/` folder onto the card again:** with Replace, it would delete your games, saves and login.
+
+### Controls
+
+| | Wii Remote, held sideways | Classic Controller | GameCube controller |
+|---|---|---|---|
+| D-pad | D-pad | D-pad or left stick | D-pad or stick |
+| A / B | 2 / 1 | a / b | A / B |
+| Start / Select | + / − | + / − | Start / Z |
+| HOME menu | HOME | HOME | Start + Z held a second |
+| Health overlay | A + B held a second | L + R held a second | L + R held a second |
+
+The GameCube controller has only been tried in Dolphin so far, not on a real Wii.
+
+- **The game list** opens first:
+  - up and down move one game, left and right one page;
+  - A plays (2 on the sideways Wii Remote);
+  - HOME goes back to the Homebrew Channel.
+  
+  It opens on the last game played.
+- **The HOME menu**, in a game, pauses it:
+  - **Resume**;
+  - **Achievements**: login, logout, and achievements On or Off;
+  - **Reset** restarts the game;
+  - **Quit game** goes back to the list.
+- **The health overlay** shows the frame rate, timings, memory and network. It is for reporting problems; the same button pair hides it.
+- **The console's buttons:** Reset quits at once, with the save written. Power turns the Wii off.
+
+### RetroAchievements
+
+1. Make an account at [retroachievements.org](https://retroachievements.org).
+2. In a game, press HOME, choose **Achievements**, then **Log in**.
+3. Type your user name and password on the on-screen keyboard. The password shows as dots.
+
+| Keyboard | Wii Remote, held sideways | Classic Controller |
+|---|---|---|
+| move | D-pad | D-pad |
+| type the key | 2 | a |
+| erase | 1 | b |
+| Shift | − | − or L |
+| symbols | B | R |
+| space | A | x |
+| Done | + | + |
+| cancel | HOME | HOME |
+
+Know this first:
+
+- **Casual only.** LuWii is not yet approved by RetroAchievements, so it plays in casual (softcore) mode only: there is no hardcore.
+- **Your password is not encrypted.** The Wii cannot use HTTPS, so the password travels in clear text over the network, once, at login. **Use a password you use nowhere else.**
+- **Only a token is kept.** After login, the card keeps a login token, never the password, in `luwii/retroachievements.cfg`. Anyone who copies the card can use that token.
+- **Log out deletes the file.** That does not revoke the token on the server. Changing your password on the RetroAchievements site does.
+- **No account, no network.** Without a login, LuWii never starts the Wii's network.
+- **Achievements: Off** stops LuWii from sending anything to RetroAchievements. If the network is already up, it stays up until you leave LuWii.
+
+### Where things go
+
+Everything is in `luwii/` on the card (or on the USB drive, if the card has no `luwii/` folder):
+
+| | |
+|---|---|
+| `roms/` | your games |
+| `saves/` | battery saves (`<game>.srm`) and cartridge clocks (`<game>.rtc`), named after the game's file as in RetroArch, so they move between the two. A game in `Tetris.zip` and a loose `Tetris.gb` share `Tetris.srm`; different names get different saves |
+| `luwii.log` | the last run's log; the four before it are `luwii.1.log` to `luwii.4.log` |
+| `retroachievements.cfg` | the RetroAchievements login (the token) |
+| `settings.cfg` | settings, such as Achievements On or Off |
+| `last-game.dat` | the last game played, where the list opens |
+| `system/` | BIOS files, for cores that need them (Game Boy does not) |
+| `args.txt` | optional extra arguments, as on the PC (for testing) |
+
+**Found a problem?** Open an [issue](https://github.com/SoHaiNp/luwii/issues) with what you did and `luwii/luwii.log` from right after it happened. The log never contains your password or token. It does contain your RetroAchievements user name and your Wii's address on your home network: remove them before posting if you prefer.
 
 ## Goals
 
@@ -31,6 +116,7 @@ frontend (ours, MIT)  ──  libretro API (libretro.h)  ──  core (e.g. Gamb
 | M2 | `rcheevos` on Linux: login, game identification, one casual unlock |
 | M3 | Wii backend (video, audio, input, SD, network) running in Dolphin |
 | M4 | Pilot complete on real hardware: one game, login and one unlock |
+| M5 | **v0.1.0**, the first release: a game list, the HOME menu, login on the Wii, games in `.zip`, the SD card zip |
 
 ## Building
 
@@ -89,6 +175,8 @@ The **achievements test** (`tests/cheevos_live.py`) runs both programs against a
 The **battery save test** (`tests/battery.py`) runs a small Game Boy program of our own (`tests/battery_rom.py`, written byte by byte: an MBC3 cartridge with save RAM, a battery and a clock, that counts its starts in the save RAM) through both programs: each run adds one to the count; a clock set back by hand is loaded and kept; without `--save-dir` the runner writes nothing; a save of the wrong size is kept aside untouched; a write cut short is sorted out both ways (a cut `.tmp` dropped, a whole one used); an unreadable save is never written over; the SDL2 program saves next to the ROM, or in `--save-dir`. When to write (2 s quiet, 30 s at most, retries, the first write of a new save) is checked by `test_battery` with a fake clock and a fake card.
 
 The **license check** (`make check-licenses`, `tools/check-licenses.py`; CI runs it after the Wii build) reads the `.dol`'s link map (`build/wii/luwii-gambatte.elf.map`): every object and archive member that went in is traced back to the file it was compiled from, only through places the build makes (our objects in `build/wii/obj/` with their `.d` files, which also name every header used; `libluwii_core.a`; the core's libraries, traced to its copy in `build/cores/gambatte/wii/`, overrides included); any other object or archive fails, and so does a member line it cannot read. The headers the core's files include are followed by name. Each file is classified by its SPDX tag or, without one, by known phrases in its leading comments (GPL and LGPL with their versions, MIT, BSD, zlib, ISC, ZPL, MPL, Apache, non-commercial, public domain); red flags (a GPL version 3, non-commercial terms) are looked for in the whole file, whatever its header says. Every class must be in the core's allow-list, `dist/wii/licenses/gambatte.allow`. A file with no notice takes its project's license from that file, but only if it has no license-like word at all: a notice the check does not know fails as "not recognised". Libraries without sources here (libogc, libfat, newlib, GCC's runtime) must come from `$DEVKITPRO` and each have an `archive` line there, by its path under `$DEVKITPRO`, naming its text in `dist/wii/licenses/`: a new one fails until it is added. A failure names the file, the license and the text found; `-v` lists every file with its class. `make check-licenses-linux` (CI's `linux` job) does the same for the PC programs, sources only and as warnings, as they are not distributed. `tests/check_licenses.py`, run by `make test`, checks the script on a made-up map and tree (80 checks): GPL-3.0 notices planted in a linked file of the core, in one of ours, after a byte order mark, after the code, in a header included by `"..."` and by `<...>`, the upstream file left where an override belongs, a non-commercial notice, an unrecognised notice, an unknown or misplaced archive, an archive without its text and an object it cannot trace must each fail; a GPL-3.0 file in the core that is not linked, and a map with translated section titles, must pass; plus the wording of real headers and of the review's cases (#94).
+
+The **release test** (`tests/release.py`) checks `tools/make-release.py` on a made-up app folder: the zip holds `apps/luwii/` and an empty `luwii/roms/`, nothing else, and the same folder gives the same bytes; a missing file, an icon that is not 128x48, a `meta.xml` whose version is not the program's, a build not from git or, with `--release`, with uncommitted changes, each stop it. It checks `tools/release-notes.py` too (only its version's section, and never one still marked unreleased), and that the real `meta.xml`, `icon.png` and `CHANGELOG.md` carry the program's version.
 
 The **Dolphin test** (`make test-dolphin`, `tests/dolphin.py`; local only, as it needs the Dolphin Flatpak and takes about half a minute) builds the Wii program and runs dmg-acid2 and cgb-acid2 in Dolphin for 300 frames, with a Dolphin profile and virtual SD card of its own (`~/.var/app/org.DolphinEmu.dolphin-emu/data/luwii-test`, emptied for each case). It checks that the frame's hash equals the PC's; that the GPU framebuffer, read back by the program, holds the game at the largest whole scale (3x on 640x480), centred on black, equal to the reference pixel for pixel; that what the TV gets (the XFB) has the same colours in place (grey case); that the DSP played the game's sound at the game's speed, none dropped or missing; that the log on the SD card was written, with no warning from LuWii; and that without a game the program says so and exits; that the log says where the program started from, its arguments, the controllers Dolphin connects (a Wii Remote and a GameCube controller), that none was used, and why it closed; and that the four earlier logs on the card moved up one, the oldest gone. Two cases for #63: a **power cut** (`--test-power-cut`: the program turns the Wii off mid-game without closing its log) must leave the log on the card with the lines from after the game started; a **stuck network** (`--test-net-stall`: the login's DNS lookup never comes back) must not stop the exit: the worker is left behind after 3 s, with a warning saying what it was doing. The **battery case** (#30) runs the counter program of the battery save test twice on one card: first cut off by a power cut with the card made slow on purpose, where the save written while the game ran must be on the card, written by the save thread, with no refresh missed and the clock in the Wii's byte order; then normally, where the count goes up and a clock set by hand is kept. Without an account file the network never starts. The **achievements case** puts an account file on the card and runs dmg-acid2 against the fake server of `tests/cheevos_live.py` (invented achievements): the Wii logs in over the network, identifies the game, earns the two achievements whose conditions hold (one reads 16- and 32-bit values, so a byte-order bug on the big-endian Wii would lose it while its byte-swapped twin fired) and sends them in casual mode with the Wii User-Agent; the unlock popup is in the framebuffer pixel for pixel as `test_osd` draws it (`tests/osd/unlock-test-640x480.ppm`), the rest of the screen and the popup's transparent corners are the game as without achievements, and no secret is in the logs. Negative controls: one changed framebuffer pixel, the TV picture compared one block off, and a changed popup reference; by hand, the popup not drawn, its transparency lost and the per-frame checks skipped each fail the achievements case. The game list (#78), started with no game: its screen pixel for pixel as `test_game_list` draws it (`tests/osd/list-640x480.ppm`), buttons pressed by `--test-list` moving it (each of up, down, left and right shown to act), the A held at launch ignored, the game picked running (its picture as in the dmg-acid2 case) and remembered in `luwii/last-game.dat`; an empty folder says "No game found" through the list too. A **network retry case** (#92) makes the first bring-up of the Wii's network fail (`--test-net-fail 1`) and the fake server drop the first request for the game's set: the HOME menu's Achievements screen must say "Login failed: trying again" pixel for pixel as `test_menu` draws it (`tests/osd/account-retrying-dmg-acid2-640x480.ppm`), and after the pause (`--test-retry-ms`) the network, the login and the set must come mid-game, each retry logged once, and both unlocks reach the server. Not covered: the controllers (by hand, below) and a real Wii's timing. The unit tests also cover the Wii's pure C parts on Linux: the 4x4 texture tiles (`test_tile`), the pacing and audio rate (`test_pace`) `args.txt` (`test_args`) and the log history (`test_log_rotate`), and the name lookup's rules (`test_net_resolve`: IP addresses without DNS, failed lookups retried 500 ms apart, at most 10 times and never past the connect timeout, several addresses).
 
@@ -162,7 +250,7 @@ The Classic's x / y / L / R / ZL / ZR and the GameCube's X / Y / L / R are the R
 WII_IP=<wii-ip> tools/send-wii.sh build/wii/luwii-gambatte.dol
 ```
 
-Or copy `build/wii/apps/luwii/` to `apps/luwii/` on the SD card: it shows up in the Homebrew Channel. That folder also holds `licenses/` and `luwii-source.tar.gz` (the exact source, about 1.7 MB): the program is GPL-2.0 (Gambatte), and whoever passes it on passes on the whole folder. CI uploads it as the `luwii-wii` artifact.
+Or copy `build/wii/apps/luwii/` to `apps/luwii/` on the SD card: it shows up in the Homebrew Channel. `make release` (in the build container, after `make wii`) makes the same zip the releases carry, in `build/release/`, after checking the app: every file there, `meta.xml`'s version the program's, the icon's size. A `v*` tag makes CI build it into a draft GitHub Release (`.github/workflows/release.yml`), with the notes from `CHANGELOG.md`; the maintainer tests that zip on a Wii, then publishes it. `build/wii/apps/luwii/` also holds `licenses/` and `luwii-source.tar.gz` (the exact source, about 2 MB): the program is GPL-2.0 (Gambatte), and whoever passes it on passes on the whole folder. CI uploads it as the `luwii-wii` artifact.
 
 ### Battery saves
 

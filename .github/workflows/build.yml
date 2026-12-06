@@ -31,10 +31,20 @@ jobs:
       # against dist/wii/licenses/gambatte.allow (#54).
       - name: Check the licenses of everything linked into the .dol
         run: make check-licenses
+      # The SD card zip (#82), exactly as a release makes it (RELEASE=1: the
+      # build must leave the checkout clean): every PR checks that it still
+      # can (the files, the version, the icon).
+      - name: Make the SD card zip
+        run: make release RELEASE=1
       - uses: actions/upload-artifact@v4
         with:
           name: luwii-wii
           path: build/wii/apps/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: luwii-sd-card-zip
+          path: build/release/*.zip
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:

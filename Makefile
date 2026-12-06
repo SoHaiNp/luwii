@@ -138,7 +138,7 @@ HTTP_LIVE  := $(OUT)/test_http_live
 HTTP_CORE_OBJ := $(patsubst %.c,$(OUT)/obj/%.o,src/core/http.c src/core/http_client.c \
                    src/core/http_queue.c src/core/log.c)
 
-.PHONY: all test core-wii wii wii-licenses wii-source test-dolphin clean compile-commands \
+.PHONY: all test core-wii wii wii-licenses wii-source release test-dolphin clean compile-commands \
         check-licenses check-licenses-linux
 # The editor database describes the normal build only.
 all: $(LINUX_BIN) $(SDL2_BIN) $(if $(SAN_FLAGS),,compile_commands.json)
@@ -270,6 +270,7 @@ test: $(LINUX_BIN) $(SDL2_BIN) $(UNIT_TESTS) $(OUT)/test_osd $(OUT)/test_game_li
 	python3 tests/acid2.py --runner $(LINUX_BIN) --sdl2 $(SDL2_BIN) --out $(TEST_OUT)
 	python3 tests/battery.py --runner $(LINUX_BIN) --sdl2 $(SDL2_BIN) --out $(TEST_OUT)/battery
 	python3 tests/check_licenses.py --out $(TEST_OUT)/licenses
+	python3 tests/release.py --out $(TEST_OUT)/release
 
 # The licenses of everything linked into the Linux programs (#54), from their
 # link maps: warnings only, as they are not distributed, and the PC's own
@@ -337,7 +338,8 @@ WII_SYSLIBS := -L$(WII_PORTLIBS)/lib -lz -L$(DEVKITPRO)/libogc/lib/wii -laesnd -
 
 core-wii: $(WII_OBJ) $(WII_RC_OBJ)
 
-wii: $(WII_DOL) $(WII_APP)/boot.dol $(WII_APP)/meta.xml wii-licenses wii-source $(WII_HTTP_TEST)
+wii: $(WII_DOL) $(WII_APP)/boot.dol $(WII_APP)/meta.xml $(WII_APP)/icon.png wii-licenses wii-source \
+     $(WII_HTTP_TEST)
 
 # Everything shipped with the .dol must carry these (see licenses/README.txt
 # and THIRD_PARTY.md, #50). SOURCE.txt names the commit, the submodules and
@@ -353,7 +355,7 @@ wii-licenses:
 	cp $(RC_DIR)/LICENSE $(WII_APP)/licenses/rcheevos-MIT.txt
 ifeq ($(IN_GIT),yes)
 	{ echo "Built from https://github.com/SoHaiNp/luwii"; \
-	  echo "commit $$(git rev-parse HEAD)$$(test -z "$$(git status --porcelain)" || \
+	  echo "commit $$(git rev-parse HEAD)$$(s=$$(git status --porcelain 2>&1) && test -z "$$s" || \
 	    echo ' (with uncommitted changes or untracked files)')"; \
 	  echo "submodules:"; git submodule status --recursive; \
 	  echo "toolchain: $$($(WII_CC) --version | head -1); libogc $$(sed -n \
@@ -417,6 +419,25 @@ $(WII_APP)/boot.dol: $(WII_DOL)
 $(WII_APP)/meta.xml: dist/wii/meta.xml
 	@mkdir -p $(dir $@)
 	cp $< $@
+
+# The Homebrew Channel's icon (128x48, drawn in the Spleen font and the HOME
+# menu's colours; tests/release.py checks its size).
+$(WII_APP)/icon.png: dist/wii/icon.png
+	@mkdir -p $(dir $@)
+	cp $< $@
+
+# The release zip (#82): unpacked at the root of an SD card, it gives
+# apps/luwii/ (the app above) and an empty luwii/roms/ for the games.
+# tools/make-release.py checks the app first (every file there, meta.xml's
+# version the program's, the icon's size, a commit in SOURCE.txt); CI's
+# release workflow (and the PR CI) add RELEASE=1, which also requires a clean
+# build. A failing `git status` counts as not clean.
+VERSION := $(shell sed -n 's/^\#define LW_VERSION "\(.*\)"/\1/p' src/core/version.h)
+RELEASE_ZIP := build/release/luwii-$(VERSION)-wii.zip
+
+release: wii check-licenses
+	python3 tools/make-release.py --app $(WII_APP) --version $(VERSION) --out $(RELEASE_ZIP) \
+	  $(if $(filter 1,$(RELEASE)),--release)
 
 # Local only: needs the Dolphin Flatpak and builds the Wii program through
 # Docker (tools/build.sh), so it is not part of `make test`.
