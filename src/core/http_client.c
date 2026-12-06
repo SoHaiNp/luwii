@@ -72,6 +72,10 @@ bool lw_http_perform(const struct lw_net_ops *net, const struct lw_http_request 
 	uint32_t start;
 
 	memset(res, 0, sizeof *res);
+	if (net->prepare && !net->prepare(net->user)) {
+		res->error = stopped(req) ? "cancelled" : "could not connect";
+		return false;
+	}
 	t.net = net;
 	t.req = req;
 	t.timeout_ms = req->idle_timeout_ms ? req->idle_timeout_ms : LW_HTTP_DEFAULT_IDLE_TIMEOUT_MS;

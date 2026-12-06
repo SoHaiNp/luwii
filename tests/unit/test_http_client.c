@@ -147,6 +147,7 @@ static struct lw_net_ops fake_ops(struct fake *f)
 	ops.close = fake_close;
 	ops.clock_ms = fake_clock;
 	ops.sleep_ms = fake_sleep;
+	ops.prepare = NULL;
 	return ops;
 }
 
@@ -309,6 +310,46 @@ static void test_timeouts(void)
 	CHECK(!lw_http_perform(&ops, &req, &res));
 	CHECK(res.error && strcmp(res.error, "timed out") == 0 && res.status == 0);
 	CHECK(res.elapsed_ms >= 3000 && res.elapsed_ms < 3300);
+}
+
+/* #92: the platform's prepare (the Wii bringing its network up again) runs
+ * before the request's timeouts start: a 70 s bring-up does not use up the
+ * 60 s total; one that fails ends the request before any connect. */
+static int prepare_result;
+static struct fake *prepare_fake;
+
+static bool slow_prepare(void *user)
+{
+	(void)user;
+	prepare_fake->clock += 70000;
+	return prepare_result;
+}
+
+static void test_prepare(void)
+{
+	struct fake f;
+	struct lw_net_ops ops;
+	struct lw_http_request req = get_request("http://h/");
+	struct lw_http_response res;
+
+	fake_serve(&f, OK_11, strlen(OK_11));
+	ops = fake_ops(&f);
+	ops.prepare = slow_prepare;
+	prepare_fake = &f;
+	prepare_result = 1;
+	req.total_timeout_ms = 60000;
+	CHECK(lw_http_perform(&ops, &req, &res));
+	CHECK(res.error == NULL && res.status == 200 && res.elapsed_ms < 60000);
+	CHECK(f.connects == 1);
+	lw_http_response_free(&res);
+
+	fake_serve(&f, OK_11, strlen(OK_11));
+	ops = fake_ops(&f);
+	ops.prepare = slow_prepare;
+	prepare_result = 0;
+	CHECK(!lw_http_perform(&ops, &req, &res));
+	CHECK(res.error && strcmp(res.error, "could not connect") == 0 && res.body == NULL);
+	CHECK(f.connects == 0 && f.closes == 0);
 }
 
 static void test_failures(void)
@@ -635,6 +676,7 @@ int main(void)
 	test_big_chunked();
 	test_post();
 	test_timeouts();
+	test_prepare();
 	test_failures();
 	test_queue();
 	test_queue_nested();

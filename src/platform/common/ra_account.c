@@ -366,6 +366,16 @@ void lw_ra_wait_ready(unsigned timeout_ms)
 	wait_while(waiting, timeout_ms);
 }
 
+static bool waiting_or_retrying(void)
+{
+	return waiting() || lw_cheevos_retrying();
+}
+
+void lw_ra_wait_retries(unsigned timeout_ms)
+{
+	wait_while(waiting_or_retrying, timeout_ms);
+}
+
 void lw_ra_stop(unsigned flush_ms)
 {
 	if (started) {

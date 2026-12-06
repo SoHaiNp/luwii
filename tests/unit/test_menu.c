@@ -329,6 +329,18 @@ static void account_tests(const char *ref, const char *out, bool update)
 	/* As tests/dolphin.py's login run first shows it (platform/wii/home.c's
 	 * lines for no account yet; no clock). */
 	reference(ref, out, update, "account-dmg-acid2-640x480.ppm", &m, 640, 480, NULL);
+	/* The stored login got no answer and is tried again (#92), as
+	 * tests/dolphin.py's net-retry run shows it. */
+	{
+		struct lw_menu r;
+		struct lw_menu_status rs = st;
+
+		snprintf(rs.lines[1], sizeof rs.lines[1], "Login failed:");
+		snprintf(rs.lines[2], sizeof rs.lines[2], "trying again");
+		rs.count = 3;
+		lw_menu_open_account(&r, true, false, &rs);
+		reference(ref, out, update, "account-retrying-dmg-acid2-640x480.ppm", &r, 640, 480, NULL);
+	}
 	CHECK(m.count == 2 && strcmp(m.items[0], "Achievements: On") == 0 &&
 	      strcmp(m.items[1], "Log in") == 0 && m.selected == LW_ACCOUNT_TOGGLE);
 	CHECK(lw_menu_input(&m, LW_NAV_PICK, now += 16) == LW_MENU_NONE); /* held from before */

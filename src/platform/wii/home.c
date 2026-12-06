@@ -106,6 +106,9 @@ static void status_lines(const struct lw_wii_account *a, const char *heading,
 	} else if (!a->started) {
 		LINE("Unavailable");
 		LINE("(see the log)");
+	} else if (sum->login_retrying) { /* no answer: tried again in the background (#92) */
+		LINE("Login failed:");
+		LINE("trying again");
 	} else if (sum->logging_in) { /* a token login: the game may be loading */
 		LINE("Logging in...");
 	} else {
@@ -274,7 +277,17 @@ static void account_chosen(void)
 static void submit_login(void)
 {
 	char text[LW_KEYBOARD_MESSAGE_MAX];
+	struct lw_wii_account a;
 
+	/* A background retry of the stored login is under way (#92; it was
+	 * due as the keyboard opened): the typed text is kept, Done again
+	 * once it is over. */
+	account_now(&a);
+	if (a.sum.logging_in) {
+		LW_LOGI(MOD, "Done while a login is under way: wait");
+		lw_keyboard_set_message(&h.keyboard, "Logging in: wait a moment.", LW_UI_GOLD);
+		return;
+	}
 	LW_LOGI(MOD, "logging in as %s from the keyboard", h.keyboard.user);
 	if (!lw_wii_ra_login(h.keyboard.user, h.keyboard.password)) {
 		lw_keyboard_wipe_password(&h.keyboard);
@@ -509,6 +522,9 @@ enum lw_wii_home lw_wii_home_menu(const char *game, const struct lw_wii_home_hoo
 			redraw = true;
 		if (redraw)
 			show(); /* the texture exists: cannot fail */
+		/* The stored login's retries wait while the keyboard is open: its
+		 * own login comes (#92). */
+		lw_cheevos_hold_retries(h.screen == SCREEN_KEYBOARD);
 		hooks->tick();
 		lw_wii_video_draw();
 		if (test_shot) {
@@ -522,6 +538,7 @@ enum lw_wii_home lw_wii_home_menu(const char *game, const struct lw_wii_home_hoo
 		}
 		lw_wii_video_show();
 	}
+	lw_cheevos_hold_retries(false);
 	lw_wii_video_screen_end();
 	lw_osd_resume(lw_log_now_ms());
 	lw_wii_input_mask_held(); /* the A that chose Resume is not the game's */

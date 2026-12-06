@@ -17,6 +17,10 @@ Cases:
     memory is really read);
   - the first unlock requests fail (503), long enough to go offline: the
     unlocks are retried and still reach the server before the program exits;
+  - the first login and the first request for the game's set get no
+    answer (#92, the connection closed): both are tried again, and the
+    unlocks still reach the server; a password login with no answer is
+    not retried, nor a refused token;
   - 2- and 4-byte reads: one achievement compares the title bytes read in
     the system's (little-endian) order, another the same bytes swapped:
     only the first may trigger (a byte-order bug on the Wii would flip it);
@@ -54,6 +58,7 @@ import os
 import re
 import socket
 import stat
+import struct
 import subprocess
 import sys
 import threading
@@ -193,14 +198,40 @@ class FakeRA:
         self.award_remaining = 1
         # tests/dolphin.py's login on the Wii's keyboard: a shorter one.
         self.password = PASSWORD
+        # #92: requests of these kinds ("login2", "achievementsets") whose
+        # connection is closed with no answer (drop), reset in the middle
+        # of the answer (reset: SO_LINGER 0), or answered 503 with an HTML
+        # page, as a proxy would (html503), as many times as said; delay:
+        # seconds before answering every request of the kind.
+        self.drop = {}
+        self.reset_conn = {}
+        self.html503 = {}
+        self.delay = {}
 
-    def reset(self, award_failures=0, many=False, big=False):
+    def reset(self, award_failures=0, many=False, big=False, drop=None, reset_conn=None,
+              html503=None, delay=None):
         with self.lock:
             self.requests = []
             self.granted = []
             self.award_failures = award_failures
             self.many = many
             self.big = big
+            self.drop = dict(drop or {})
+            self.reset_conn = dict(reset_conn or {})
+            self.html503 = dict(html503 or {})
+            self.delay = dict(delay or {})
+
+    def fault(self, form):
+        """The fault this request gets (counted): "drop", "reset", "html503"
+        or None."""
+        with self.lock:
+            r = form.get("r", "")
+            for name, table in (("drop", self.drop), ("reset", self.reset_conn),
+                                ("html503", self.html503)):
+                if table.get(r, 0) > 0:
+                    table[r] -= 1
+                    return name
+            return None
 
     def answer(self, form):
         r = form.get("r", "")
@@ -250,6 +281,32 @@ def make_handler(state):
             with state.lock:
                 state.requests.append((form, dict(self.headers)))
                 state.everything.append((form, dict(self.headers)))
+            with state.lock:
+                delay = state.delay.get(form.get("r", ""), 0)
+            if delay:
+                time.sleep(delay)
+            fault = state.fault(form)
+            if fault == "drop":
+                # Read, then the connection closed with no answer.
+                self.close_connection = True
+                return
+            if fault == "reset":
+                # Half an answer, then a reset (RST): the client's recv fails.
+                self.wfile.write(b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n{\"Succ")
+                self.wfile.flush()
+                self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER,
+                                           struct.pack("ii", 1, 0))
+                self.close_connection = True
+                self.connection.close()
+                return
+            if fault == "html503":
+                page = b"<html><body><h1>503 Service Temporarily Unavailable</h1></body></html>"
+                self.send_response(503)
+                self.send_header("Content-Type", "text/html")
+                self.send_header("Content-Length", str(len(page)))
+                self.end_headers()
+                self.wfile.write(page)
+                return
             status, answer = state.answer(form)
             if form.get("r") == "awardachievement" and state.award_delay:
                 time.sleep(state.award_delay)  # outside the lock
@@ -362,6 +419,13 @@ def main():
         with open(os.path.join(opts.out, name + ".log"), "w") as f:
             f.write(proc.stdout + proc.stderr)
 
+    def bad_token_account():
+        path = os.path.join(opts.out, "bad.cfg")
+        with open(path, "w") as f:
+            f.write("user=%s\ntoken=expired-token\n" % USER)
+        os.chmod(path, 0o600)
+        return path
+
     def awarded():
         with state.lock:
             return [f for f, _ in state.requests if f.get("r") == "awardachievement"]
@@ -454,6 +518,127 @@ def main():
         check(len(sets) == 1 and sets[0].get("m") == md5,
               "zip: achievementsets with the loose ROM's hash %s expected, got %r" % (md5, sets))
         check(granted() == [ACH_OK, ACH_WIDE], "zip: granted %r" % granted())
+        # 4b. #92: the first login and the first request for the game's set
+        # get no answer (the connection closed): each is tried again (after
+        # 300 ms, --test-retry-ms), and the session goes on as if nothing
+        # happened: logged in, the game's set loaded, both unlocks sent.
+        # Without the retries, the login fails for the whole run.
+        state.reset(drop={"login2": 1, "achievementsets": 1})
+        p = run(opts.runner, home=home, args=["--achievements", "--ra-host", host, "--ra-account", account,
+                                              "--frames", "300", "--test-retry-ms", "300"] + debug + [ROM])
+        keep_log("no-answer-retry", p)
+        check(p.returncode == 0, "no-answer retry: exit %d:\n%s" % (p.returncode, p.stderr[-3000:]))
+        with state.lock:
+            kinds = [f.get("r") for f, _ in state.requests]
+        check(kinds.count("login2") == 2 and kinds.count("achievementsets") == 2,
+              "no-answer retry: expected 2 logins and 2 set requests, got %r" % kinds)
+        check(granted() == [ACH_OK, ACH_WIDE], "no-answer retry: granted %r" % granted())
+        for line in ("RetroAchievements login failed: connection closed without a response: trying again",
+                     "trying the RetroAchievements login again (retry 1)",
+                     "login retry 1 answered: logged in", "Logged in as tester",
+                     "the game's achievements got no answer",
+                     "loading the game's achievements again (retry 1 of 3)",
+                     "Unlocked: Test unlock (5 points)"):
+            check(line in p.stderr, "no-answer retry: no '%s' line" % line)
+        # Each retry logged once: one announcement each.
+        check(p.stderr.count("trying the RetroAchievements login again") == 1 and
+              p.stderr.count("loading the game's achievements again") == 1,
+              "no-answer retry: a retry announced more than once")
+
+        # 4c. A password login that gets no answer is not retried: the one
+        # who typed it sees the error (the PC's --ra-login: exit 1).
+        state.reset(drop={"login2": 1})
+        pw_account = os.path.join(opts.out, "no-answer.cfg")
+        p = run(opts.runner, home=home, args=["--ra-login", USER, "--ra-host", host, "--ra-account",
+                                              pw_account, "--test-retry-ms", "100"] + debug,
+                stdin=PASSWORD + "\n")
+        keep_log("login-no-answer", p)
+        with state.lock:
+            logins = [f for f, _ in state.requests if f.get("r") == "login2"]
+        check(p.returncode == 1 and len(logins) == 1 and not os.path.exists(pw_account),
+              "password with no answer: exit %d, %d logins (expected 1, not retried)"
+              % (p.returncode, len(logins)))
+
+        # 4d-4l. More retries (#92, the review of PR #96), each with 200 ms
+        # pauses, the headless runner driven by --test-ra-steps before its
+        # first frame as the Wii's HOME menu would drive it.
+        def retry_run(name, steps=None, frames="300", acc=None, stdin=None, **faults):
+            state.reset(**faults)
+            args = ["--achievements", "--ra-host", host, "--ra-account", acc or account,
+                    "--frames", frames, "--test-retry-ms", "200"] + debug
+            if steps:
+                args += ["--test-ra-steps", steps]
+            p = run(opts.runner, home=home, args=args + [ROM], stdin=stdin)
+            keep_log(name, p)
+            check(p.returncode == 0, "%s: exit %d:\n%s" % (name, p.returncode, p.stderr[-3000:]))
+            with state.lock:
+                reqs = [f for f, _ in state.requests]
+            return p.stderr, reqs
+
+        def count(reqs, kind):
+            return sum(1 for f in reqs if f.get("r") == kind)
+
+        both = [ACH_OK, ACH_WIDE]
+        # Off while the login waits for its retry: nothing is sent until On.
+        log, reqs = retry_run("retry-off-on", "retrying,off,sleep=1000,on,ready", drop={"login2": 1})
+        off_at, on_at = log.find("achievements turned off"), log.find("achievements turned on")
+        retry_at = log.find("trying the RetroAchievements login again (retry 1)")
+        check(0 <= off_at < on_at < retry_at, "retry off/on: the login was retried while off")
+        check(count(reqs, "login2") == 2 and granted() == both,
+              "retry off/on: %d logins, granted %r" % (count(reqs, "login2"), granted()))
+        # Held (the Wii's keyboard open): the retry waits for the release.
+        log, reqs = retry_run("retry-held", "retrying,hold,sleep=1000,release,ready",
+                              drop={"login2": 1})
+        check(0 <= log.find("--test-ra-steps: release") < log.find("trying the RetroAchievements login again"),
+              "retry held: the login was retried while held")
+        check(count(reqs, "login2") == 2 and granted() == both, "retry held: granted %r" % granted())
+        # A password typed while the token's retry is in flight: refused (not
+        # sent, the retry not wiped); the token's retry still logs in.
+        log, reqs = retry_run("retry-password-in-flight", "inflight,password=%s,ready" % USER,
+                              stdin=PASSWORD + "\n", drop={"login2": 1}, delay={"login2": 1.0})
+        logins = [f for f in reqs if f.get("r") == "login2"]
+        check("the password login refused" in log and len(logins) == 2 and
+              all("t" in f and "p" not in f for f in logins),
+              "password in flight: expected it refused and 2 token logins, got %r"
+              % [sorted(f) for f in logins])
+        check("login retry 1 answered: logged in" in log and granted() == both,
+              "password in flight: the token's retry did not log in (granted %r)" % granted())
+        # A second failed retry: the pause doubles.
+        log, reqs = retry_run("retry-backoff", "ready", drop={"login2": 2})
+        check("login retry 1 got no answer" in log and "trying again in 400 ms" in log and
+              count(reqs, "login2") == 3 and granted() == both,
+              "backoff: no 'retry 1 got no answer ... 400 ms', or %d logins" % count(reqs, "login2"))
+        # A token refused on its retry: the retries end ("log in again").
+        log, reqs = retry_run("retry-refused", "ready", acc=bad_token_account(), drop={"login2": 1})
+        check("login retry 1 failed: no more retries" in log and count(reqs, "login2") == 2 and
+              not granted(), "refused on retry: %d logins" % count(reqs, "login2"))
+        # The set with no answer 4 times: 3 retries, then given up.
+        log, reqs = retry_run("retry-set-given-up", "ready", drop={"achievementsets": 4})
+        check(count(reqs, "achievementsets") == 4 and "after 3 retries: given up" in log and
+              "Achievements unavailable" in log and not granted(),
+              "set given up: %d set requests" % count(reqs, "achievementsets"))
+        # The game unloaded (Quit) while its set waits for a retry: none
+        # comes; loaded again (the next game), its set loads.
+        log, reqs = retry_run("retry-set-unload", "setretry,unload,sleep=800,load,ready",
+                              drop={"achievementsets": 1})
+        check("loading the game's achievements again" not in log and
+              "still loading: cancelled" not in log and count(reqs, "achievementsets") == 2 and
+              granted() == both, "set unload: %d set requests, granted %r"
+              % (count(reqs, "achievementsets"), granted()))
+        # A proxy's 503 with an HTML page, for the login and the set: no
+        # answer, both retried.
+        log, reqs = retry_run("retry-html503", "ready", html503={"login2": 1, "achievementsets": 1})
+        check(count(reqs, "login2") == 2 and count(reqs, "achievementsets") == 2 and
+              "server error 503" in log and granted() == both,
+              "html 503: %d logins, %d sets, granted %r"
+              % (count(reqs, "login2"), count(reqs, "achievementsets"), granted()))
+        # The set's connection reset mid-answer: the system's code logged
+        # (debug), the set retried.
+        log, reqs = retry_run("retry-reset", "ready", reset_conn={"achievementsets": 1})
+        check(re.search(r"\[http\] D recv failed: -\d+", log) is not None,
+              "reset: no 'recv failed: -N' debug line")
+        check(count(reqs, "achievementsets") == 2 and granted() == both,
+              "reset: %d sets, granted %r" % (count(reqs, "achievementsets"), granted()))
 
         # 5. An unknown game: runs, no achievements.
         state.reset()
@@ -477,6 +662,7 @@ def main():
         check("login failed" in p.stderr, "bad token: no 'login failed' line")
         check("Achievements unavailable" not in p.stderr,
               "bad token: a second message for the same failed login")
+        check("trying again" not in p.stderr, "bad token: a refused token was retried")
         check(not awarded(), "bad token: an award was sent")
 
         # 7. No server at all: runs, achievements off, in reasonable time.
@@ -638,7 +824,7 @@ def main():
         print("  logs: %s" % opts.out)
         return 1
     print("cheevos_live: %d cases checked against the fake server (%.1f s)"
-          % (14 if opts.sdl2 else 12, time.monotonic() - started))
+          % (25 if opts.sdl2 else 23, time.monotonic() - started))
     return 0
 
 
