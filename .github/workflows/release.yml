@@ -1,0 +1,72 @@
+name: release
+
+# A GitHub Release from a version tag (#82): push `v0.1.0` and CI builds the
+# Wii program from that commit, checks it, zips it for the SD card and
+# publishes the zip with the CHANGELOG's notes. The tag must match
+# src/core/version.h, and the CHANGELOG's section for it must carry a date
+# (not "unreleased"): set both, merge, then tag.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    container: devkitpro/devkitppc:latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Trust the checkout inside the container
+        run: git config --global --add safe.directory '*'
+      - name: The tag, the program's version and the CHANGELOG agree
+        run: |
+          version=$(sed -n 's/^#define LW_VERSION "\(.*\)"/\1/p' src/core/version.h)
+          test "${GITHUB_REF_NAME}" = "v${version}" || {
+            echo "::error::tag ${GITHUB_REF_NAME} but src/core/version.h says ${version}"; exit 1; }
+          python3 tools/release-notes.py --version "${version}" > /dev/null
+      - name: Build the Gambatte core for Wii
+        run: tools/build-core.sh gambatte wii
+      - name: Build the Wii program, its licenses and its source
+        run: make wii
+      - name: Check the licenses of everything linked into the .dol
+        run: make check-licenses
+      # RELEASE=1: the build must be clean, so the .dol matches the source
+      # archive shipped next to it (GPL-2.0).
+      - name: Make the release zip
+        run: make release RELEASE=1
+      - name: The release notes, from the CHANGELOG
+        run: |
+          version=$(sed -n 's/^#define LW_VERSION "\(.*\)"/\1/p' src/core/version.h)
+          python3 tools/release-notes.py --version "${version}" > build/release/notes.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release
+          path: build/release/
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+          path: release
+      - name: Publish the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" release/*.zip \
+            --repo "${GITHUB_REPOSITORY}" \
+            --title "LuWii ${GITHUB_REF_NAME}" \
+            --notes-file release/notes.md \
+            --verify-tag

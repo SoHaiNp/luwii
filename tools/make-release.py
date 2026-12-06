@@ -1,0 +1,132 @@
+#!/usr/bin/env python3
+"""Make LuWii's release zip for the Wii (#82): unpacked at the root of an SD
+card (or a USB drive), it gives
+
+    apps/luwii/boot.dol, meta.xml, icon.png, licenses/, luwii-source.tar.gz
+    luwii/roms/          (empty: the games go here)
+
+The Homebrew Channel lists apps/luwii; LuWii lists luwii/roms.
+
+Before writing anything it checks what a player would trip on: every file of
+the app is there, meta.xml's <version> is the program's (src/core/version.h),
+icon.png is a 128x48 PNG, and licenses/SOURCE.txt names a commit. With
+--release (CI, from a tag) the source must also be clean: a published .dol
+must match its source archive exactly (GPL-2.0, see THIRD_PARTY.md).
+
+The zip is reproducible: entries sorted, times fixed (SOURCE_DATE_EPOCH if
+set, else 1 January 1980), so the same app folder gives the same bytes.
+
+    tools/make-release.py --app build/wii/apps/luwii --version 0.1.0 \
+        --out build/release/luwii-0.1.0-wii.zip [--release]
+
+Exit status: 0 written, 1 a check failed (named on stderr), 2 bad usage.
+Python standard library only.
+"""
+import argparse
+import os
+import re
+import struct
+import sys
+import time
+import zipfile
+
+REQUIRED = ("boot.dol", "meta.xml", "icon.png", "licenses/SOURCE.txt", "luwii-source.tar.gz")
+ICON_SIZE = (128, 48)
+
+
+def png_size(path):
+    with open(path, "rb") as f:
+        head = f.read(24)
+    if len(head) < 24 or head[:8] != b"\x89PNG\r\n\x1a\n" or head[12:16] != b"IHDR":
+        return None
+    return struct.unpack(">II", head[16:24])
+
+
+def check(app, version, release):
+    """The problems found, in plain words; an empty list when all is well."""
+    problems = []
+    for rel in REQUIRED:
+        if not os.path.isfile(os.path.join(app, rel)):
+            problems.append("%s: missing (run `make wii`)" % os.path.join(app, rel))
+    if problems:
+        return problems
+    meta = open(os.path.join(app, "meta.xml"), encoding="utf-8").read()
+    m = re.search(r"<version>([^<]*)</version>", meta)
+    if not m:
+        problems.append("meta.xml has no <version>")
+    elif m.group(1).strip() != version:
+        problems.append("meta.xml says version %s, the program is %s (src/core/version.h)"
+                        % (m.group(1).strip(), version))
+    size = png_size(os.path.join(app, "icon.png"))
+    if size is None:
+        problems.append("icon.png is not a PNG")
+    elif size != ICON_SIZE:
+        problems.append("icon.png is %dx%d; the Homebrew Channel wants %dx%d" % (size + ICON_SIZE))
+    source = open(os.path.join(app, "licenses/SOURCE.txt"), encoding="utf-8").read()
+    if not re.search(r"^commit [0-9a-f]{40}", source, re.M):
+        problems.append("licenses/SOURCE.txt names no commit: the .dol was not built from git")
+    elif release and "uncommitted" in source:
+        problems.append("licenses/SOURCE.txt: built with uncommitted changes; a release must be "
+                        "built from a clean checkout of its tag")
+    return problems
+
+
+def entries(app):
+    """(name in the zip, path on disk or None for a folder), sorted."""
+    out = [("apps/", None), ("apps/luwii/", None), ("luwii/", None), ("luwii/roms/", None)]
+    for root, dirs, files in os.walk(app):
+        dirs.sort()
+        rel_root = os.path.relpath(root, app)
+        for d in dirs:
+            out.append(("apps/luwii/" + os.path.normpath(os.path.join(rel_root, d)) + "/", None))
+        for f in sorted(files):
+            rel = os.path.normpath(os.path.join(rel_root, f))
+            out.append(("apps/luwii/" + rel, os.path.join(root, f)))
+    return sorted(set(out))
+
+
+def write_zip(out, app):
+    epoch = int(os.environ.get("SOURCE_DATE_EPOCH", "315532800"))  # 1980-01-01
+    stamp = time.gmtime(max(epoch, 315532800))[:6]
+    os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
+    tmp = out + ".tmp"
+    with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
+        for name, path in entries(app):
+            info = zipfile.ZipInfo(name, stamp)
+            info.create_system = 3  # Unix, so the modes below are read
+            if path is None:
+                info.external_attr = (0o40755 << 16) | 0x10
+                z.writestr(info, b"")
+            else:
+                info.external_attr = 0o100644 << 16
+                info.compress_type = zipfile.ZIP_DEFLATED
+                with open(path, "rb") as f:
+                    z.writestr(info, f.read())
+    os.replace(tmp, out)
+
+
+def main(argv):
+    ap = argparse.ArgumentParser(description="Make LuWii's release zip for the Wii.")
+    ap.add_argument("--app", required=True, help="the built app folder (build/wii/apps/luwii)")
+    ap.add_argument("--version", required=True, help="the program's version, e.g. 0.1.0")
+    ap.add_argument("--out", required=True, help="the zip to write")
+    ap.add_argument("--release", action="store_true",
+                    help="also require a clean build (CI, from the tag)")
+    args = ap.parse_args(argv)
+    if not os.path.isdir(args.app):
+        print("make-release: %s: no such folder (run `make wii`)" % args.app, file=sys.stderr)
+        return 1
+    problems = check(args.app, args.version, args.release)
+    for p in problems:
+        print("make-release: " + p, file=sys.stderr)
+    if problems:
+        return 1
+    write_zip(args.out, args.app)
+    with zipfile.ZipFile(args.out) as z:
+        n = len([i for i in z.infolist() if not i.is_dir()])
+    print("make-release: %s: %d files, %d bytes" % (args.out, n, os.path.getsize(args.out)))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

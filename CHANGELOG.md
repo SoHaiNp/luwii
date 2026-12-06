@@ -1,0 +1,54 @@
+# Changelog
+
+Every release of LuWii, newest first. Version numbers follow [Semantic Versioning](https://semver.org); while the version is 0.x, any release may change how things work. The format follows [Keep a Changelog](https://keepachangelog.com).
+
+## [0.1.0] - unreleased
+
+The first public release: **Game Boy and Game Boy Color on a Wii, with RetroAchievements** (casual only, see below). Tested on a real Wii (CRT over AV, Wii Remote and Classic Controller) and in Dolphin.
+
+### For players
+
+- **Games:** Game Boy and Game Boy Color, through the [Gambatte](https://github.com/libretro/gambatte-libretro) core, from `luwii/roms/` on the SD card (or a USB drive):
+  - loose `.gb`, `.gbc` and `.dmg` files, or **inside a `.zip`** (#81);
+  - a zipped game and the same game loose share one save, and RetroAchievements knows them as one game.
+- **A game list** when LuWii starts (#78). It opens on the last game played.
+- **The HOME menu** in a game (#79): Resume, Achievements, Reset, Quit game (back to the list). The game is paused under it.
+- **Battery saves** (`.srm`) and the **cartridge clock** (`.rtc`, Pokémon Gold and Silver) in `luwii/saves/` (#30):
+  - written a moment after the game changes them, and on exit;
+  - never left half-written by a power cut;
+  - Reset keeps the clock running (#80).
+- **RetroAchievements** (#59, #80, #92):
+  - log in on the Wii itself with an on-screen keyboard (HOME → Achievements);
+  - only the login token is kept on the card;
+  - a popup for each unlock;
+  - Achievements On or Off, remembered;
+  - with no account, the Wii's network is never started;
+  - if the network or the server does not answer, LuWii tries again by itself, waiting longer each time ("Login failed: trying again").
+- **Controllers:**
+  - the Wii Remote, held sideways;
+  - the Classic Controller;
+  - the GameCube controller (Start + Z held for HOME).
+- **A health overlay:** frame rate, timings, memory and network. L + R, or A + B on the Wii Remote, held for a second (#13).
+- **Logs:** `luwii/luwii.log` and the four before it, for reporting problems (#62, #73).
+
+### Known limits
+
+- **Casual only:** RetroAchievements has not approved LuWii, so hardcore unlocks are refused. Its approval period starts with this release.
+- **No encryption:** the Wii has no TLS. The password (once, at login) and the token travel over **plain HTTP**. Use a password you use nowhere else.
+- **Only `.zip` archives:** `.7z` is not read.
+- **Game Boy only** for now: other systems come in later releases.
+- **The Wii Remote must be held sideways:** pointing it at the screen does nothing.
+
+### For developers
+
+- **The same frontend builds for Linux** (SDL2 window, headless test runner), with RetroAchievements (#29, #31, #43).
+- **Tests:**
+  - picture tests against dmg-acid2 and cgb-acid2;
+  - battery saves;
+  - a stand-in RetroAchievements server;
+  - Dolphin cases;
+  - all also run with AddressSanitizer and UndefinedBehaviorSanitizer (#34).
+- **A license check** of everything linked into the Wii program, in CI (#54).
+- **The release zip** is made by `make release`, and published by CI from a `v*` tag (#82).
+
+[0.1.0]: https://github.com/SoHaiNp/luwii/releases/tag/v0.1.0
