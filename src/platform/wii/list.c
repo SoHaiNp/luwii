@@ -4,8 +4,9 @@
  * The last game picked is kept in base/last-game.dat: its file name in a
  * fixed record of LAST_BYTES bytes (NUL-padded), written through
  * core/save_file.h, so that a power cut never leaves a broken one. Only a
- * pick in the list writes it: a game given in args.txt or by wiiload does
- * not move the list.
+ * pick in the list writes it, once the game has loaded (a damaged zip is
+ * not remembered): a game given in args.txt or by wiiload does not move
+ * the list.
  */
 #define _DEFAULT_SOURCE
 #include "platform/wii/wii.h"
@@ -79,6 +80,10 @@ static bool read_last(const char *base, char *name)
 	return r != LW_SAVE_FAILED && r != LW_SAVE_KEEP_FULL;
 }
 
+/* Picked in the list, written to last-game.dat once it has loaded. */
+static char pending[LAST_BYTES];
+static bool pending_may_write;
+
 static void write_last(const char *base, const char *picked)
 {
 	char path[PATH_LEN], name[LAST_BYTES];
@@ -89,6 +94,13 @@ static void write_last(const char *base, const char *picked)
 	lw_save_file_write(path, name, sizeof name); /* a failure is logged; the game still starts */
 }
 
+void lw_wii_list_remember(const char *base)
+{
+	if (pending[0] && pending_may_write)
+		write_last(base, pending);
+	pending[0] = '\0';
+}
+
 enum lw_wii_list lw_wii_game_list(const char *base, bool (*stop)(void), const char *test_keys,
                                   const char *test_shot, char *rom, size_t size)
 {
@@ -97,7 +109,7 @@ enum lw_wii_list lw_wii_game_list(const char *base, bool (*stop)(void), const ch
 	struct lw_test_keys keys;
 	char last[LAST_BYTES];
 	unsigned refresh;
-	bool test = test_keys != NULL, may_write;
+	bool test = test_keys != NULL, may_write, home_up = false;
 	uint32_t *pixels = NULL;
 	int w, h;
 	enum lw_wii_list result = LW_WII_LIST_FAILED;
@@ -150,7 +162,11 @@ enum lw_wii_list lw_wii_game_list(const char *base, bool (*stop)(void), const ch
 		if (test && (lw_test_keys_pressed(&keys, refresh) & LW_TEST_KEY_HOME))
 			lw_wii_input_test_home(LW_TEST_KEYS_HOLD);
 		lw_wii_input_poll(NULL);
-		if (lw_wii_input_home()) {
+		/* A HOME still held from before the list (the one that closed an
+		 * error screen) is not a way out: it must be up once first. */
+		if (!lw_wii_input_home()) {
+			home_up = true;
+		} else if (home_up) {
 			result = LW_WII_LIST_QUIT;
 			break;
 		}
@@ -187,8 +203,9 @@ enum lw_wii_list lw_wii_game_list(const char *base, bool (*stop)(void), const ch
 		if (snprintf(rom, size, "%s/roms/%s", base, name) >= (int)size) {
 			LW_LOGE(MOD, "the path of %s is too long", name);
 			result = LW_WII_LIST_FAILED;
-		} else if (may_write) {
-			write_last(base, name);
+		} else {
+			snprintf(pending, sizeof pending, "%s", name);
+			pending_may_write = may_write;
 		}
 	} else if (result == LW_WII_LIST_QUIT) {
 		LW_LOGI(MOD, "game list: left without a game");

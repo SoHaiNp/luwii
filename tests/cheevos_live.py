@@ -28,6 +28,9 @@ Cases:
     by default with an account, the unlock's popup on screen in its
     screenshot, pixel for pixel as drawn by test_osd (tests/osd), and no
     popup with --no-achievements;
+  - the same game in a .zip (#81), with a readme first: identified by the
+    same hash as the loose ROM (that of the game, not of the zip or of its
+    name), and its achievements earned;
   - an unknown game, a refused token and an unreachable server: the game
     still runs, achievements off;
   - a big set (#87): hundreds of made-up achievements, leaderboards and a
@@ -55,6 +58,7 @@ import subprocess
 import sys
 import threading
 import time
+import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs
 
@@ -435,6 +439,22 @@ def main():
               % (granted(), len(awarded())))
         check("Back online" in p.stderr, "retry: no 'Back online' line after the retry")
 
+        # 4b. The same game zipped: the same hash, the same unlocks.
+        zipped = os.path.join(opts.out, "dmg-acid2.zip")
+        with zipfile.ZipFile(zipped, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("readme.txt", "A test ROM, zipped by tests/cheevos_live.py.\n")
+            z.write(ROM, "dmg-acid2.gb")
+        state.reset()
+        p = run(opts.runner, home=home, args=["--achievements", "--ra-host", host, "--ra-account", account,
+                              "--frames", "300"] + debug + [zipped])
+        keep_log("zip", p)
+        check(p.returncode == 0, "zip: exit %d:\n%s" % (p.returncode, p.stderr[-3000:]))
+        with state.lock:
+            sets = [f for f, _ in state.requests if f.get("r") == "achievementsets"]
+        check(len(sets) == 1 and sets[0].get("m") == md5,
+              "zip: achievementsets with the loose ROM's hash %s expected, got %r" % (md5, sets))
+        check(granted() == [ACH_OK, ACH_WIDE], "zip: granted %r" % granted())
+
         # 5. An unknown game: runs, no achievements.
         state.reset()
         p = run(opts.runner, home=home, args=["--achievements", "--ra-host", host, "--ra-account", account,
@@ -618,7 +638,7 @@ def main():
         print("  logs: %s" % opts.out)
         return 1
     print("cheevos_live: %d cases checked against the fake server (%.1f s)"
-          % (13 if opts.sdl2 else 11, time.monotonic() - started))
+          % (14 if opts.sdl2 else 12, time.monotonic() - started))
     return 0
 
 

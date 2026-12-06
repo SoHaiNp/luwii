@@ -40,6 +40,28 @@ bool lw_cli_set_log_levels(const char *cli_spec, bool core_debug);
  * returns NULL on error. */
 void *lw_cli_read_file(const char *path, size_t *size);
 
+/* A game read by lw_cli_read_rom. */
+struct lw_cli_rom {
+	void *data; /* malloc'd: the caller frees it */
+	size_t size;
+	/* The name achievements identify the game by (lw_cheevos_load_game,
+	 * which hashes data): the path of a loose ROM; for a zip, its file
+	 * name, '#', and the game's name inside ("Game.zip#Game.gb", as
+	 * RetroArch writes it). rcheevos picks the console by the extension:
+	 * with ".zip" it takes the game for an arcade one and hashes its
+	 * name, so the game's own extension must come last. */
+	char hash_path[512];
+};
+
+/* Reads a game: a loose ROM whole (lw_cli_read_file), or, for a name
+ * ending in ".zip", the first file inside whose extension is in
+ * extensions (the core's: "gb|gbc|dmg"), at most LW_ZIP_GAME_MAX bytes
+ * (core/zip.h). Battery saves stay named after path (Game.zip:
+ * Game.srm), as for a loose Game.gb. false: the reason is logged, and
+ * err holds it in plain words for the player's screen. */
+bool lw_cli_read_rom(const char *path, const char *extensions, struct lw_cli_rom *out,
+                     char *err, size_t err_size);
+
 /* The folder of the ROM file ("." for a bare file name): the PC programs'
  * default save directory. false if it does not fit in size. */
 bool lw_cli_rom_dir(const char *rom, char *out, size_t size);

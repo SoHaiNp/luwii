@@ -47,7 +47,7 @@ bool lw_game_list_is_game(const char *name)
 
 	return name[0] != '.' && dot &&
 	       (strcasecmp(dot, ".gb") == 0 || strcasecmp(dot, ".gbc") == 0 ||
-	        strcasecmp(dot, ".dmg") == 0);
+	        strcasecmp(dot, ".dmg") == 0 || strcasecmp(dot, ".zip") == 0);
 }
 
 bool lw_game_list_add(struct lw_game_list *l, const char *name)

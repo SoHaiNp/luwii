@@ -19,6 +19,7 @@ Components used or planned, with their licenses. A component is listed under **I
 | dmg-acid2 v1.0 | Test ROM and reference image, `tests/roms/dmg-acid2/` (not linked into any binary) | MIT | https://github.com/mattcurrie/dmg-acid2 |
 | cgb-acid2 v1.1 | Test ROM and reference image, `tests/roms/cgb-acid2/` (not linked into any binary) | MIT | https://github.com/mattcurrie/cgb-acid2 |
 | rcheevos v12.5.0 | RetroAchievements client logic (`rc_client`, hashing, the libretro memory helpers), `third_party/rcheevos` submodule; built without the disc, encrypted-ROM and zip hashers; linked into the Wii program since #57 (its `src/rhash/md5.c` carries L. Peter Deutsch's zlib-style notice, shipped as `rcheevos-md5-zlib.txt`) | MIT | https://github.com/RetroAchievements/rcheevos |
+| zlib 1.3.1 | inflate and CRC-32 for games in `.zip` files (#81: `src/core/zip.c`, our own zip reader on top of it). Wii: devkitPro's `ppc-zlib` portlib (in the `devkitpro/devkitppc` image), linked statically into the `.dol`, its notice shipped as `zlib.txt` (copied from the image's `portlibs/ppc/licenses/ppc-zlib/LICENSE`) and its version in `SOURCE.txt`; Linux: the system's (`zlib1g-dev`), linked dynamically | zlib | https://zlib.net |
 | Spleen 8x16 2.3.0 | the on-screen font (`src/core/font_8x16.c`, converted from `spleen-8x16.bdf` by `tools/bdf2c.py`: Basic Latin and Latin-1 only); in the Wii program since #57, its notice shipped as `spleen-BSD-2-Clause.txt` | BSD-2-Clause (copyright notice and license reproduced in the generated file and below) | https://github.com/fcambus/spleen |
 
 ## Combining licenses
@@ -31,6 +32,7 @@ Components used or planned, with their licenses. A component is listed under **I
   - every copy of the `.dol` goes with its licenses (`dist/wii/licenses/`, copied by `make wii` into `apps/luwii/licenses/`, with `SOURCE.txt` naming the commit, submodules and toolchain) and with the exact source, submodules included (`apps/luwii/luwii-source.tar.gz`, which builds without git); CI uploads the folder as the `luwii-wii` artifact;
   - Gambatte's GPL-3.0 `cc_resampler.c` is replaced at build time (above);
   - a future core under another license needs this checked again.
+- **zlib in the Wii `.dol` (#81).** zlib's license is permissive and GPL-compatible: the `.dol` stays under the GPL-2.0, and its notice travels in `licenses/zlib.txt`. It asks for no source; devkitPro's build of it is used unmodified.
 - **rcheevos and Spleen in the Wii `.dol` (#57).** rcheevos (MIT, with its `md5.c` under a zlib-style notice) and the Spleen font (BSD-2-Clause) are permissive and GPL-2.0-compatible: the `.dol` stays under the GPL-2.0, and their notices travel in `licenses/` (`rcheevos-MIT.txt`, copied from the submodule at build time, `rcheevos-md5-zlib.txt`, `spleen-BSD-2-Clause.txt`).
 
 ## Spleen license
