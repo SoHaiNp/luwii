@@ -440,7 +440,7 @@ int main(int argc, char **argv)
 		lw_cheevos_load_game(game.hash_path, game.data, game.size);
 		/* With a slow set, leave while it is still being built. */
 		if (ra_steps) {
-			if (!run_ra_steps(ra_steps, rom, data, size))
+			if (!run_ra_steps(ra_steps, game.hash_path, game.data, game.size))
 				goto out;
 		} else if (retry_ms)
 			lw_ra_wait_retries(30000);
