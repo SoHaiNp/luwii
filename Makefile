@@ -122,7 +122,7 @@ UNIT_TESTS := $(OUT)/test_audio_ring $(OUT)/test_log $(OUT)/test_http $(OUT)/tes
               $(OUT)/test_pace $(OUT)/test_tile $(OUT)/test_args $(OUT)/test_cc_resampler \
               $(OUT)/test_net_resolve $(OUT)/test_cheevos_account $(OUT)/test_log_rotate \
               $(OUT)/test_missed $(OUT)/test_dropout $(OUT)/test_health $(OUT)/test_battery \
-              $(OUT)/test_settings
+              $(OUT)/test_settings $(OUT)/test_zip
 
 # Files of ours that tools/build-core.sh copies over the core's own (see
 # cores/overrides/), and the submodule's checked-out commit: the core is
@@ -139,10 +139,10 @@ all: $(LINUX_BIN) $(SDL2_BIN) $(if $(SAN_FLAGS),,compile_commands.json)
 
 # Linked with the C++ driver: the cores are C++ (libstdc++).
 $(LINUX_BIN): $(LINUX_OBJ) $(RC_OBJ) $(CORE_LIBS)
-	$(CXX) $(LINK_FLAGS) -pthread -o $@ $(LINUX_OBJ) $(RC_OBJ) $(CORE_LIBS) -lm
+	$(CXX) $(LINK_FLAGS) -pthread -o $@ $(LINUX_OBJ) $(RC_OBJ) $(CORE_LIBS) -lz -lm
 
 $(SDL2_BIN): $(SDL2_OBJ) $(RC_OBJ) $(CORE_LIBS)
-	$(CXX) $(LINK_FLAGS) -pthread -o $@ $(SDL2_OBJ) $(RC_OBJ) $(CORE_LIBS) $(SDL2_LIBS) -lm
+	$(CXX) $(LINK_FLAGS) -pthread -o $@ $(SDL2_OBJ) $(RC_OBJ) $(CORE_LIBS) $(SDL2_LIBS) -lz -lm
 
 # Only the achievements module sees rcheevos' headers.
 $(OUT)/obj/src/core/cheevos.o build/wii/obj/src/core/cheevos.o: CPPFLAGS += $(RC_DEFS) $(RC_INC)
@@ -202,6 +202,10 @@ $(OUT)/test_cheevos_account: $(OUT)/obj/tests/unit/test_cheevos_account.o \
 
 $(OUT)/test_settings: $(OUT)/obj/tests/unit/test_settings.o $(OUT)/obj/src/core/settings.o
 	$(CC) $(LINK_FLAGS) -o $@ $^
+
+# zlib: the system's on Linux (zlib1g-dev), devkitPro's ppc-zlib on the Wii.
+$(OUT)/test_zip: $(OUT)/obj/tests/unit/test_zip.o $(OUT)/obj/src/core/zip.o $(OUT)/obj/src/core/log.o
+	$(CC) $(LINK_FLAGS) -o $@ $^ -lz
 
 $(OUT)/test_net_resolve: $(OUT)/obj/tests/unit/test_net_resolve.o $(OUT)/obj/src/core/net_resolve.o \
   $(OUT)/obj/src/core/log.o
@@ -311,7 +315,10 @@ WII_COMMON_LIB := build/lib/wii/lib$(CORE)_libretro_common.a
 WII_ELF    := build/wii/luwii-$(CORE).elf
 WII_DOL    := build/wii/luwii-$(CORE).dol
 WII_APP    := build/wii/apps/luwii
-WII_SYSLIBS := -L$(DEVKITPRO)/libogc/lib/wii -laesnd -lfat -lwiiuse -lbte -logc -lm
+# zlib (games in .zip files, #81) from devkitPro's portlibs (ppc-zlib).
+WII_PORTLIBS := $(DEVKITPRO)/portlibs/ppc
+WII_SYSLIBS := -L$(WII_PORTLIBS)/lib -lz -L$(DEVKITPRO)/libogc/lib/wii -laesnd -lfat -lwiiuse \
+               -lbte -logc -lm
 
 core-wii: $(WII_OBJ) $(WII_RC_OBJ)
 
@@ -335,7 +342,8 @@ ifeq ($(IN_GIT),yes)
 	    echo ' (with uncommitted changes or untracked files)')"; \
 	  echo "submodules:"; git submodule status --recursive; \
 	  echo "toolchain: $$($(WII_CC) --version | head -1); libogc $$(sed -n \
-	    's/.*_V_STRING[^"]*"\([^"]*\)".*/\1/p' $(DEVKITPRO)/libogc/include/ogc/libversion.h)"; \
+	    's/.*_V_STRING[^"]*"\([^"]*\)".*/\1/p' $(DEVKITPRO)/libogc/include/ogc/libversion.h); zlib $$(sed -n \
+	    's/^#define ZLIB_VERSION "\([^"]*\)".*/\1/p' $(WII_PORTLIBS)/include/zlib.h)"; \
 	} > $(WII_APP)/licenses/SOURCE.txt
 	@test -z "$$(git status --porcelain)" || \
 	  echo "warning: uncommitted changes (archived as they are now) or untracked files (not archived)" >&2
@@ -357,6 +365,7 @@ else
 endif
 
 build/wii/obj/src/platform/wii/%.o build/wii/obj/tests/%.o: CPPFLAGS += -isystem $(DEVKITPRO)/libogc/include
+build/wii/obj/src/core/zip.o: CPPFLAGS += -isystem $(WII_PORTLIBS)/include
 
 $(WII_CORE_A): $(WII_OBJ)
 	rm -f $@ && $(WII_AR) rcs $@ $^

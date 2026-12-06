@@ -373,8 +373,8 @@ int main(int argc, char **argv)
 	static char rom_dir[LW_SAVE_PATH_MAX];
 	const char *save_dir = NULL;
 	char title[256];
-	void *data = NULL;
-	size_t size = 0;
+	struct lw_cli_rom game = { NULL, 0, "" };
+	char load_error[160];
 	Uint64 next_frame = 0, start;
 	int status = 1;
 	int a;
@@ -502,7 +502,9 @@ int main(int argc, char **argv)
 	platform.input_state = lw_sdl_input_state;
 	if (!lw_frontend_init(&platform, &config))
 		goto out_sdl;
-	if (!(data = lw_cli_read_file(rom, &size)) || !lw_frontend_load(rom, data, size))
+	lw_frontend_core_info(&info);
+	if (!lw_cli_read_rom(rom, info.extensions, &game, load_error, sizeof load_error) ||
+	    !lw_frontend_load(rom, game.data, game.size))
 		goto out;
 	{
 		size_t ram_size, clock_size;
@@ -527,7 +529,7 @@ int main(int argc, char **argv)
 	}
 	ra.note = on_note;
 	if (ra.enabled && lw_ra_start(&ra, "Linux"))
-		lw_cheevos_load_game(rom, data, size);
+		lw_cheevos_load_game(game.hash_path, game.data, game.size);
 
 	lw_frontend_av_info(&av);
 	lw_frontend_core_info(&info);
@@ -593,7 +595,7 @@ out:
 	lw_sdl_input_close();
 	close_video(&video);
 	lw_frontend_deinit();
-	free(data);
+	free(game.data);
 out_sdl:
 	SDL_Quit();
 	return status;

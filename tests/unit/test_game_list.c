@@ -124,10 +124,11 @@ int main(int argc, char **argv)
 
 	/* Which files. */
 	CHECK(lw_game_list_is_game("a.gb") && lw_game_list_is_game("A.GBC") &&
-	      lw_game_list_is_game("x.dmg"));
+	      lw_game_list_is_game("x.dmg") && lw_game_list_is_game("Game.ZIP"));
 	CHECK(!lw_game_list_is_game("._a.gb") && !lw_game_list_is_game(".gb") &&
 	      !lw_game_list_is_game("a.gba") && !lw_game_list_is_game("noext") &&
-	      !lw_game_list_is_game("a.gb.txt") && !lw_game_list_is_game("a.srm"));
+	      !lw_game_list_is_game("a.gb.txt") && !lw_game_list_is_game("a.srm") &&
+	      !lw_game_list_is_game("._a.zip") && !lw_game_list_is_game("a.7z"));
 
 	/* Sorting: case ignored, ties in byte order; the selection to the top. */
 	lw_game_list_init(&l);

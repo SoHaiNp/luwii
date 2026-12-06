@@ -1,11 +1,13 @@
 #include "platform/common/cli.h"
 
 #include <errno.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "core/log.h"
+#include "core/zip.h"
 
 #define MOD "cli"
 #define MAX_ROM_SIZE (64ul * 1024 * 1024)
@@ -93,6 +95,82 @@ void *lw_cli_read_file(const char *path, size_t *size)
 out:
 	fclose(f);
 	return data;
+}
+
+static bool file_read(void *user, size_t offset, void *buf, size_t n)
+{
+	FILE *f = user;
+
+	return offset <= (size_t)LONG_MAX && fseek(f, (long)offset, SEEK_SET) == 0 &&
+	       fread(buf, 1, n, f) == n;
+}
+
+static enum lw_zip_result read_zip(const char *path, const char *extensions,
+                                   struct lw_zip_game *game)
+{
+	FILE *f = fopen(path, "rb");
+	struct lw_zip_source src;
+	long len;
+	enum lw_zip_result r;
+
+	if (!f) {
+		LW_LOGE(MOD, "cannot open %s: %s", path, strerror(errno));
+		return LW_ZIP_READ_ERROR;
+	}
+	if (fseek(f, 0, SEEK_END) != 0 || (len = ftell(f)) < 0) {
+		LW_LOGE(MOD, "cannot get the size of %s", path);
+		fclose(f);
+		return LW_ZIP_READ_ERROR;
+	}
+	src.user = f;
+	src.size = (size_t)len;
+	src.read = file_read;
+	r = lw_zip_find_game(&src, extensions, LW_ZIP_GAME_MAX, game);
+	fclose(f);
+	return r;
+}
+
+bool lw_cli_read_rom(const char *path, const char *extensions, struct lw_cli_rom *out,
+                     char *err, size_t err_size)
+{
+	const char *base = strrchr(path, '/') ? strrchr(path, '/') + 1 : path;
+	struct lw_zip_game game;
+	enum lw_zip_result r;
+	int len;
+
+	memset(out, 0, sizeof *out);
+	if (err_size)
+		err[0] = '\0';
+	if (!lw_zip_is_zip_name(path)) {
+		len = snprintf(out->hash_path, sizeof out->hash_path, "%s", path);
+		if (len < 0 || (size_t)len >= sizeof out->hash_path) {
+			LW_LOGE(MOD, "the path is too long: %s", path);
+			snprintf(err, err_size, "The game's path is too long.");
+			return false;
+		}
+		if (!(out->data = lw_cli_read_file(path, &out->size))) {
+			snprintf(err, err_size, "The game could not be read.");
+			return false;
+		}
+		return true;
+	}
+	r = read_zip(path, extensions, &game);
+	if (r != LW_ZIP_OK) {
+		LW_LOGE(MOD, "%s: %s", path, lw_zip_result_text(r));
+		snprintf(err, err_size, "%s", lw_zip_result_text(r));
+		return false;
+	}
+	len = snprintf(out->hash_path, sizeof out->hash_path, "%s#%s", base, game.name);
+	if (len < 0 || (size_t)len >= sizeof out->hash_path) {
+		LW_LOGE(MOD, "the names are too long: %s#%s", base, game.name);
+		snprintf(err, err_size, "The game's name is too long.");
+		free(game.data);
+		return false;
+	}
+	LW_LOGI(MOD, "%s: %s, %lu bytes", path, game.name, (unsigned long)game.size);
+	out->data = game.data;
+	out->size = game.size;
+	return true;
 }
 
 bool lw_cli_rom_dir(const char *rom, char *out, size_t size)

@@ -29,6 +29,8 @@ It is built from these parts, each under its own license:
                                    GPL-3.0 with libogc's linking exception
                                    (section 18)   libogc-wiiuse-GPL-3.0-with-exception.txt
     lwBT (Bluetooth)               BSD-3-Clause   lwbt.txt
+  zlib (games in .zip files; version in SOURCE.txt)
+                                   zlib           zlib.txt
   libfat for the Wii = libdvm 2.1.0 (SD card, USB), with FatFs (fatfs-mod)
                                    ZPL-2.1; FatFs: BSD-style
                                                   libfat-libdvm-ZPL-2.1.txt
@@ -40,6 +42,7 @@ It is built from these parts, each under its own license:
 Upstream sources: https://github.com/devkitPro/libogc (tag v3.2.1),
 https://github.com/devkitPro/libdvm (v2.1.0),
 https://github.com/devkitPro/fatfs-mod, https://github.com/devkitPro/newlib,
+https://zlib.net (zlib, as devkitPro builds it: ppc-zlib),
 https://github.com/libretro/gambatte-libretro (commit in SOURCE.txt),
 https://github.com/RetroAchievements/rcheevos (tag in SOURCE.txt).
 

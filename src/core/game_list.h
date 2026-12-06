@@ -22,7 +22,8 @@
  * The screen follows the visual prototype (#16) and the notes (core/osd.h):
  * the Castlevania palette, 16 px letters on a 640x480 screen (whole steps
  * larger on a larger one), inside a CRT's safe area. Names are shown
- * without their extension, cut with "..." when too long.
+ * without their extension (".zip" too: Game.zip shows as "Game"), cut
+ * with "..." when too long.
  *
  * Pure C, no platform: unit tested on Linux (tests/unit/test_game_list.c).
  * Allocates when adding names (not in the frame path: the game has not
@@ -70,8 +71,11 @@ struct lw_game_list {
 void lw_game_list_init(struct lw_game_list *l);
 void lw_game_list_free(struct lw_game_list *l);
 
-/* A file this list shows: .gb, .gbc or .dmg, case ignored, not hidden
- * (a name starting with '.', as macOS's "._" files). */
+/* A file this list shows: .gb, .gbc, .dmg or .zip, case ignored, not
+ * hidden (a name starting with '.', as macOS's "._" files). A zip is shown
+ * by its name, as a game, without being opened (opening hundreds on an SD
+ * card would slow the list down): one that holds no game says so when
+ * picked (#81). */
 bool lw_game_list_is_game(const char *name);
 
 /* false if it was left out (counted in left_out). */

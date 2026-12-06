@@ -15,7 +15,10 @@
   - a .srm that cannot be read (a folder in its place) is never written
     over, and the run says so;
   - the SDL2 program writes next to the ROM by default, and in --save-dir
-    when given.
+    when given;
+  - a game in a .zip (#81): its saves are named after the zip (counter.zip:
+    counter.srm, counter.rtc), as RetroArch names them, so the same game
+    loose (counter.gb) goes on with them, and back.
 
 The policy (when to write while the game runs) is unit tested in
 tests/unit/test_battery.c; the Wii's writer thread in tests/dolphin.py.
@@ -32,6 +35,7 @@ import struct
 import subprocess
 import sys
 import time
+import zipfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import battery_rom  # noqa: E402
@@ -230,8 +234,39 @@ def case_reset_clock(runner, sdl2, tmp):
     return "a Reset keeps a clock set 1000 days back"
 
 
+def case_zip(runner, sdl2, tmp):
+    d, rom, srm, rtc = fresh(tmp, "zip")
+    zipped = os.path.join(d, "counter.zip")
+    with zipfile.ZipFile(zipped, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("readme.txt", "The counter ROM, zipped by tests/battery.py.\n")
+        z.write(rom, "inside.gb")  # another name inside: the zip's is the save's
+    loose = os.path.join(tmp, "zip-loose.gb")
+    os.replace(rom, loose)
+    problems = []
+    code, err = headless(runner, zipped, d)
+    if code != 0:
+        return [f"the zipped game failed ({code}):\n{err}"]
+    if count_in(srm) != 1 or not os.path.isfile(rtc):
+        problems.append(f"no counter.srm (counter {count_in(srm)}) or counter.rtc after the zipped "
+                        f"game: {sorted(os.listdir(d))}")
+    os.replace(loose, os.path.join(d, "counter.gb"))
+    code, err = headless(runner, os.path.join(d, "counter.gb"), d)
+    if code != 0 or count_in(srm) != 2:
+        problems.append(f"the loose game did not go on with the zip's save (exit {code}, "
+                        f"counter {count_in(srm)})")
+    code, err = headless(runner, zipped, d)
+    if code != 0 or count_in(srm) != 3:
+        problems.append(f"the zipped game did not go on with the loose game's save (exit {code}, "
+                        f"counter {count_in(srm)})")
+    leftovers = sorted(set(os.listdir(d)) - {"counter.gb", "counter.zip", "counter.srm",
+                                             "counter.rtc"})
+    if leftovers:
+        problems.append(f"files left over: {leftovers}")
+    return problems or "counter.zip saves to counter.srm/.rtc, shared with counter.gb (1, 2, 3)"
+
+
 CASES = [case_counter, case_clock, case_reset_clock, case_no_dir, case_wrong_size, case_unfinished,
-         case_unreadable, case_sdl2]
+         case_unreadable, case_sdl2, case_zip]
 
 
 def main():

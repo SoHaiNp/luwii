@@ -728,6 +728,7 @@ struct session {
 	const char *rom; /* the game being played */
 	void *data; /* the last game's ROM: freed after the core (rc_client hashed it) */
 	size_t size;
+	char hash_path[512]; /* the name achievements know it by (lw_cli_read_rom) */
 	struct lw_settings settings; /* settings.cfg */
 	bool wait, use_ra, ra_tried, ra_on, power_cut, null_read, overlay;
 	struct lw_health *health_screen, *health_log;
@@ -736,7 +737,9 @@ struct session {
 enum played {
 	PLAYED_DONE,  /* the program ends: --frames done, Reset or Power */
 	PLAYED_QUIT,  /* "Quit game" in the HOME menu: back to the list */
-	PLAYED_FAILED /* shown with show_error */
+	PLAYED_FAILED, /* shown with show_error */
+	PLAYED_UNREADABLE /* the game could not be read (a damaged zip...): shown,
+	                     and the list comes back if the game came from it */
 };
 
 /* What goes on in the HOME menu, with the game paused: the achievements'
@@ -785,7 +788,7 @@ static bool home_set_achievements(bool on)
 	if (on && !ss->ra_tried) {
 		start_achievements(ss);
 		if (ss->ra_on && ss->data)
-			lw_cheevos_load_game(ss->rom, ss->data, ss->size);
+			lw_cheevos_load_game(ss->hash_path, ss->data, ss->size);
 	} else if (ss->ra_on) {
 		lw_cheevos_set_enabled(on);
 	}
@@ -821,6 +824,8 @@ static enum played play_game(struct session *ss, const char *rom)
 	unsigned passed = 1;
 	bool audio_ok = false, ra_on = false, home_held = true, quit_to_list = false;
 	const char *name = strrchr(rom, '/') ? strrchr(rom, '/') + 1 : rom;
+	struct lw_cli_rom game;
+	char why[160], error[PATH_MAX_LEN + 2 + 160];
 	void *data = NULL;
 	size_t size = 0;
 	u64 start, end = 0, pass_start, paused = 0;
@@ -832,7 +837,17 @@ static enum played play_game(struct session *ss, const char *rom)
 	/* The overlay's numbers from this game on, not the list's time. */
 	lw_health_init(ss->health_screen, ss->health_screen->period_ms);
 	lw_health_init(ss->health_log, ss->health_log->period_ms);
-	if (!(data = lw_cli_read_file(rom, &size)) || !lw_frontend_load(rom, data, size)) {
+	/* A zip's game comes out of it here (core/zip.h): the core, the
+	 * battery save and the log name the zip; the achievements, the game. */
+	lw_frontend_core_info(&info);
+	if (!lw_cli_read_rom(rom, info.extensions, &game, why, sizeof why)) {
+		snprintf(error, sizeof error, "%s: %s", name, why);
+		show_error(ss->wait, error);
+		return PLAYED_UNREADABLE;
+	}
+	data = game.data;
+	size = game.size;
+	if (!lw_frontend_load(rom, data, size)) {
 		show_error(ss->wait, "The game could not be loaded (see the log).");
 		free(data);
 		return PLAYED_FAILED;
@@ -840,6 +855,7 @@ static enum played play_game(struct session *ss, const char *rom)
 	ss->data = data;
 	ss->rom = rom;
 	ss->size = size;
+	memcpy(ss->hash_path, game.hash_path, sizeof ss->hash_path);
 	lw_frontend_av_info(&av);
 	lw_frontend_core_info(&info);
 	LW_LOGI(MOD, "%s %s: %s, %ux%u, %.4f fps, %.0f Hz", info.name, info.version, rom,
@@ -855,7 +871,7 @@ static enum played play_game(struct session *ss, const char *rom)
 		start_achievements(ss);
 	ra_on = ss->ra_on;
 	if (ra_on) {
-		lw_cheevos_load_game(rom, data, size);
+		lw_cheevos_load_game(ss->hash_path, data, size);
 		lw_wii_ra_game_started();
 	}
 	if (!video_ok || !lw_wii_video_start(&av, lw_frontend_pixel_format()) ||
@@ -1399,7 +1415,7 @@ int main(int argc, char **argv)
 				rom = rom_path;
 				break;
 			case LW_WII_LIST_EMPTY:
-				show_error(wait, "No game found: put a .gb, .gbc or .dmg file in luwii/roms.");
+				show_error(wait, "No game found: put a .gb, .gbc, .dmg or .zip file in luwii/roms.");
 				goto out;
 			case LW_WII_LIST_QUIT:
 				snprintf(exit_note, sizeof exit_note, "left the game list, by %s",
@@ -1415,7 +1431,7 @@ int main(int argc, char **argv)
 			(void)lw_wii_input_overlay_toggle();
 		} else if (!rom) {
 			if (!first_rom(base, rom_path, sizeof rom_path)) {
-				show_error(wait, "No game found: put a .gb, .gbc or .dmg file in luwii/roms.");
+				show_error(wait, "No game found: put a .gb, .gbc, .dmg or .zip file in luwii/roms.");
 				goto out;
 			}
 			rom = rom_path;
@@ -1426,6 +1442,12 @@ int main(int argc, char **argv)
 			status = 0;
 			goto out;
 		case PLAYED_FAILED:
+			goto out;
+		case PLAYED_UNREADABLE:
+			/* Picked in the list: the list again, to pick another
+			 * (the core was never given the game). */
+			if (from_list && !stop_requested())
+				continue;
 			goto out;
 		case PLAYED_QUIT:
 			break;
