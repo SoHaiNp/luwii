@@ -417,6 +417,9 @@ def tree_tests(res, root):
         expect(res, root, "a file that cannot be read is an error, without a traceback",
                lambda r: os.chmod(os.path.join(r, "src/core/a.c"), 0), 2,
                "Permission denied")
+        # Readable again: the tree stays in build/test-output, and CI uploads
+        # that folder (an unreadable file fails the upload).
+        os.chmod(os.path.join(root, "src/core/a.c"), 0o644)
 
 
 # The classifier. Exact classes for real headers' wording.
