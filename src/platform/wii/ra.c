@@ -258,6 +258,9 @@ bool lw_wii_ra_login(const char *user, const char *password)
 	if (!started || !start_network())
 		return false;
 	token_saved = false;
+	/* Asked for now: a network that failed is brought up again with this
+	 * request, not after its pause (#92). */
+	lw_http_wii_retry_now();
 	lw_cheevos_login_password(user, password); /* the request holds its own copy */
 	return true;
 }

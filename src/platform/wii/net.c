@@ -28,6 +28,16 @@
 #define NET_UP_TRIES 32
 #define NET_UP_TIMEOUTS 2
 #define UP_SLICE_MS 50
+/* After a failed bring-up (#92), the next one comes with the first request
+ * at least this long after it, the pause doubling up to UP_RETRY_MAX_MS:
+ * one bad moment at the start (a real Wii once got -24 from IOS after
+ * ~30 s, and was up in 3 s minutes later) no longer costs the session, and
+ * a Wii with no network is not kept busy bringing it up. */
+#define UP_RETRY_MS 60000u
+#define UP_RETRY_MAX_MS 300000u
+/* --test-net-fail: the error a made-up failed bring-up returns (the one
+ * IOS gave on the real Wii). */
+#define TEST_FAIL_ERROR (-24)
 /* Stopping while the bring-up is being aborted: libogc waits for the IOS
  * call in progress (link status, DHCP), which answers within seconds. */
 #define ABORT_WAIT_MS 15000
@@ -45,6 +55,13 @@
 #define WORKER_STACK (64 * 1024)
 
 static volatile bool net_up;
+/* The bring-ups after the first (#92): how many failed in a row, and when
+ * the next may come (only the worker touches these, but for up_retry_at,
+ * which lw_http_wii_retry_now sets from the main thread: one word). */
+static unsigned up_failures;
+static volatile uint32_t up_retry_at;
+static unsigned up_retry_ms = UP_RETRY_MS;
+static unsigned test_fail_ups; /* --test-net-fail: bring-ups made to fail */
 /* What the worker is doing, for the log when stopping it is slow: string
  * literals only, so the main thread can read the pointer at any moment. */
 static const char *volatile doing = "not started";
@@ -194,17 +211,30 @@ static s32 connect_one(uint32_t addr, unsigned port, uint32_t start, unsigned ti
 	return ret;
 }
 
+static bool network_up(struct lw_http_wii *h);
+
 static long wii_connect(void *user, const char *host, unsigned port, unsigned timeout_ms,
                         bool (*stop)(void *stop_user), void *stop_user)
 {
 	const struct lw_resolver resolver = { NULL, lookup, net_sleep_ms, net_clock_ms };
-	uint32_t addrs[LW_RESOLVE_MAX_ADDRS], addr, start = clock_ms();
+	uint32_t addrs[LW_RESOLVE_MAX_ADDRS], addr, start;
 	s32 s = -1, ret = -1;
 	int n, i, calls;
 
-	(void)user;
-	if (!net_up)
-		return LW_NET_ERROR;
+	/* Down: brought up again here, on the worker, if the pause is over
+	 * (one bring-up at a time: there is one worker); otherwise this
+	 * request fails at once, as before #92. */
+	if (!net_up) {
+		int32_t left = (int32_t)(up_retry_at - clock_ms());
+
+		if (left > 0) {
+			LW_LOGD(MOD, "the network is down: next bring-up in %ld s", (long)(left + 999) / 1000);
+			return LW_NET_ERROR;
+		}
+		if (!network_up(user))
+			return LW_NET_ERROR;
+	}
+	start = clock_ms(); /* the timeout counts from now, not from the bring-up's start */
 	set_doing("connecting");
 	/* timeout_ms covers the lookup and the connection, as on Linux. */
 	n = lw_resolve(&resolver, host, addrs, LW_RESOLVE_MAX_ADDRS, timeout_ms, stop, stop_user);
@@ -243,6 +273,8 @@ static long wii_send(void *user, long handle, const void *data, size_t len)
 		wait_socket((s32)handle, POLLOUT, WAIT_MS);
 		return LW_NET_AGAIN;
 	}
+	/* IOS's own code (#92): "send failed" alone does not say why. */
+	LW_LOGD(MOD, "send failed: %d", (int)n);
 	return LW_NET_ERROR;
 }
 
@@ -255,14 +287,21 @@ static long wii_recv(void *user, long handle, void *buf, size_t len)
 	n = wait_socket((s32)handle, POLLIN, WAIT_MS);
 	if (n == 0)
 		return LW_NET_AGAIN;
-	if (n < 0)
-		return LW_NET_ERROR; /* poll itself failed */
+	if (n < 0) { /* poll itself failed */
+		LW_LOGD(MOD, "waiting to receive failed: %d", (int)n);
+		return LW_NET_ERROR;
+	}
 	if (len > IO_BLOCK)
 		len = IO_BLOCK;
 	n = net_recv((s32)handle, buf, (s32)len, 0);
 	if (n >= 0)
 		return (long)n;
-	return n == -EAGAIN ? LW_NET_AGAIN : LW_NET_ERROR;
+	if (n == -EAGAIN)
+		return LW_NET_AGAIN;
+	/* IOS's own code (#92): "receive failed" alone does not say whether
+	 * the connection was reset, timed out or something else. */
+	LW_LOGD(MOD, "recv failed: %d", (int)n);
+	return LW_NET_ERROR;
 }
 
 static void wii_close(void *user, long handle)
@@ -271,6 +310,8 @@ static void wii_close(void *user, long handle)
 	net_close((s32)handle);
 }
 
+/* user: the struct lw_http_wii (set by the worker: wii_connect may bring
+ * the network up). */
 static const struct lw_net_ops net_wii = {
 	NULL, wii_connect, wii_send, wii_recv, wii_close, net_clock_ms, net_sleep_ms
 };
@@ -345,7 +386,11 @@ static s32 bring_up(struct lw_http_wii *h, char *ip)
 	s32 ret = -1;
 	uint32_t start = clock_ms(), t;
 
-	LW_LOGI(MOD, "bringing the network up");
+	if (test_fail_ups) { /* tests: as the real Wii's failure, at once */
+		test_fail_ups--;
+		LW_LOGD(MOD, "--test-net-fail: this bring-up fails (%d)", TEST_FAIL_ERROR);
+		return TEST_FAIL_ERROR;
+	}
 	for (tries = 0; tries < NET_UP_TRIES; tries++) {
 		if (lw_http_queue_is_closed(&h->queue))
 			return -ECANCELED;
@@ -370,21 +415,51 @@ static s32 bring_up(struct lw_http_wii *h, char *ip)
 	return if_config(ip, NULL, NULL, true, 1);
 }
 
+/* On the worker: one bring-up, logged once at info with its outcome. After
+ * a failure, the next comes with the first request after a pause (60 s,
+ * doubling up to 5 min), never on its own: a Wii nobody asks anything of
+ * is left alone. true if the network is up. */
+static bool network_up(struct lw_http_wii *h)
+{
+	char ip[16] = "";
+	uint32_t start = clock_ms(), pause;
+	s32 ret;
+
+	if (up_failures)
+		LW_LOGI(MOD, "bringing the network up again (retry %u)", up_failures);
+	else
+		LW_LOGI(MOD, "bringing the network up");
+	ret = bring_up(h, ip);
+	net_up = ret >= 0;
+	if (net_up) {
+		LW_LOGI(MOD, "network up: %s, after %lu ms", ip, (unsigned long)(clock_ms() - start));
+		up_failures = 0;
+		return true;
+	}
+	if (ret == -ECANCELED)
+		return false; /* closing: no retry */
+	pause = up_retry_ms;
+	for (unsigned i = 0; i < up_failures && pause < UP_RETRY_MAX_MS; i++)
+		pause *= 2;
+	if (pause > UP_RETRY_MAX_MS)
+		pause = UP_RETRY_MAX_MS;
+	up_failures++;
+	up_retry_at = clock_ms() + pause;
+	LW_LOGW(MOD, "network unavailable (%d) after %lu ms: trying again with the next request "
+	             "after %lu s", (int)ret, (unsigned long)(clock_ms() - start),
+	        (unsigned long)(pause / 1000));
+	return false;
+}
+
 static void *worker(void *arg)
 {
 	struct lw_http_wii *h = arg;
-	char ip[16] = "";
-	uint32_t start = clock_ms();
-	s32 ret;
+	struct lw_net_ops ops = net_wii;
 
-	ret = bring_up(h, ip);
-	net_up = ret >= 0;
-	if (net_up)
-		LW_LOGI(MOD, "network up: %s, after %lu ms", ip, (unsigned long)(clock_ms() - start));
-	else
-		LW_LOGW(MOD, "network unavailable (%d) after %lu ms: requests will fail", (int)ret,
-		        (unsigned long)(clock_ms() - start));
-	lw_http_queue_run(&h->queue, &net_wii);
+	ops.user = h;
+	up_failures = 0;
+	(void)network_up(h);
+	lw_http_queue_run(&h->queue, &ops);
 	set_doing("done");
 	h->finished = true;
 	return NULL;
@@ -479,7 +554,19 @@ bool lw_http_wii_online(void)
 	return net_up;
 }
 
+void lw_http_wii_retry_now(void)
+{
+	up_retry_at = clock_ms();
+}
+
 void lw_http_wii_test_stall(unsigned ms)
 {
 	test_stall_ms = ms;
+}
+
+void lw_http_wii_test_fail(unsigned count, unsigned pause_ms)
+{
+	test_fail_ups = count;
+	if (pause_ms)
+		up_retry_ms = pause_ms;
 }

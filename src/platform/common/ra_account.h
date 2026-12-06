@@ -46,6 +46,9 @@ bool lw_ra_start(const struct lw_ra_options *opts, const char *platform);
 /* Polls until login and game loading have finished, up to timeout_ms (for
  * the headless runner, which would otherwise finish first). */
 void lw_ra_wait_ready(unsigned timeout_ms);
+/* Tests (--test-retry-ms): as lw_ra_wait_ready, also through the retries
+ * of a login or a game's set that got no answer (#92). */
+void lw_ra_wait_retries(unsigned timeout_ms);
 
 /* Waits up to flush_ms for requests in flight (an unlock just earned), then
  * stops the worker and rc_client. Safe to call if never started. */

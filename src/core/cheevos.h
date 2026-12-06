@@ -124,7 +124,20 @@ void lw_cheevos_attach_threads(const struct lw_cheevos_threads *t);
 /* Tests: the loader thread works ms more (a busy wait, as a bigger set
  * would) before building the set. */
 void lw_cheevos_test_slow_set(unsigned ms);
+/* Tests (--test-retry-ms): the first pause before a retry after no answer
+ * (below) is ms, not 60 s (login) or 15 s (game's set). Before init. */
+void lw_cheevos_test_retry(unsigned ms);
 
+/* Retries (#92): a token login that gets no answer (the server not
+ * reached, the network down, the answer cut) is tried again from
+ * lw_cheevos_poll for the whole session, 60 s after the failure, the pause
+ * doubling up to 5 min, each retry logged once (info); this module keeps a
+ * copy of the token meanwhile, wiped once logged in or given up. A token
+ * the server refuses is not retried, nor a password login (not kept: who
+ * typed it sees the error). A password login ends the token's retries.
+ * Once logged in, a game waiting for the login loads as if it had just
+ * started. A game's set that gets no answer is loaded again up to 3 times,
+ * 15, 30 and 60 s after each failure. */
 void lw_cheevos_login_token(const char *username, const char *token);
 void lw_cheevos_login_password(const char *username, const char *password);
 
@@ -168,6 +181,8 @@ struct lw_cheevos_summary {
 	enum lw_cheevos_login_error login_error; /* when the login FAILED */
 	bool logged_in;
 	bool logging_in;          /* a login under way (state may say LOADING meanwhile) */
+	bool login_retrying;      /* the stored login got no answer: tried again (#92), even
+	                             while that retry is under way (logging_in then) */
 	bool enabled;
 	char user[64];            /* display name, "" before the login */
 	unsigned points;          /* the user's (casual) */
@@ -195,6 +210,8 @@ void lw_cheevos_poll(void);
 void lw_cheevos_idle(void);
 
 enum lw_cheevos_state lw_cheevos_state(void);
+/* A login or the game's set waits for its retry after no answer. */
+bool lw_cheevos_retrying(void);
 /* true while a request is in the queue or waiting to be reported, or an
  * unlock failed and waits for its retry (offline): the network is in use.
  * Not the loader thread: for the "network busy" marks of the logs. */
