@@ -3,8 +3,10 @@
   <name>LuWii</name>
   <coder>LuWii contributors</coder>
   <version>0.1.0</version>
-  <short_description>Game Boy and GB Color, with RetroAchievements</short_description>
-  <long_description>Plays Game Boy and Game Boy Color games from luwii/roms on the SD card or a USB drive (.gb, .gbc, .dmg, or inside a .zip), with battery saves and the cartridge clock.
+  <short_description>Retro games with RetroAchievements</short_description>
+  <long_description>A retro games hub for the Wii, with RetroAchievements.
+
+This version plays Game Boy and Game Boy Color games from luwii/roms on the SD card or a USB drive (.gb, .gbc, .dmg, or inside a .zip), with battery saves and the cartridge clock.
 
 HOME opens a menu in game: Resume, Achievements, Reset, Quit game back to the list. Achievements: log in to RetroAchievements there with the on-screen keyboard (casual only; the password is sent once over plain HTTP, so use a password you use nowhere else).
 
