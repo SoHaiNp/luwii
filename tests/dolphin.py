@@ -66,8 +66,9 @@ and the acid2 references:
     list, then the game's texture), and is remembered. A second run with
     20 games and no last-game.dat starts on the first and takes down,
     down, right (a page), up, left (a page): any key that did nothing
-    would pick another game. With no game on the card, the list says "No
-    game found" as before.
+    would pick another game. A ROM in args.txt starts directly, without
+    the list, and leaves last-game.dat alone. With no game on the card,
+    the list says "No game found" as before.
 
 Every run, any case: Dolphin's log must have no invalid memory access by
 the program ("Invalid read from ...", logged instead of a dialog: see
@@ -1223,10 +1224,31 @@ def run_game_list(dol, outdir):
     last = read_last(base)
     if last != "game-01.gb":
         problems.append(f"without a last game, last-game.dat holds {last!r}, expected 'game-01.gb'")
+    if problems:
+        return problems
+
+    # A ROM given in args.txt: no list, that game, last-game.dat untouched.
+    base = list_card("counter.gb")
+    with open(os.path.join(base, "args.txt"), "w") as f:
+        f.write(f"--frames {LIST_FRAMES} sd:/luwii/roms/dmg-acid2.gb\n")
+    if os.path.exists(sd_image()):
+        os.remove(sd_image())
+    proc, log = run_dolphin(dol)
+    with open(os.path.join(outdir, "game-list-rom-given.log"), "w") as f:
+        f.write(log)
+    if proc.returncode != 0 or "timed out" in proc.stderr:
+        return [f"ROM given: run-dolphin.sh failed ({proc.returncode}) or no exit"]
+    if "game list:" in log or ": sd:/luwii/roms/dmg-acid2.gb, " not in log:
+        problems.append("with a ROM in args.txt, the list showed or another game was loaded")
+    if read_last(base) != "counter.gb":
+        problems.append(f"a ROM given changed last-game.dat to {read_last(base)!r}")
+    problems += ["unexpected: " + n for n in ours_noisy(log)]
+    problems += exit_problems(log, f"--frames {LIST_FRAMES} done")
     return problems or ("started on the last game picked, screen pixel for pixel as on the PC, "
                         "the A held at start ignored, the game picked run (picture as the "
                         "dmg-acid2 case's) and remembered; with 20 games and no last game, on the "
-                        "first, each of up, down, left and right moving it")
+                        "first, each of up, down, left and right moving it; a ROM in args.txt "
+                        "starts directly, the last game kept")
 
 
 def run_null_read(dol, outdir):
