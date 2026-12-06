@@ -21,7 +21,13 @@
  *     with its time and number of net_connect calls.
  *
  * If the network does not come up, requests fail with "could not connect"
- * (and the reason is logged once). The log lock is installed by start
+ * (and the reason is logged). The worker tries again (#92) with the first
+ * request at least 60 s after the failure, the pause doubling up to 5 min,
+ * before the request's timeouts start (lw_net_ops.prepare): always on the
+ * worker, so never more than one bring-up at a time and never on the
+ * game's thread; requests in between fail at once.
+ *
+ * The log lock is installed by start
  * (LWP mutex); lw_http_wii_stop cancels what is left, waits for the worker
  * (never longer than it is told: a worker stuck in libogc is left behind,
  * with a warning saying what it was doing) and shuts the network down.
@@ -60,6 +66,13 @@ bool lw_http_wii_start(struct lw_http_wii *h, const struct lw_http_config *confi
 bool lw_http_wii_stop(struct lw_http_wii *h, unsigned wait_ms);
 /* The network is up (the worker brought it up and it is not stopped). */
 bool lw_http_wii_online(void);
+/* The next request brings the network up again without waiting for the
+ * pause, if it is down (a login the user asked for). Main thread. */
+void lw_http_wii_retry_now(void);
+/* Tests (--test-net-fail N, --test-retry-ms MS): the first count bring-ups
+ * fail at once with -24 (as IOS's after its ~30 s wait on a real Wii);
+ * pause_ms (0: 60 s) is the first pause before the next. Before start. */
+void lw_http_wii_test_fail(unsigned count, unsigned pause_ms);
 /* Tests (--test-net-stall): the worker's first name lookup sleeps ms,
  * uninterruptibly, before asking, as a DNS lookup that hangs would. */
 void lw_http_wii_test_stall(unsigned ms);

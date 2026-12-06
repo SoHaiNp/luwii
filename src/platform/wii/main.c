@@ -85,6 +85,7 @@
 #define MAX_TEST_DROPOUT_POLLS 25ul /* below input.c's half second: a dropout, not a disconnection */
 #define LOG_SLOW_CARD_MS 50 /* a write or sync this slow is logged (the game would have missed refreshes) */
 #define MAX_STALL_MS 600000ul
+#define MAX_TEST_NET_FAILS 10ul
 #define SLOW_FRAME 60 /* --test-slow-frame */
 #define SAVE_EXIT_WAIT_MS 5000 /* the battery save at exit waits this long for the card */
 #define MAX_SLOW_MS 1000ul
@@ -679,6 +680,10 @@ static const char usage_text[] =
 	"  --screenshot FILE   save the GPU framebuffer after the last frame (PPM),\n"
 	"                      and what the TV got as FILE.tv.ppm\n"
 	"  --test-net-stall MS the first name lookup hangs MS ms\n"
+	"  --test-net-fail N   with --frames: the first N network bring-ups fail at\n"
+	"                      once (-24, as a real Wii's), the next one is real\n"
+	"  --test-retry-ms MS  with --frames: the first pause before a retry (the\n"
+	"                      network, the login, the game's set) is MS ms\n"
 	"  --overlay           start with the health overlay on (FPS, timings,\n"
 	"                      memory, network; toggle in game: hold L + R, or\n"
 	"                      A + B on the Wii Remote, for a second)\n"
@@ -1123,7 +1128,7 @@ int main(int argc, char **argv)
 	unsigned long max_frames = 0, games = 0, menu_frame = MENU_TEST_FRAME;
 	bool core_debug = false, wait = true, use_ra = true, from_list;
 	bool power_cut = false, stall = false, needs_frames = false, null_read = false;
-	unsigned long slow_ms = 0;
+	unsigned long slow_ms = 0, net_fails = 0, retry_ms = 0;
 	char *args_text;
 	int status = 1;
 
@@ -1278,6 +1283,19 @@ int main(int argc, char **argv)
 			}
 			lw_http_wii_test_stall((unsigned)ms);
 			stall = true;
+		} else if (strcmp(arg, "--test-net-fail") == 0) {
+			if (!lw_cli_parse_count(val, MAX_TEST_NET_FAILS, &net_fails) || net_fails == 0) {
+				show_error(wait, "Bad --test-net-fail.");
+				goto out_log;
+			}
+			needs_frames = true;
+		} else if (strcmp(arg, "--test-retry-ms") == 0) {
+			if (!lw_cli_parse_count(val, MAX_STALL_MS, &retry_ms) || retry_ms == 0) {
+				show_error(wait, "Bad --test-retry-ms.");
+				goto out_log;
+			}
+			lw_cheevos_test_retry((unsigned)retry_ms);
+			needs_frames = true;
 		} else if (strcmp(arg, "--test-pad-dropout") == 0) {
 			unsigned long polls;
 
@@ -1330,6 +1348,8 @@ int main(int argc, char **argv)
 		show_error(wait, "The --test-... arguments need --frames.");
 		goto out_log;
 	}
+	if (net_fails || retry_ms)
+		lw_http_wii_test_fail((unsigned)net_fails, (unsigned)retry_ms);
 	if (shot && !max_frames) {
 		show_error(wait, "--screenshot needs --frames.");
 		goto out_log;
