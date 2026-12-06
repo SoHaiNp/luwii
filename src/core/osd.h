@@ -38,6 +38,12 @@
 #include <stdint.h>
 
 #define LW_OSD_QUEUE 8
+/* The palette (ARGB8888), for other screens in the same look (the game
+ * list, core/game_list.h). */
+#define LW_OSD_COLOR_PANEL 0xFF1A0A06u
+#define LW_OSD_COLOR_GOLD 0xFFFCA044u
+#define LW_OSD_COLOR_RED 0xFFA81000u
+#define LW_OSD_COLOR_TEXT 0xFFFCFCFCu
 #define LW_OSD_SHOW_MS 4000
 #define LW_OSD_MIN_MS 1000
 #define LW_OSD_TEXT_MAX 96 /* characters kept per line */
@@ -102,5 +108,13 @@ bool lw_osd_panel_layout(int screen_w, int screen_h, unsigned cols, unsigned n,
  * lines longer than the box are cut. */
 void lw_osd_draw_panel(uint32_t *pixels, size_t pitch, const struct lw_osd_box *box,
                        const char *const *lines, unsigned n);
+
+/* For other screens in the same look: the scale of a w x h screen (1 on
+ * 640x480, whole steps larger), and one line of UTF-8 text at (x, y) in
+ * the font at that scale, at most max_chars characters (cut with "..."),
+ * into w x h ARGB8888 values, pitch values per row (clipped to them). */
+int lw_osd_scale(int w, int h);
+void lw_osd_text(uint32_t *pixels, size_t pitch, int w, int h, int x, int y, int scale,
+                 const char *text, int max_chars, uint32_t color);
 
 #endif

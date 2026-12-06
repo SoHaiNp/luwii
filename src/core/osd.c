@@ -20,13 +20,14 @@
 #define HEADING_Y 10
 #define TEXT_Y 36
 #define MIN_BOX_W 120
+#define LINE_MAX_BYTES 320 /* bytes of one line of lw_osd_text (a 2560 px screen) */
 #define COMPACT_H 30
 
 /* The Castlevania palette of the prototype (NES colours). */
-#define COLOR_PANEL 0xFF1A0A06u
-#define COLOR_GOLD 0xFFFCA044u
-#define COLOR_RED 0xFFA81000u
-#define COLOR_TEXT 0xFFFCFCFCu
+#define COLOR_PANEL LW_OSD_COLOR_PANEL
+#define COLOR_GOLD LW_OSD_COLOR_GOLD
+#define COLOR_RED LW_OSD_COLOR_RED
+#define COLOR_TEXT LW_OSD_COLOR_TEXT
 
 struct note {
 	enum lw_osd_kind kind;
@@ -331,6 +332,26 @@ static void draw_line(uint32_t *pixels, size_t pitch, const struct lw_osd_box *b
 		put(pixels, pitch, box, x, y, &col, " ", 1, color);
 		put(pixels, pitch, box, x, y, &col, tail, tail_len - 1, color);
 	}
+}
+
+int lw_osd_scale(int w, int h)
+{
+	return scale_for(w, h);
+}
+
+void lw_osd_text(uint32_t *pixels, size_t pitch, int w, int h, int x, int y, int scale,
+                 const char *text, int max_chars, uint32_t color)
+{
+	char latin1[LINE_MAX_BYTES + 1];
+	struct lw_osd_box screen;
+
+	screen.x = screen.y = 0;
+	screen.w = w;
+	screen.h = h;
+	screen.scale = scale;
+	screen.compact = false;
+	to_latin1(latin1, sizeof latin1, text, false);
+	draw_line(pixels, pitch, &screen, x, y, latin1, "", max_chars, color);
 }
 
 /* Inside the box with rounded corners of radius r (in pixels)? */

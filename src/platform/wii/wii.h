@@ -41,6 +41,15 @@ void lw_wii_video_draw(void);
  * start, logged then; no video; a screen too small). */
 bool lw_wii_video_panel(const char *const *lines, unsigned n);
 void lw_wii_video_panel_hide(void);
+/* The EFB's size, the screen given to core/osd and core/game_list (0 x 0
+ * without a video mode). */
+void lw_wii_video_size(int *w, int *h);
+/* A whole screen before the game (the game list): pixels, the EFB's size in
+ * ARGB8888 values, shown by every lw_wii_video_draw until a game frame comes
+ * (starts the GPU if lw_wii_video_start has not). Again for each change.
+ * false if it cannot show (no memory). lw_wii_video_screen_end frees it. */
+bool lw_wii_video_screen(const uint32_t *pixels);
+void lw_wii_video_screen_end(void);
 /* Writes what lw_wii_video_draw left in the GPU's framebuffer (EFB) as a
  * PPM (for tests); call between draw and show. */
 bool lw_wii_video_screenshot(const char *path);
@@ -147,5 +156,31 @@ void lw_wii_ra_stop(unsigned flush_ms);
 /* --test-set-inline: no loader thread, the game's achievement set is built
  * on the game's thread (the negative control of #87). Before start. */
 void lw_wii_ra_test_inline(void);
+
+/* ---- list.c ----------------------------------------------------------- */
+
+/* The game list (#78, core/game_list.h): the games in base/roms on the
+ * screen, starting on the last one picked, until one is picked (A; 2 on
+ * the sideways Wii Remote), the way out (HOME, or Start + Z held on the
+ * GameCube controller), or stop() (the console's Reset or Power). On a pick, rom
+ * receives its path (and base/last-game.dat its name). After
+ * lw_wii_video_init; the list's screen is gone when it returns.
+ *
+ * test_keys (--test-list, else NULL): buttons pressed one after the other
+ * from the 20th refresh, e.g. "down,up,a" (up, down, left, right, a); a
+ * first word "held-a" holds A from the start until shortly before (the
+ * 16th refresh), as the A that started the program; at least one key. test_shot (or NULL): the screen at the 10th refresh, as
+ * lw_wii_video_screenshot. With test_keys, nothing picked in 600 refreshes
+ * is a failure. */
+enum lw_wii_list {
+	LW_WII_LIST_PICKED,
+	LW_WII_LIST_EMPTY,  /* no game in base/roms (or no folder) */
+	LW_WII_LIST_QUIT,   /* HOME, Reset or Power */
+	LW_WII_LIST_FAILED  /* logged */
+};
+enum lw_wii_list lw_wii_game_list(const char *base, bool (*stop)(void), const char *test_keys,
+                                  const char *test_shot, char *rom, size_t size);
+/* A --test-list value that lw_wii_game_list takes. */
+bool lw_wii_list_test_valid(const char *keys);
 
 #endif

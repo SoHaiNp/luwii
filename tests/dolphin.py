@@ -56,7 +56,19 @@ and the acid2 references:
     game's thread (--test-set-inline) must miss refreshes (its time is the
     baseline measurement). Then a loader made slow on purpose
     (--test-slow-set, a busy wait longer than the run): the game misses no
-    refresh while it works, and the exit waits for it and ends cleanly.
+    refresh while it works, and the exit waits for it and ends cleanly;
+  - the game list (#78), started with no game and three on the card, the
+    last one picked written in last-game.dat: it starts on that game, its
+    screen is pixel for pixel test_game_list's
+    (tests/osd/list-640x480.ppm), the A held at start (as from the
+    Homebrew Channel) picks nothing, a press moves it, and the game picked
+    runs, its picture as in the dmg-acid2 case (the GPU started by the
+    list, then the game's texture), and is remembered. A second run with
+    20 games and no last-game.dat starts on the first and takes down,
+    down, right (a page), up, left (a page): any key that did nothing
+    would pick another game. A ROM in args.txt starts directly, without
+    the list, and leaves last-game.dat alone. With no game on the card,
+    the list says "No game found" as before.
 
 Every run, any case: Dolphin's log must have no invalid memory access by
 the program ("Invalid read from ...", logged instead of a dialog: see
@@ -104,7 +116,7 @@ FRAMES = 300
 DOLPHIN_SECONDS = 120
 TV_TOLERANCE = 12  # per channel: YUV 4:2:2 and back loses a little
 FILL_RANGE = (0.5, 1.5)  # of the target, at the end (measured: 1.19 and 1.23); gross errors only
-OUR_MODULES = ("wii", "gx", "aud", "pad", "fe", "ra", "net", "http", "pace", "save")
+OUR_MODULES = ("wii", "gx", "aud", "pad", "fe", "ra", "net", "http", "pace", "save", "list")
 POWER_CUT_FRAMES = 480  # 8 s: past the first 5 s sync
 SLOW_FRAME, SLOW_MS = 60, 40  # main.c's SLOW_FRAME; 40 ms: 2 or 3 refreshes missed
 DROPOUT_POLLS = 12  # 200 ms: below input.c's half second, so no disconnection
@@ -114,6 +126,12 @@ ACH_FRAMES = 240  # 4 s: the unlock (after 60 frames) shows from ~1 s for 4 s
 WII_UA_RE = re.compile(r"^LuWii/\d+\.\d+\.\d+ \(Wii\) gambatte_libretro/[A-Za-z0-9._-]+ "
                        r"rcheevos/\d+\.\d+(\.\d+)?$")
 POPUP_LEFT, POPUP_BOTTOM, POPUP_H = 40, 32, 66  # core/osd.h on 640x480
+# Not 60: with 60, the run that picks cgb-acid2.gbc at once ends in a fault
+# after the last log line, at one exact moment, with Dolphin's JIT only (the
+# interpreter, and 59 or 61 frames, are clean): #84's Dolphin defect.
+LIST_FRAMES = 90
+LIST_SHOT_FRAMES = 240  # the achievements case's: the picture still by then
+LIST_LAST_BYTES = 256  # list.c's LAST_BYTES: the name, NUL-padded
 
 # tests/acid2.py's two matching cases, with its core options. The TV check
 # is for the grey one only: 4:2:2 shares colour between pixel pairs.
@@ -1073,7 +1091,164 @@ def run_no_game(dol, outdir):
     problems = exit_problems(log, 'after the error "No game found')
     if "test mode: no wait" not in log:
         problems.append("the exit line does not say the error did not wait (test mode)")
-    return problems or "says 'No game found' and exits, saying why in the log"
+    if problems:
+        return problems
+    # The same through the game list (what a player gets).
+    base = fresh_card()
+    with open(os.path.join(base, "args.txt"), "w") as f:
+        f.write(f"--frames {FRAMES} --test-list a\n")
+    proc, log = run_dolphin(dol)
+    with open(os.path.join(outdir, "no-game-list.log"), "w") as f:
+        f.write(log)
+    if proc.returncode != 0 or "timed out" in proc.stderr:
+        return [f"through the list: run-dolphin.sh failed ({proc.returncode}) or no exit"]
+    problems = exit_problems(log, 'after the error "No game found')
+    if "game list: no games in sd:/luwii/roms" not in log:
+        problems.append("no 'game list: no games in sd:/luwii/roms' line (was the list asked?)")
+    return problems or ("says 'No game found' and exits, saying why in the log (with and "
+                        "without the game list)")
+
+
+def list_card(last, many=0):
+    """A card with three games (as test_game_list's list-640x480.ppm names
+    them), or many copies of dmg-acid2 (game-00.gb...), and, if last,
+    last-game.dat naming it."""
+    base = fresh_card()
+    roms = os.path.join(base, "roms")
+    dmg = os.path.join(acid2.ROMS, "dmg-acid2", "dmg-acid2.gb")
+    if many:
+        for i in range(many):
+            shutil.copy(dmg, os.path.join(roms, "game-%02d.gb" % i))
+    else:
+        shutil.copy(dmg, roms)
+        shutil.copy(os.path.join(acid2.ROMS, "cgb-acid2", "cgb-acid2.gbc"), roms)
+        with open(os.path.join(roms, "counter.gb"), "wb") as f:
+            f.write(battery_rom.make_rom())
+    if last:
+        with open(os.path.join(base, "last-game.dat"), "wb") as f:
+            f.write(last.encode().ljust(LIST_LAST_BYTES, b"\0"))
+    return base
+
+
+def read_last(base):
+    path = os.path.join(base, "last-game.dat")
+    if not os.path.isfile(path):
+        return None
+    data = open(path, "rb").read()
+    return data.split(b"\0", 1)[0].decode() if len(data) == LIST_LAST_BYTES else f"{len(data)} bytes"
+
+
+def list_run_problems(log, proc, start, picked, frames, games=3):
+    problems = []
+    if proc.returncode != 0 or "timed out" in proc.stderr:
+        return [f"run-dolphin.sh failed ({proc.returncode}) or the program did not exit"]
+    if f"game list: {games} games, starting on {start}" not in log:
+        problems.append(f"no 'game list: {games} games, starting on {start}' line")
+    if f"game list: picked {picked}" not in log:
+        problems.append(f"no 'game list: picked {picked}' line")
+    if f": sd:/luwii/roms/{picked}, " not in log:
+        problems.append(f"the game loaded is not sd:/luwii/roms/{picked}")
+    problems += ["unexpected: " + n for n in ours_noisy(log)]
+    problems += exit_problems(log, f"--frames {frames} done")
+    return problems
+
+
+def run_game_list(dol, outdir):
+    # Starts on counter.gb (the last picked); A held from the start must
+    # not pick it; down, A picks dmg-acid2.gb, run with the dmg-acid2
+    # case's options for its picture.
+    base = list_card("counter.gb")
+    dmg = next(c for c in CASES if c["name"] == "dmg-acid2")
+    with open(os.path.join(base, "args.txt"), "w") as f:
+        f.write(f"--frames {LIST_SHOT_FRAMES} --test-list held-a,down,a "
+                f"--test-list-shot sd:/luwii/list.ppm --screenshot sd:/luwii/shot.ppm\n"
+                + " ".join(option_args(dmg["options"])) + "\n")
+    proc, log = run_dolphin(dol)
+    with open(os.path.join(outdir, "game-list.log"), "w") as f:
+        f.write(log)
+    problems = list_run_problems(log, proc, "counter.gb", "dmg-acid2.gb", LIST_SHOT_FRAMES)
+    if "game list: picked counter.gb" in log:
+        problems.append("the A held at start picked the first game shown")
+    last = read_last(base)
+    if last != "dmg-acid2.gb":
+        problems.append(f"last-game.dat holds {last!r}, expected 'dmg-acid2.gb'")
+    shot = os.path.join(base, "list.ppm")
+    ref = os.path.join(REPO, "tests", "osd", "list-640x480.ppm")
+    if not os.path.isfile(shot):
+        problems.append("the list's screenshot was not written")
+    else:
+        acid2.write_png(os.path.join(outdir, "game-list.png"), acid2.read_ppm(shot))
+        sw, sh, _ = cheevos_live.read_ppm(shot)
+        bad = cheevos_live.popup_matches(shot, ref, 0, 0)
+        if (sw, sh) != (640, 480) or bad:
+            problems.append(f"the list's screen ({sw}x{sh}) differs from {ref} in {bad} pixels")
+        # Negative control: a changed reference does not compare equal.
+        changed = os.path.join(outdir, "changed-list.ppm")
+        rw, rh, rpx = cheevos_live.read_ppm(ref)
+        with open(changed, "wb") as f:
+            f.write(b"P6\n%d %d\n255\n" % (rw, rh) + rpx[:len(rpx) // 2] +
+                    bytes(len(rpx) - len(rpx) // 2))
+        if cheevos_live.popup_matches(shot, changed, 0, 0) == 0:
+            problems.append("negative control: a changed list reference compared equal")
+    # The game after the list: the same framebuffer as the dmg-acid2 case's.
+    game = os.path.join(base, "shot.ppm")
+    plain = os.path.join(outdir, "dmg-acid2-efb.ppm")
+    if not os.path.isfile(game):
+        problems.append("the game's screenshot was not written")
+    elif not os.path.isfile(plain):
+        problems.append("no dmg-acid2 framebuffer to compare the game after the list with")
+    else:
+        efb = acid2.read_ppm(game)
+        acid2.write_png(os.path.join(outdir, "game-list-game.png"), efb)
+        ref = acid2.read_ppm(plain)
+        off = [(x, y) for y in range(min(len(efb), len(ref))) for x in range(len(efb[0]))
+               if efb[y][x] != ref[y][x]]
+        if len(efb) != len(ref) or off:
+            problems.append(f"the game after the list differs from the dmg-acid2 case's "
+                            f"framebuffer ({len(off)} pixels; first {off[:1]})")
+    if problems:
+        return problems
+
+    # 20 games, no last-game.dat: starts on game-00; down, down, right (14
+    # rows a page), up, left: 0, 1, 2, 16, 15, 1. Any one key doing
+    # nothing ends elsewhere (14, 0, 2 or 15).
+    base = list_card(None, many=20)
+    with open(os.path.join(base, "args.txt"), "w") as f:
+        f.write(f"--frames {LIST_FRAMES} --test-list down,down,right,up,left,a\n")
+    if os.path.exists(sd_image()):
+        os.remove(sd_image())
+    proc, log = run_dolphin(dol)
+    with open(os.path.join(outdir, "game-list-keys.log"), "w") as f:
+        f.write(log)
+    problems = list_run_problems(log, proc, "game-00.gb", "game-01.gb", LIST_FRAMES, games=20)
+    last = read_last(base)
+    if last != "game-01.gb":
+        problems.append(f"without a last game, last-game.dat holds {last!r}, expected 'game-01.gb'")
+    if problems:
+        return problems
+
+    # A ROM given in args.txt: no list, that game, last-game.dat untouched.
+    base = list_card("counter.gb")
+    with open(os.path.join(base, "args.txt"), "w") as f:
+        f.write(f"--frames {LIST_FRAMES} sd:/luwii/roms/dmg-acid2.gb\n")
+    if os.path.exists(sd_image()):
+        os.remove(sd_image())
+    proc, log = run_dolphin(dol)
+    with open(os.path.join(outdir, "game-list-rom-given.log"), "w") as f:
+        f.write(log)
+    if proc.returncode != 0 or "timed out" in proc.stderr:
+        return [f"ROM given: run-dolphin.sh failed ({proc.returncode}) or no exit"]
+    if "game list:" in log or ": sd:/luwii/roms/dmg-acid2.gb, " not in log:
+        problems.append("with a ROM in args.txt, the list showed or another game was loaded")
+    if read_last(base) != "counter.gb":
+        problems.append(f"a ROM given changed last-game.dat to {read_last(base)!r}")
+    problems += ["unexpected: " + n for n in ours_noisy(log)]
+    problems += exit_problems(log, f"--frames {LIST_FRAMES} done")
+    return problems or ("started on the last game picked, screen pixel for pixel as on the PC, "
+                        "the A held at start ignored, the game picked run (picture as the "
+                        "dmg-acid2 case's) and remembered; with 20 games and no last game, on the "
+                        "first, each of up, down, left and right moving it; a ROM in args.txt "
+                        "starts directly, the last game kept")
 
 
 def run_null_read(dol, outdir):
@@ -1125,7 +1300,7 @@ def main():
              ("battery", run_battery), ("pad-dropout", run_pad_dropout),
              ("overlay", run_overlay), ("null-read", run_null_read),
              ("big-set", run_big_set), ("big-set-inline", run_big_set_inline),
-             ("slow-set", run_slow_set)]
+             ("slow-set", run_slow_set), ("game-list", run_game_list)]
     results = []
     for name, run in runs:
         RUN_ACCESSES["problems"].clear()

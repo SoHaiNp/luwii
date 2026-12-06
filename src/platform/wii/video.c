@@ -17,6 +17,11 @@
  * #13) is a panel drawn the same way, in the top left corner, when its text
  * changes (once a second); its buffers are made at start with the notes'
  * (the frame path never allocates), about 270 KB.
+ *
+ * Before a game, a whole screen (the game list, core/game_list.h) can be
+ * shown the same way: drawn into an ARGB buffer the size of the EFB, made
+ * an RGBA8 texture, drawn by lw_wii_video_draw while no game frame came
+ * (1.4 MB on a 640x528 screen, freed by lw_wii_video_screen_end).
  */
 #include "platform/wii/wii.h"
 
@@ -70,6 +75,14 @@ static unsigned panel_tex_w, panel_tex_h;
 static GXTexObj panel_obj;
 static struct lw_osd_box panel_box;
 static bool panel_ready, panel_failed;
+
+/* A whole screen before the game (lw_wii_video_screen). */
+static void *screen_tex;
+static size_t screen_bytes;
+static unsigned screen_tex_w, screen_tex_h;
+static GXTexObj screen_obj;
+static struct lw_osd_box screen_box;
+static bool screen_ready;
 
 static void on_retrace(u32 count)
 {
@@ -169,29 +182,23 @@ static bool panel_alloc(void)
 	return true;
 }
 
-bool lw_wii_video_start(const struct lw_av_info *av, enum lw_pixel_format format)
+/* The GPU, once (for the game list or the game, whichever comes first):
+ * its command queue, the framebuffer and its copy to the TV, and one
+ * textured rectangle in screen pixels. */
+static bool gx_start(void)
 {
 	Mtx44 projection;
 	Mtx identity;
 	f32 yscale;
 	u32 xfb_height;
 
-	lw_tile_size(av->max_width, av->max_height, format, &tex_w, &tex_h, &tex_bytes);
-	if (tex_w > 1024 || tex_h > 1024) {
-		LW_LOGE(MOD, "frames up to %ux%u do not fit a GX texture (1024x1024 at most)",
-		        av->max_width, av->max_height);
-		return false;
-	}
-	tex = memalign(32, tex_bytes);
+	if (gx_on)
+		return true;
 	fifo = memalign(32, FIFO_SIZE);
-	if (!tex || !fifo) {
-		LW_LOGE(MOD, "out of memory for the texture (%lu bytes) and the GPU queue",
-		        (unsigned long)tex_bytes);
+	if (!fifo) {
+		LW_LOGE(MOD, "out of memory for the GPU queue");
 		return false;
 	}
-	memset(tex, 0, tex_bytes);
-	DCFlushRange(tex, tex_bytes);
-	tex_format = format;
 	memset(fifo, 0, FIFO_SIZE);
 	GX_Init(fifo, FIFO_SIZE);
 	gx_on = true;
@@ -234,7 +241,27 @@ bool lw_wii_video_start(const struct lw_av_info *av, enum lw_pixel_format format
 	guMtxIdentity(identity);
 	GX_LoadPosMtxImm(identity, GX_PNMTX0);
 	GX_SetCurrentMtx(GX_PNMTX0);
+	return true;
+}
 
+bool lw_wii_video_start(const struct lw_av_info *av, enum lw_pixel_format format)
+{
+	lw_tile_size(av->max_width, av->max_height, format, &tex_w, &tex_h, &tex_bytes);
+	if (tex_w > 1024 || tex_h > 1024) {
+		LW_LOGE(MOD, "frames up to %ux%u do not fit a GX texture (1024x1024 at most)",
+		        av->max_width, av->max_height);
+		return false;
+	}
+	tex = memalign(32, tex_bytes);
+	if (!tex) {
+		LW_LOGE(MOD, "out of memory for the texture (%lu bytes)", (unsigned long)tex_bytes);
+		return false;
+	}
+	memset(tex, 0, tex_bytes);
+	DCFlushRange(tex, tex_bytes);
+	tex_format = format;
+	if (!gx_start())
+		return false;
 	GX_InitTexObj(&tex_obj, tex, (u16)tex_w, (u16)tex_h, gx_format(format), GX_CLAMP,
 	              GX_CLAMP, GX_FALSE);
 	GX_InitTexObjLOD(&tex_obj, GX_NEAR, GX_NEAR, 0, 0, 0, GX_FALSE, GX_FALSE, GX_ANISO_1);
@@ -346,6 +373,8 @@ void lw_wii_video_draw(void)
 
 	if (!frame_w) {
 		GX_InvalidateTexAll();
+		if (screen_ready)
+			draw_box(&screen_obj, &screen_box, screen_tex_w, screen_tex_h);
 		if (osd_ready && lw_osd_showing())
 			draw_box(&osd_obj, &osd_box, osd_tex_w, osd_tex_h);
 		if (panel_ready)
@@ -397,6 +426,49 @@ bool lw_wii_video_panel(const char *const *lines, unsigned n)
 	DCFlushRange(panel_tex, panel_bytes);
 	panel_ready = true;
 	return true;
+}
+
+void lw_wii_video_size(int *w, int *h)
+{
+	*w = rmode ? rmode->fbWidth : 0;
+	*h = rmode ? rmode->efbHeight : 0;
+}
+
+bool lw_wii_video_screen(const uint32_t *pixels)
+{
+	if (!rmode || !gx_start())
+		return false;
+	if (!screen_tex) {
+		lw_tile_size(rmode->fbWidth, rmode->efbHeight, LW_PIXEL_XRGB8888, &screen_tex_w,
+		             &screen_tex_h, &screen_bytes);
+		screen_tex = memalign(32, screen_bytes);
+		if (!screen_tex) {
+			LW_LOGE(MOD, "out of memory for a screen (%lu bytes)", (unsigned long)screen_bytes);
+			return false;
+		}
+		GX_InitTexObj(&screen_obj, screen_tex, (u16)screen_tex_w, (u16)screen_tex_h,
+		              GX_TF_RGBA8, GX_CLAMP, GX_CLAMP, GX_FALSE);
+		GX_InitTexObjLOD(&screen_obj, GX_NEAR, GX_NEAR, 0, 0, 0, GX_FALSE, GX_FALSE,
+		                 GX_ANISO_1);
+		screen_box.x = screen_box.y = 0;
+		screen_box.w = rmode->fbWidth;
+		screen_box.h = rmode->efbHeight;
+		screen_box.scale = 1;
+		screen_box.compact = false;
+	}
+	/* The GPU is done with the texture: lw_wii_video_draw waited for it. */
+	lw_tile_argb(screen_tex, screen_tex_w, pixels, rmode->fbWidth, rmode->efbHeight,
+	             rmode->fbWidth);
+	DCFlushRange(screen_tex, screen_bytes);
+	screen_ready = true;
+	return true;
+}
+
+void lw_wii_video_screen_end(void)
+{
+	screen_ready = false;
+	free(screen_tex);
+	screen_tex = NULL;
 }
 
 void lw_wii_video_panel_hide(void)

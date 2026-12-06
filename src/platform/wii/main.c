@@ -4,8 +4,10 @@
  *
  * Files, in luwii/ on the SD card (or on USB if the SD has no luwii/):
  *   args.txt      arguments, as on the PC (see usage); optional
- *   roms/         games: without a ROM argument, the first one in
- *                 alphabetical order is played
+ *   roms/         games: without a ROM argument, listed on screen to pick
+ *                 one (list.c; a test run, --frames, without --test-list
+ *                 plays the first in alphabetical order)
+ *   last-game.dat the last game picked in the list, where it starts
  *   system/       BIOS files (the core's system directory)
  *   saves/        battery saves (core/battery.h): <game>.srm, and <game>.rtc
  *                 for a cartridge with a clock, as RetroArch names them;
@@ -51,6 +53,7 @@
 #include "core/cheevos.h"
 #include "core/frame_hash.h"
 #include "core/frontend.h"
+#include "core/game_list.h"
 #include "core/log.h"
 #include "core/health.h"
 #include "core/missed.h"
@@ -392,6 +395,12 @@ static void on_remote_power(s32 chan)
 	power_pressed = true;
 }
 
+/* The console's Reset or Power button (or a Wii Remote's) was pressed. */
+static bool stop_requested(void)
+{
+	return reset_pressed || power_pressed;
+}
+
 /* The button that asks to close (console, Wii Remote or controller), or
  * NULL. */
 static const char *quit_button(void)
@@ -466,15 +475,8 @@ static const char *find_base(void)
 	return NULL;
 }
 
-static bool has_rom_extension(const char *name)
-{
-	const char *dot = strrchr(name, '.');
-
-	return dot && (strcasecmp(dot, ".gb") == 0 || strcasecmp(dot, ".gbc") == 0 ||
-	               strcasecmp(dot, ".dmg") == 0);
-}
-
-/* The first ROM in base/roms, in alphabetical order (case ignored). */
+/* The first ROM in base/roms, in alphabetical order (case ignored): the
+ * game of a test run (--frames) given none, as before the game list. */
 static bool first_rom(const char *base, char *out, size_t size)
 {
 	char dir[PATH_MAX_LEN], best[256] = "";
@@ -486,8 +488,7 @@ static bool first_rom(const char *base, char *out, size_t size)
 	if (!d)
 		return false;
 	while ((e = readdir(d)) != NULL) {
-		if (e->d_name[0] == '.' || !has_rom_extension(e->d_name) ||
-		    strlen(e->d_name) >= sizeof best)
+		if (!lw_game_list_is_game(e->d_name) || strlen(e->d_name) >= sizeof best)
 			continue;
 		if (!best[0] || strcasecmp(e->d_name, best) < 0)
 			strcpy(best, e->d_name);
@@ -656,7 +657,8 @@ static void battery_close(void)
 
 static const char usage_text[] =
 	"arguments (luwii/args.txt, meta.xml or wiiload):\n"
-	"  [ROM]               the game (default: the first one in luwii/roms)\n"
+	"  [ROM]               the game (default: a list of the games in luwii/roms;\n"
+	"                      with --frames, the first of them)\n"
 	"  --option KEY=VAL    set a core option (repeatable)\n"
 	"  --log-level SPEC    log detail, e.g. debug or warn,gx=debug\n"
 	"  --core-debug        the core's debug lines too\n"
@@ -693,7 +695,11 @@ static const char usage_text[] =
 	"                      takes MS ms longer (a busy wait on its thread: the game\n"
 	"                      must not wait)\n"
 	"  --test-set-inline   with --frames: the achievement set is built on the\n"
-	"                      game's thread (the negative control of the above)\n";
+	"                      game's thread (the negative control of the above)\n"
+	"  --test-list KEYS    with --frames and no ROM: the game list, with these\n"
+	"                      buttons pressed in turn, e.g. down,up,a (up, down,\n"
+	"                      left, right, a; a first held-a holds A from the start)\n"
+	"  --test-list-shot FILE  with --test-list: the list's screen (PPM)\n";
 
 int main(int argc, char **argv)
 {
@@ -712,6 +718,7 @@ int main(int argc, char **argv)
 	static struct lw_health health_screen, health_log;
 	bool overlay = false;
 	const char *base, *rom = NULL, *shot = NULL, *log_spec = NULL, *ra_host = NULL;
+	const char *list_keys = NULL, *list_shot = NULL;
 	unsigned long max_frames = 0, frame = 0, late = 0, refreshes = 0, skipped = 0;
 	unsigned passed = 1;
 	bool core_debug = false, wait = true, audio_ok, use_ra = true, ra_on = false;
@@ -843,6 +850,15 @@ int main(int argc, char **argv)
 			shot = val;
 		} else if (strcmp(arg, "--ra-host") == 0) {
 			ra_host = val;
+		} else if (strcmp(arg, "--test-list") == 0) {
+			if (!lw_wii_list_test_valid(val)) {
+				show_error(wait, "Bad --test-list.");
+				goto out_log;
+			}
+			list_keys = val;
+			needs_frames = true;
+		} else if (strcmp(arg, "--test-list-shot") == 0) {
+			list_shot = val;
 		} else if (strcmp(arg, "--test-net-stall") == 0) {
 			unsigned long ms;
 
@@ -908,6 +924,10 @@ int main(int argc, char **argv)
 		show_error(wait, "--screenshot needs --frames.");
 		goto out_log;
 	}
+	if ((list_keys && rom) || (list_shot && !list_keys)) {
+		show_error(wait, "--test-list needs no ROM; --test-list-shot needs --test-list.");
+		goto out_log;
+	}
 	if (!lw_cli_set_log_levels(log_spec, core_debug)) {
 		show_error(wait, "Bad --log-level (see the log).");
 		goto out_log;
@@ -915,7 +935,31 @@ int main(int argc, char **argv)
 	/* After the levels (log.h: set before a second thread starts); until
 	 * now, this thread wrote the lines itself. */
 	log_writer_start();
-	if (!rom) {
+	/* No game given: the list, for the player to pick one (a test run
+	 * without --test-list has no one to pick: its first game). */
+	if (!rom && (wait || list_keys)) {
+		switch (video_ok ? lw_wii_game_list(base, stop_requested, list_keys, list_shot,
+		                                    rom_path, sizeof rom_path)
+		                 : LW_WII_LIST_FAILED) {
+		case LW_WII_LIST_PICKED:
+			rom = rom_path;
+			break;
+		case LW_WII_LIST_EMPTY:
+			show_error(wait, "No game found: put a .gb, .gbc or .dmg file in luwii/roms.");
+			goto out_log;
+		case LW_WII_LIST_QUIT:
+			snprintf(exit_note, sizeof exit_note, "left the game list, by %s",
+			         quit_button() ? quit_button() : "nobody");
+			status = 0;
+			goto out_log;
+		case LW_WII_LIST_FAILED:
+			show_error(wait, "The game list failed (see the log).");
+			goto out_log;
+		}
+		/* A + B or L + R held in the list is not a request for the game's
+		 * health overlay. */
+		(void)lw_wii_input_overlay_toggle();
+	} else if (!rom) {
 		if (!first_rom(base, rom_path, sizeof rom_path)) {
 			show_error(wait, "No game found: put a .gb, .gbc or .dmg file in luwii/roms.");
 			goto out_log;

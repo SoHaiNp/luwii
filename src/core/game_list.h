@@ -1,0 +1,102 @@
+/* The game list (#78): the games in a folder, one to pick with the
+ * controller, when the program starts without a game. Kept simple on
+ * purpose: the launcher (#16) replaces it as the main way in, and this list
+ * stays as the fallback.
+ *
+ *   lw_game_list_init(&list)
+ *   lw_game_list_add(&list, name) for each file (lw_game_list_is_game)
+ *   lw_game_list_sort(&list)
+ *   lw_game_list_select(&list, last_played)      optional: start on it
+ *   each refresh:
+ *     switch (lw_game_list_input(&list, buttons, now_ms)) ...
+ *     if it changed, lw_game_list_draw(&list, pixels, pitch, w, h)
+ *   lw_game_list_free(&list)
+ *
+ * Moving: up and down one game, left and right one page; held, the last
+ * one pressed repeats after LW_GAME_LIST_REPEAT_DELAY_MS, every
+ * LW_GAME_LIST_REPEAT_MS. A picks the selected game. Only a press counts:
+ * a button already held at the first input (the A that started the program
+ * from the Homebrew Channel, a direction) does nothing until released.
+ * Start does not pick: on the GameCube controller, Start + Z is the way
+ * out. Quitting (HOME, Start + Z) is the platform's.
+ *
+ * The screen follows the visual prototype (#16) and the notes (core/osd.h):
+ * the Castlevania palette, 16 px letters on a 640x480 screen (whole steps
+ * larger on a larger one), inside a CRT's safe area. Names are shown
+ * without their extension, cut with "..." when too long.
+ *
+ * Pure C, no platform: unit tested on Linux (tests/unit/test_game_list.c).
+ * Allocates when adding names (not in the frame path: the game has not
+ * started).
+ */
+#ifndef LUWII_CORE_GAME_LIST_H
+#define LUWII_CORE_GAME_LIST_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#define LW_GAME_LIST_MAX 2000 /* games kept; the rest of a bigger folder (in its order) is left out */
+#define LW_GAME_LIST_NAME_MAX 255 /* bytes of a file name (FAT's long names) */
+#define LW_GAME_LIST_REPEAT_DELAY_MS 400
+#define LW_GAME_LIST_REPEAT_MS 80
+
+/* Buttons, as a mask (the platform maps its controllers to them). */
+enum {
+	LW_LIST_UP = 1u << 0,
+	LW_LIST_DOWN = 1u << 1,
+	LW_LIST_LEFT = 1u << 2,  /* a page up */
+	LW_LIST_RIGHT = 1u << 3, /* a page down */
+	LW_LIST_PICK = 1u << 4   /* A */
+};
+
+enum lw_list_action {
+	LW_LIST_NONE,    /* nothing changed */
+	LW_LIST_MOVED,   /* the selection moved: draw again */
+	LW_LIST_PICKED   /* the selected game was picked */
+};
+
+struct lw_game_list {
+	char **names;  /* file names, as added */
+	size_t count, cap;
+	size_t left_out; /* names not kept (LW_GAME_LIST_MAX, too long, no memory) */
+	size_t selected;
+	size_t top;    /* the first name shown */
+	size_t rows;   /* names a screen shows: set by lw_game_list_draw */
+	unsigned held; /* the buttons of the last input */
+	bool started;  /* an input was seen (the buttons held from before) */
+	unsigned repeat_move; /* the move held down, repeating */
+	uint32_t repeat_at;
+};
+
+void lw_game_list_init(struct lw_game_list *l);
+void lw_game_list_free(struct lw_game_list *l);
+
+/* A file this list shows: .gb, .gbc or .dmg, case ignored, not hidden
+ * (a name starting with '.', as macOS's "._" files). */
+bool lw_game_list_is_game(const char *name);
+
+/* false if it was left out (counted in left_out). */
+bool lw_game_list_add(struct lw_game_list *l, const char *name);
+
+/* By name, case ignored (ties in byte order); the selection goes back to
+ * the first. */
+void lw_game_list_sort(struct lw_game_list *l);
+
+/* Selects the game of that file name, if there is one. */
+bool lw_game_list_select(struct lw_game_list *l, const char *name);
+
+/* The selected file name (NULL for an empty list). */
+const char *lw_game_list_selected(const struct lw_game_list *l);
+
+/* The buttons held now (LW_LIST_* mask) and the time. */
+enum lw_list_action lw_game_list_input(struct lw_game_list *l, unsigned buttons, uint32_t now_ms);
+
+/* How many names a screen of w x h pixels shows (0: too small). */
+size_t lw_game_list_rows(int w, int h);
+
+/* Draws the whole screen: w x h ARGB8888 values, pitch values per row.
+ * Scrolls so that the selection is shown. */
+void lw_game_list_draw(struct lw_game_list *l, uint32_t *pixels, size_t pitch, int w, int h);
+
+#endif
