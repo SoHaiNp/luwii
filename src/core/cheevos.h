@@ -12,7 +12,9 @@
  *   lw_cheevos_user_agent(...)           to start the HTTP queue with it
  *   lw_cheevos_attach_http(queue)
  *   lw_cheevos_attach_threads(threads)   optional, see below
- *   lw_cheevos_login_token(user, token)  or lw_cheevos_login_password
+ *   lw_cheevos_login_token(user, token)  or lw_cheevos_login_password, or
+ *                                        neither (no account yet: a
+ *                                        password login later, #80)
  *   lw_cheevos_load_game(path, data, size), after lw_frontend_load
  *   lw_cheevos_unload_game() before lw_frontend_unload (rc_client reads
  *   the core's memory), then the next game's lw_cheevos_load_game; the
@@ -57,7 +59,8 @@ enum lw_cheevos_note {
 };
 
 enum lw_cheevos_state {
-	LW_CHEEVOS_OFF,
+	LW_CHEEVOS_OFF,        /* not started */
+	LW_CHEEVOS_LOGGED_OUT, /* started without an account, or logged out */
 	LW_CHEEVOS_LOGGING_IN,
 	LW_CHEEVOS_LOGGED_IN,  /* no game yet */
 	LW_CHEEVOS_LOADING,
@@ -126,25 +129,54 @@ void lw_cheevos_login_token(const char *username, const char *token);
 void lw_cheevos_login_password(const char *username, const char *password);
 
 /* Identifies the loaded game (by hash) and loads its achievements. Waits
- * for the login if it is still running. data must stay valid until the
- * loading ends (state no longer LOADING): the hash is read from it. */
+ * for the login if it is still running. Without a login (none yet, or it
+ * failed) or while achievements are off, the game is remembered and loaded
+ * as soon as a login succeeds or they are turned on (the achievements count
+ * from then on). data must stay valid until lw_cheevos_unload_game: the
+ * hash is read from it, maybe later. */
 void lw_cheevos_load_game(const char *path, const void *data, size_t size);
 /* The game is going (the HOME menu's Quit game): waits for the loader
  * thread if it is building its set (it cannot be interrupted), then
  * rc_client forgets the game; its unlocks still in flight are delivered.
  * The state goes back to the login's. Before lw_frontend_unload. */
 void lw_cheevos_unload_game(void);
+
+/* Achievements on or off (the Achievements screen, #80), while running:
+ * off unloads the game's achievements (unlocks in flight are still
+ * delivered) and keeps the login; on loads them again. On by default. */
+void lw_cheevos_set_enabled(bool on);
+
+/* Log out (#80): the game's achievements unloaded, rc_client forgets the
+ * user; the state becomes LOGGED_OUT. The platform deletes the stored
+ * token itself. */
+void lw_cheevos_logout(void);
 /* The game was reset (lw_frontend_reset): the achievements' conditions
  * start over, as the game does. */
 void lw_cheevos_reset(void);
 
+/* Why the last login failed. */
+enum lw_cheevos_login_error {
+	LW_CHEEVOS_LOGIN_OK,
+	LW_CHEEVOS_LOGIN_CREDENTIALS, /* wrong user or password, or the token refused */
+	LW_CHEEVOS_LOGIN_NO_ANSWER,   /* the server was not reached (or the network is down) */
+	LW_CHEEVOS_LOGIN_OTHER        /* anything else the server said */
+};
+
 /* For the HOME menu. */
 struct lw_cheevos_summary {
 	enum lw_cheevos_state state;
+	enum lw_cheevos_login_error login_error; /* when the login FAILED */
+	bool logged_in;
+	bool logging_in;          /* a login under way (state may say LOADING meanwhile) */
+	bool enabled;
 	char user[64];            /* display name, "" before the login */
+	unsigned points;          /* the user's (casual) */
 	unsigned unlocked, total; /* the game's, when ACTIVE */
 };
 void lw_cheevos_summary(struct lw_cheevos_summary *out);
+/* A login under way given up (the keyboard's HOME): logged out, its answer
+ * ignored. Nothing if no login is under way. */
+void lw_cheevos_cancel_login(void);
 
 /* After each retro_run: checks the achievements, then runs rc_client's
  * timers (rc_client_idle). Usually only memory reads and comparisons, but

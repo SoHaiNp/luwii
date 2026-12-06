@@ -85,6 +85,12 @@ bool lw_osd_update(uint32_t now_ms);
 /* A note is on screen. */
 bool lw_osd_showing(void);
 
+/* While a full-screen menu covers the game (the Wii's HOME menu): the note
+ * on screen keeps the time it has left, and shows again, for that time,
+ * after lw_osd_resume. No lw_osd_update between the two. */
+void lw_osd_pause(uint32_t now_ms);
+void lw_osd_resume(uint32_t now_ms);
+
 /* Where the current note goes on a screen of screen_w x screen_h pixels.
  * false if no note is showing or the screen is too small for one. */
 bool lw_osd_layout(int screen_w, int screen_h, struct lw_osd_box *box);

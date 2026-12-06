@@ -137,7 +137,7 @@ enum lw_list_action lw_game_list_input(struct lw_game_list *l, unsigned buttons,
 {
 	unsigned ev = lw_nav_poll(&l->nav, buttons, now_ms);
 
-	if (!l->count || !ev || ev == LW_NAV_BACK)
+	if (!l->count || !ev || (ev & LW_NAV_PRESSES && ev != LW_NAV_PICK))
 		return LW_LIST_NONE;
 	if (ev == LW_NAV_PICK)
 		return LW_LIST_PICKED;

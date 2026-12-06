@@ -418,9 +418,10 @@ def run_case(case, dol, runner, outdir):
     elif int(m2.group(1)) < FRAMES - 2:
         problems.append(f"only {m2.group(1)} refreshes for {FRAMES} frames")
     problems += audio_problems(log)
-    # No account on the card: achievements off, the network never started.
-    if "achievements off" not in log or "[net " in log:
-        problems.append("without an account: expected 'achievements off' and no network at all")
+    # No account on the card: not logged in, the network never started
+    # (#80: it waits for a login from the HOME menu).
+    if "not logged in (log in from the HOME menu" not in log or "[net " in log:
+        problems.append("without an account: expected 'not logged in' and no network at all")
 
     efb_path, tv_path = os.path.join(base, "shot.ppm"), os.path.join(base, "shot.ppm.tv.ppm")
     if not os.path.isfile(efb_path) or not os.path.isfile(tv_path):
@@ -1174,7 +1175,8 @@ def run_game_list(dol, outdir):
     base = list_card("counter.gb")
     dmg = next(c for c in CASES if c["name"] == "dmg-acid2")
     with open(os.path.join(base, "args.txt"), "w") as f:
-        f.write(f"--frames {LIST_SHOT_FRAMES} --test-list held-a,down,a "
+        # --no-achievements: no "Not logged in" popup over the game's picture.
+        f.write(f"--frames {LIST_SHOT_FRAMES} --test-list held-a,down,a --no-achievements "
                 f"--test-list-shot sd:/luwii/list.ppm --screenshot sd:/luwii/shot.ppm\n"
                 + " ".join(option_args(dmg["options"])) + "\n")
     proc, log = run_dolphin(dol)
@@ -1291,6 +1293,223 @@ def menu_shot_problems(shot, game, ref):
     return []
 
 
+# core/keyboard.c's first page, and where its cursor starts (on q).
+KEYBOARD_ROWS = ["1234567890", "qwertyuiop", "asdfghjkl-", "zxcvbnm_.@"]
+KEYBOARD_START = (1, 0)
+# The password typed on the Wii's keyboard: short (each key is a few moves).
+WII_PASSWORD = "wii-1"
+
+
+def keyboard_keys(text, at=KEYBOARD_START):
+    """The --test-menu words typing text (first page only) from at; returns
+    (words, where the cursor ends)."""
+    words = []
+    row, col = at
+    for ch in text:
+        r = next(i for i, keys in enumerate(KEYBOARD_ROWS) if ch in keys)
+        c = KEYBOARD_ROWS[r].index(ch)
+        words += ["down"] * max(r - row, 0) + ["up"] * max(row - r, 0)
+        words += ["right"] * max(c - col, 0) + ["left"] * max(col - c, 0)
+        words.append("a")
+        row, col = r, c
+    return words, (row, col)
+
+
+def ra_session(dol, args, account, settings=None, frames=ACH_FRAMES):
+    """A run of dmg-acid2 with the fake server: args (with {host}); account:
+    write the PC's account file; settings: settings.cfg's text. Returns
+    (proc, log, state, base)."""
+    dmg = next(c for c in CASES if c["name"] == "dmg-acid2")
+    state = cheevos_live.FakeRA(cheevos_live.rom_hash(cheevos_live.ROM))
+    state.password = WII_PASSWORD
+    server = ThreadingHTTPServer(("127.0.0.1", 0), cheevos_live.make_handler(state))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    host = "http://127.0.0.1:%d" % server.server_address[1]
+    base = fresh_card()
+    shutil.copy(cheevos_live.ROM, os.path.join(base, "roms"))
+    if account:
+        with open(os.path.join(base, "retroachievements.cfg"), "w") as f:
+            f.write("# LuWii: RetroAchievements login.\nuser=%s\ntoken=%s\n"
+                    % (cheevos_live.USER, cheevos_live.TOKEN))
+    if settings is not None:
+        with open(os.path.join(base, "settings.cfg"), "w") as f:
+            f.write(settings)
+    with open(os.path.join(base, "args.txt"), "w") as f:
+        f.write(f"--frames {frames} " + args.format(host=host) +
+                " sd:/luwii/roms/dmg-acid2.gb\n" + " ".join(option_args(dmg["options"])) + "\n")
+    try:
+        proc, log = run_dolphin(dol)
+    finally:
+        server.shutdown()
+    return proc, log, state, base
+
+
+def in_order(log, lines, what):
+    at = 0
+    for line in lines:
+        i = log.find(line, at)
+        if i < 0:
+            return [f"{what}: no '{line}' line in its place"]
+        at = i + len(line)
+    return []
+
+
+def secret_problems(log, base, what):
+    problems = []
+    texts = [log]
+    for root, _, files in os.walk(base):
+        for name in files:
+            if name.endswith((".txt", ".log")):
+                with open(os.path.join(root, name), errors="replace") as f:
+                    texts.append(f.read())
+    for secret in cheevos_live.SECRETS + [WII_PASSWORD]:
+        if any(secret in t for t in texts):
+            problems.append(f"{what}: a secret ({len(secret)} characters) shows in the log")
+    return problems
+
+
+def run_home_login(dol, outdir):
+    """#80: the login on the Wii's keyboard, log out, achievements off and
+    on, through the HOME menu (--test-menu) and the fake server."""
+    problems = []
+    plain = os.path.join(outdir, "dmg-acid2-efb.ppm")
+    if not os.path.isfile(plain):
+        return ["no dmg-acid2 framebuffer to compare with (the dmg-acid2 case runs first)"]
+
+    # 1. No account: Achievements, Log in; the user name, +; a wrong
+    # password, +; the right one, +; logged in: back (HOME), Resume. The
+    # game's achievements load then, and unlock.
+    user, at = keyboard_keys(cheevos_live.USER)
+    wrong, at = keyboard_keys("q", at)
+    right, at = keyboard_keys(WII_PASSWORD, at)
+    keys = (["down", "a", "down", "a"] + user + ["plus"] + wrong + ["plus"] + right +
+            ["plus", "home", "up", "a"])  # (after the login, the cursor on Log out)
+    proc, log, state, base = ra_session(
+        dol, "--test-menu " + ",".join(keys) + " --test-menu-shot sd:/luwii/menu.ppm "
+        "--ra-host {host} --log-level info,ra=debug", account=False)
+    with open(os.path.join(outdir, "home-login.log"), "w") as f:
+        f.write(log)
+    if proc.returncode != 0 or "timed out" in proc.stderr:
+        return [f"login: run-dolphin.sh failed ({proc.returncode}) or no exit"]
+    problems += in_order(log, [
+        "not logged in (log in from the HOME menu",
+        "[home] I Achievements screen opened", "[home] I login keyboard opened",
+        "[home] I logging in as tester from the keyboard",
+        "[home] I the keyboard's login failed: Wrong user name or password.",
+        "[home] I logging in as tester from the keyboard",
+        "token saved to", "[home] I logged in from the keyboard",
+        "[home] I HOME menu closed"], "login")
+    # The popup at the game's start (no account, achievements on); the
+    # menu's screens below are compared while it is up: it waits under them.
+    if "not logged in: this game's achievements wait for a login" not in log:
+        problems.append("login: no 'not logged in' popup at the game's start")
+    with state.lock:
+        logins = [(r.get("u"), r.get("p"), r.get("t")) for r, _ in state.requests
+                  if r.get("r") == "login2"]
+        granted = sorted(state.granted)
+    if logins != [("tester", "q", None), ("tester", WII_PASSWORD, None)]:
+        problems.append(f"login: the logins sent were not the two typed (got {len(logins)}, "
+                        f"users {[u for u, _, _ in logins]})")
+    if granted != sorted([cheevos_live.ACH_OK, cheevos_live.ACH_WIDE]):
+        problems.append(f"login: unlocks sent {granted} (the game's achievements did not load "
+                        "after the login?)")
+    account = os.path.join(base, "retroachievements.cfg")
+    if not os.path.isfile(account):
+        problems.append("login: no account file written")
+    else:
+        with open(account) as f:
+            text = f.read()
+        if f"user={cheevos_live.USER}\n" not in text or f"token={cheevos_live.TOKEN}\n" not in text:
+            problems.append("login: the account file has not the user and the token")
+        if WII_PASSWORD in text:
+            problems.append("login: the password was stored")
+    if os.path.exists(account + ".tmp"):
+        problems.append("login: the account file's temporary copy was left")
+    problems += secret_problems(log, base, "login")
+    for name, ref in (("keyboard-1", "keyboard-empty-640x480.ppm"),
+                      ("account-1", "account-dmg-acid2-640x480.ppm")):
+        shot = os.path.join(base, f"menu-{name}.ppm")
+        if not os.path.isfile(shot):
+            problems.append(f"login: no {name} screenshot")
+            continue
+        acid2.write_png(os.path.join(outdir, f"home-login-{name}.png"), acid2.read_ppm(shot))
+        problems += [f"login, {name}: " + p for p in
+                     menu_shot_problems(shot, plain, os.path.join(REPO, "tests", "osd", ref))]
+    for name in ("account-2",):  # for the eye: logged in
+        shot = os.path.join(base, f"menu-{name}.ppm")
+        if os.path.isfile(shot):
+            acid2.write_png(os.path.join(outdir, f"home-login-{name}.png"), acid2.read_ppm(shot))
+        else:
+            problems.append(f"login: no {name} screenshot")
+    # The wrong password's refusal is expected.
+    problems += ["login, unexpected: " + n for n in ours_noisy(log)
+                 if "login failed: Invalid User/Password" not in n]
+    problems += exit_problems(log, f"--frames {ACH_FRAMES} done")
+
+    # 2. The PC's account file: Achievements, Log out, then Achievements
+    # off (up, A); back, Resume. The file is deleted, the setting saved, and
+    # nothing goes to the server after the log out.
+    proc, log, state, base = ra_session(
+        dol, "--test-menu down,a,down,a,up,a,home,home --test-menu-frame 120 --ra-host {host}",
+        account=True)
+    with open(os.path.join(outdir, "home-logout.log"), "w") as f:
+        f.write(log)
+    if proc.returncode != 0 or "timed out" in proc.stderr:
+        return problems + [f"logout: run-dolphin.sh failed ({proc.returncode}) or no exit"]
+    problems += in_order(log, ["[home] I Achievements screen opened", "logging tester out",
+                               "logged out: ", "settings saved: achievements off",
+                               "[home] I achievements turned off", "[home] I HOME menu closed"],
+                         "logout")
+    if "not logged in: this game's achievements wait" in log:
+        problems.append("logout: the 'not logged in' popup with an account on the card")
+    after = log[log.find("logged out: "):]
+    if "logged out: " in log and re.search(r"\] [IW] (POST|GET) ", after):
+        problems.append("logout: a request went to the server after the log out")
+    for name in ("retroachievements.cfg", "retroachievements.cfg.tmp"):
+        if os.path.exists(os.path.join(base, name)):
+            problems.append(f"logout: {name} is still on the card")
+    settings = os.path.join(base, "settings.cfg")
+    if not os.path.isfile(settings) or "achievements=off\n" not in open(settings).read():
+        problems.append("logout: settings.cfg does not say achievements=off")
+    problems += secret_problems(log, base, "logout")
+    problems += ["logout, unexpected: " + n for n in ours_noisy(log)]
+    problems += exit_problems(log, f"--frames {ACH_FRAMES} done")
+
+    # 3. Off in settings.cfg, the account on the card: nothing goes to the
+    # server; turned on in the menu (Achievements, A), the game's
+    # achievements load with the account's token and unlock.
+    proc, log, state, base = ra_session(
+        dol, "--test-menu down,a,a,home,home --ra-host {host}", account=True,
+        settings="# LuWii settings\nachievements=off\n")
+    with open(os.path.join(outdir, "home-turn-on.log"), "w") as f:
+        f.write(log)
+    if proc.returncode != 0 or "timed out" in proc.stderr:
+        return problems + [f"turn on: run-dolphin.sh failed ({proc.returncode}) or no exit"]
+    problems += in_order(log, ["achievements off", "settings saved: achievements on",
+                               "[home] I achievements turned on", "[home] I HOME menu closed"],
+                         "turn on")
+    if "not logged in: this game's achievements wait" in log:
+        problems.append("turn on: the 'not logged in' popup with achievements off")
+    before = log[:log.find("settings saved: achievements on")]
+    if re.search(r"\] [IW] (POST|GET) ", before):
+        problems.append("turn on: a request went to the server while achievements were off")
+    with state.lock:
+        granted = sorted(state.granted)
+    if granted != sorted([cheevos_live.ACH_OK, cheevos_live.ACH_WIDE]):
+        problems.append(f"turn on: unlocks sent {granted}")
+    if "achievements=on\n" not in open(os.path.join(base, "settings.cfg")).read():
+        problems.append("turn on: settings.cfg does not say achievements=on")
+    problems += secret_problems(log, base, "turn on")
+    problems += ["turn on, unexpected: " + n for n in ours_noisy(log)]
+    problems += exit_problems(log, f"--frames {ACH_FRAMES} done")
+    return problems or ("the login on the Wii's keyboard: a wrong password refused, the right "
+                        "one logs in, the token saved (not the password, never in the log), the "
+                        "game's achievements loaded then and unlocked; the keyboard and the "
+                        "Achievements screen as test_menu draws them; log out deletes the "
+                        "account file and nothing more is sent; off is saved, and nothing is "
+                        "sent while off; turned on in the menu, the achievements start")
+
+
 def run_home_menu(dol, outdir):
     dmg = next(c for c in CASES if c["name"] == "dmg-acid2")
     plain = os.path.join(outdir, "dmg-acid2-efb.ppm")
@@ -1301,7 +1520,8 @@ def run_home_menu(dol, outdir):
     # game, then the game as without the menu.
     base = list_card(None)
     with open(os.path.join(base, "args.txt"), "w") as f:
-        f.write(f"--frames {MENU_FRAMES} --test-menu down,up,home "
+        # --no-achievements: no "Not logged in" popup over the game's picture.
+        f.write(f"--frames {MENU_FRAMES} --test-menu down,up,home --no-achievements "
                 f"--test-menu-shot sd:/luwii/menu.ppm --screenshot sd:/luwii/shot.ppm "
                 "sd:/luwii/roms/dmg-acid2.gb\n" + " ".join(option_args(dmg["options"])) + "\n")
     proc, log = run_dolphin(dol)
@@ -1351,11 +1571,18 @@ def run_home_menu(dol, outdir):
         return problems
 
     # 2. Reset (down, down, A) in the counter ROM: it boots a second time,
-    # counting it in its save, written at exit.
+    # counting it in its save, written at exit; its clock (a .rtc set 1000
+    # days back, big-endian as the Wii writes it) is kept, not started over
+    # (Gambatte's own reset zeroes it: found on a real Wii, #80).
     base = fresh_card()
     with open(os.path.join(base, "roms", "counter.gb"), "wb") as f:
         f.write(battery_rom.make_rom())
     srm = os.path.join(base, "saves", "counter.srm")
+    rtc = os.path.join(base, "saves", "counter.rtc")
+    old_clock = int(time.time()) - 1000 * 86400
+    os.makedirs(os.path.dirname(rtc), exist_ok=True)
+    with open(rtc, "wb") as f:
+        f.write(struct.pack(">Q", old_clock))
     with open(os.path.join(base, "args.txt"), "w") as f:
         f.write(f"--frames {MENU_FRAMES} --test-menu down,down,a\n")
     proc, log = run_dolphin(dol)
@@ -1369,6 +1596,10 @@ def run_home_menu(dol, outdir):
     if count != 2:
         problems.append(f"after a Reset, counter.srm holds {count}, expected 2 (two boots; a "
                         "run without the Reset counts 1, see the battery case)")
+    clock = struct.unpack(">Q", open(rtc, "rb").read())[0] if os.path.isfile(rtc) else None
+    if clock != old_clock:
+        problems.append(f"after a Reset, counter.rtc holds {clock}, not the {old_clock} set "
+                        "before: the Reset moved the game's clock")
     problems += ["unexpected: " + n for n in ours_noisy(log)]
     problems += exit_problems(log, f"--frames {MENU_FRAMES} done")
     if problems:
@@ -1532,6 +1763,8 @@ def main():
     ap.add_argument("--dol", required=True, help="build/wii/luwii-gambatte.dol")
     ap.add_argument("--runner", required=True, help="build/linux/luwii-headless-gambatte")
     ap.add_argument("--out", required=True, help="folder for logs and pictures")
+    ap.add_argument("--only", help="these cases only, comma-separated (while working on one; "
+                    "the menu cases need dmg-acid2's picture: name it too)")
     opts = ap.parse_args()
     if shutil.which("flatpak") is None or subprocess.run(
             ["flatpak", "info", APP], capture_output=True).returncode != 0:
@@ -1550,7 +1783,15 @@ def main():
              ("overlay", run_overlay), ("null-read", run_null_read),
              ("big-set", run_big_set), ("big-set-inline", run_big_set_inline),
              ("slow-set", run_slow_set), ("game-list", run_game_list),
-             ("home-menu", run_home_menu)]
+             ("home-menu", run_home_menu),
+             ("home-login", run_home_login)]
+    if opts.only:
+        only = opts.only.split(",")
+        unknown = [n for n in only if n not in [name for name, _ in runs]]
+        if unknown:
+            print(f"dolphin: no case {', '.join(unknown)}")
+            return 1
+        runs = [(name, run) for name, run in runs if name in only]
     results = []
     for name, run in runs:
         RUN_ACCESSES["problems"].clear()

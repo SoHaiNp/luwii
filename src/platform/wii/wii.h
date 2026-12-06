@@ -9,6 +9,7 @@
 #include <gctypes.h>
 
 #include "core/battery.h"
+#include "core/cheevos.h"
 #include "core/frontend.h"
 #include "core/log.h"
 #include "core/menu.h"
@@ -111,7 +112,7 @@ bool lw_wii_input_home(void);
 /* Which ("HOME on Wii Remote 1", ...), or NULL. */
 const char *lw_wii_input_home_reason(void);
 /* The buttons held at the last poll as core/nav.h's: directions (D-pad or
- * a stick), A (PICK), B or HOME (BACK). */
+ * a stick), A (PICK), B (BACK), HOME, + (PLUS), - (MINUS): core/nav.h. */
 unsigned lw_wii_input_nav(void);
 /* When the HOME menu closes: the buttons held now (the A that chose
  * Resume) are not the game's until released. */
@@ -165,17 +166,45 @@ void lw_wii_save_test_slow(unsigned ms);
 
 /* ---- ra.c ------------------------------------------------------------- */
 
-/* RetroAchievements with the account file base/retroachievements.cfg
- * (copied from the PC; see main.c): starts the network worker and logs in.
- * host: NULL for retroachievements.org. false (logged) without the file or
- * if anything fails: the game runs without achievements. */
+/* RetroAchievements: with the account file base/retroachievements.cfg
+ * (see ra.c), starts the network worker and logs in with its token;
+ * without it, achievements wait for a login from the HOME menu (#80), and
+ * the network waits for it too. host: NULL
+ * for retroachievements.org. false (logged) if anything fails: the game
+ * runs without achievements. */
 bool lw_wii_ra_start(const char *base, const char *host);
+bool lw_wii_ra_started(void);
+/* The network worker was started (with an account, or for a login). */
+bool lw_wii_ra_network_started(void);
+/* A login with the password (the keyboard, #80), the network started for
+ * it if it was not: the token is saved to the account file when it
+ * succeeds (lw_wii_ra_token_saved). The password is not kept: wipe it
+ * after the call. false if not started (or the network worker cannot). */
+bool lw_wii_ra_login(const char *user, const char *password);
+bool lw_wii_ra_token_saved(void);
+/* Log out: the account file deleted. false if it could not be (logged). */
+bool lw_wii_ra_logout(void);
+/* After a game's achievements were asked for: with achievements on and
+ * nobody logged in, a popup saying so (Luiz, 07-12-2026). */
+void lw_wii_ra_game_started(void);
+/* The last account's user name ("" for none), kept after a log out. */
+const char *lw_wii_ra_last_user(void);
+/* The network is up. */
+bool lw_wii_ra_online(void);
 /* Waits up to flush_ms for requests in flight (an unlock just earned),
  * then stops the worker and the achievements. Nothing if not started. */
 void lw_wii_ra_stop(unsigned flush_ms);
 /* --test-set-inline: no loader thread, the game's achievement set is built
  * on the game's thread (the negative control of #87). Before start. */
 void lw_wii_ra_test_inline(void);
+
+/* ---- settings.c ------------------------------------------------------- */
+
+struct lw_settings;
+/* base/settings.cfg over the defaults (core/settings.h); none: the defaults. */
+void lw_wii_settings_load(const char *base, struct lw_settings *s);
+/* false (logged) if it could not be written. */
+bool lw_wii_settings_save(const char *base, const struct lw_settings *s);
 
 /* ---- list.c ----------------------------------------------------------- */
 
@@ -216,22 +245,39 @@ enum lw_wii_home {
 	LW_WII_HOME_STOP,  /* the console's Reset or Power: the program ends */
 	LW_WII_HOME_FAILED /* logged; the game resumes */
 };
+/* The achievements as the HOME menu shows them. */
+struct lw_wii_account {
+	bool available; /* not turned off for the run (--no-achievements) */
+	bool on;        /* the setting (settings.cfg) */
+	bool started;   /* the network worker and rc_client run (lw_wii_ra_start) */
+	bool online;    /* the network is up */
+	struct lw_cheevos_summary sum; /* when started */
+};
 /* While the menu is open, each refresh, for the work that goes on with the
  * game paused (achievements' timers and answers, the battery save, the
- * log). */
+ * log); and the achievements' state and setting. */
 struct lw_wii_home_hooks {
 	bool (*stop)(void); /* the console's Reset or Power */
 	void (*tick)(void);
+	void (*account)(struct lw_wii_account *out);
+	/* Achievements turned on or off on the Achievements screen: saved to
+	 * settings.cfg and applied to the game (on: started if they were not,
+	 * and the game's achievements loaded). false if the setting could not
+	 * be saved (it still applies to this run). */
+	bool (*set_achievements)(bool on);
 };
-/* The HOME menu over the paused game until resumed or an item chosen:
- * game: its file name; status: the Achievements item's lines (may be
- * NULL). test_keys (--test-menu, else NULL): core/test_keys.h's script,
- * nothing chosen in 600 refreshes then resumes (logged as a failure);
- * test_shot (or NULL): the screen at the 10th refresh; with test_keys, no
- * clock (the screen is the same at every run). The game's sound is
- * paused before and its last picture stays under the menu. */
-enum lw_wii_home lw_wii_home_menu(const char *game, const struct lw_menu_status *status,
-                                  const struct lw_wii_home_hooks *hooks, const char *test_keys,
-                                  const char *test_shot);
+/* The HOME menu over the paused game until resumed or an item chosen; its
+ * Achievements item opens the Achievements screen (#80: on/off, log in on
+ * the on-screen keyboard, log out). game: its file name. test_keys
+ * (--test-menu, else NULL): core/test_keys.h's script, through every
+ * screen (it waits while a login is under way); nothing chosen in
+ * TEST_LIMIT refreshes then resumes (logged as a failure). test_shot (or
+ * NULL): the menu's screen at its 10th refresh, and FILE-account-N.ppm
+ * and FILE-keyboard-N.ppm (FILE: test_shot without .ppm; N from 1, up to
+ * 4) each time those screens show; with test_keys, no clock and a steady cursor (the screens are the
+ * same at every run). The game's sound is paused before and its last
+ * picture stays under the menu. */
+enum lw_wii_home lw_wii_home_menu(const char *game, const struct lw_wii_home_hooks *hooks,
+                                  const char *test_keys, const char *test_shot);
 
 #endif

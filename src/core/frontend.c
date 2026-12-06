@@ -472,10 +472,34 @@ const struct retro_memory_map *lw_frontend_memory_map(void)
 	return fe.memory_map.num_descriptors ? &fe.memory_map : NULL;
 }
 
+/* The cartridge's clock (RETRO_MEMORY_RTC) is kept across a reset, as a
+ * real cartridge's battery keeps it: Gambatte's retro_reset starts it over
+ * from zero (setInitState sets its base to now), which set a game's clock
+ * back by everything it had counted (Pokemon Gold on a real Wii, #80). The
+ * core's RTC memory is its live clock base, so writing it back is enough. */
+#define RTC_KEEP_MAX 64
+
 void lw_frontend_reset(void)
 {
-	if (fe.loaded)
-		retro_reset();
+	unsigned char rtc[RTC_KEEP_MAX];
+	void *live;
+	size_t size;
+
+	if (!fe.loaded)
+		return;
+	live = retro_get_memory_data(RETRO_MEMORY_RTC);
+	size = retro_get_memory_size(RETRO_MEMORY_RTC);
+	if (!live || size > sizeof rtc)
+		size = 0;
+	if (size)
+		memcpy(rtc, live, size);
+	retro_reset();
+	live = retro_get_memory_data(RETRO_MEMORY_RTC);
+	if (size && live && retro_get_memory_size(RETRO_MEMORY_RTC) == size &&
+	    memcmp(live, rtc, size) != 0) {
+		memcpy(live, rtc, size);
+		LW_LOGI(MOD, "the cartridge's clock kept across the reset");
+	}
 }
 
 void lw_frontend_unload(void)

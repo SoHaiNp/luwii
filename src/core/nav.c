@@ -31,10 +31,15 @@ unsigned lw_nav_poll(struct lw_nav *n, unsigned buttons, uint32_t now_ms)
 	}
 	if (!(buttons & n->repeat_move))
 		n->repeat_move = 0;
-	if (pressed & LW_NAV_PICK)
-		return LW_NAV_PICK;
-	if (pressed & LW_NAV_BACK)
-		return LW_NAV_BACK;
+	if (pressed & LW_NAV_PRESSES) {
+		static const unsigned order[] = { LW_NAV_PICK, LW_NAV_BACK, LW_NAV_HOME, LW_NAV_PLUS,
+		                                  LW_NAV_MINUS, LW_NAV_L,    LW_NAV_R,    LW_NAV_X };
+		size_t i;
+
+		for (i = 0; i < sizeof order / sizeof order[0]; i++)
+			if (pressed & order[i])
+				return order[i];
+	}
 	if (pressed & LW_NAV_MOVES) {
 		n->repeat_move = first_move(pressed & LW_NAV_MOVES);
 		n->repeat_at = now_ms + LW_NAV_REPEAT_DELAY_MS;

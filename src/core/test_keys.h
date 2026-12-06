@@ -4,7 +4,7 @@
  * one for each time the screen shows (the game list after a "Quit game":
  * "a|down,a").
  *
- * Words: up, down, left, right, a (PICK), b (BACK) and home
+ * Words: up, down, left, right, a (PICK), b (BACK), plus, minus, l, r, x and home
  * (LW_TEST_KEY_HOME: the platform presses its HOME button, as a player
  * would: in a menu that is BACK, in the game list the way out). A first
  * "held-a" holds A from the first refresh (as the A that started the
@@ -22,10 +22,10 @@
 #include <stdbool.h>
 #include <stddef.h>
 
-#define LW_TEST_KEYS_MAX 32
+#define LW_TEST_KEYS_MAX 128
 #define LW_TEST_KEYS_START 20
 #define LW_TEST_KEYS_HOLD 4
-#define LW_TEST_KEY_HOME (1u << 8) /* beside core/nav.h's buttons */
+#define LW_TEST_KEY_HOME (1u << 15) /* beside core/nav.h's buttons */
 
 struct lw_test_keys {
 	unsigned keys[LW_TEST_KEYS_MAX];

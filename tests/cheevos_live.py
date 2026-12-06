@@ -187,6 +187,8 @@ class FakeRA:
         # the current game).
         self.award_delay = 0.0
         self.award_remaining = 1
+        # tests/dolphin.py's login on the Wii's keyboard: a shorter one.
+        self.password = PASSWORD
 
     def reset(self, award_failures=0, many=False, big=False):
         with self.lock:
@@ -200,7 +202,7 @@ class FakeRA:
         r = form.get("r", "")
         with self.lock:
             if r == "login2":
-                ok = form.get("u") == USER and (form.get("p") == PASSWORD or form.get("t") == TOKEN)
+                ok = form.get("u") == USER and (form.get("p") == self.password or form.get("t") == TOKEN)
                 if not ok:
                     return 401, {"Success": False, "Error": "Invalid User/Password combination.",
                                  "Code": "invalid_credentials", "Status": 401}

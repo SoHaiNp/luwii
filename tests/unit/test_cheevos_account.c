@@ -60,6 +60,22 @@ int main(void)
 	long_token[sizeof long_token - 1] = '\0';
 	CHECK(!parse(long_token) && all_zero(token, sizeof token));
 
+	/* Written, then read back; refused with a line break or an empty value. */
+	{
+		char text[LW_CHEEVOS_USER_MAX + LW_CHEEVOS_TOKEN_MAX + 128];
+		size_t n = lw_cheevos_format_account(text, sizeof text, "LuWiiDev", "tok123");
+
+		CHECK(n == strlen(text) && n > 0);
+		CHECK(strstr(text, "\nuser=LuWiiDev\ntoken=tok123\n") != NULL);
+		CHECK(parse(text) && strcmp(user, "LuWiiDev") == 0 && strcmp(token, "tok123") == 0);
+		CHECK(lw_cheevos_format_account(text, sizeof text, "a\nb", "t") == 0 && !text[0]);
+		CHECK(lw_cheevos_format_account(text, sizeof text, "a", "t\r") == 0);
+		CHECK(lw_cheevos_format_account(text, sizeof text, "", "t") == 0);
+		CHECK(lw_cheevos_format_account(text, sizeof text, "a", "") == 0);
+		CHECK(lw_cheevos_format_account(text, 20, "LuWiiDev", "tok123") == 0 &&
+		      all_zero(text, 20));
+	}
+
 	if (failures) {
 		printf("FAIL cheevos_account: %d checks failed\n", failures);
 		return 1;

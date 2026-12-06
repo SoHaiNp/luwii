@@ -40,6 +40,7 @@ struct call {
 	 * as server_call returns): url, then post data, then content type,
 	 * each NUL-terminated. */
 	char *copy;
+	size_t copy_len; /* wiped before it is freed: it holds the token, or a password */
 	bool has_post, has_type;
 	bool set; /* asks for a game's achievement set */
 	bool award; /* an unlock: see without_remaining */
@@ -50,8 +51,16 @@ static struct {
 	struct lw_cheevos_hooks hooks;
 	struct lw_http_queue *http;
 	enum lw_cheevos_state state;
-	enum lw_cheevos_state login; /* LOGGING_IN, LOGGED_IN or FAILED: the state without a game */
+	enum lw_cheevos_state login; /* LOGGED_OUT, LOGGING_IN, LOGGED_IN or FAILED: the state without a game */
+	enum lw_cheevos_login_error login_error;
 	bool password_login;
+	bool disabled; /* lw_cheevos_set_enabled(false) */
+	/* The game lw_cheevos_load_game was given (until lw_cheevos_unload_game),
+	 * and whether rc_client was asked to load it. */
+	bool wanted, load_started;
+	char game_path[512];
+	const void *game_data;
+	size_t game_size;
 	bool memory_ready;
 	uint32_t memory_console; /* the system the map was built for; 0: none */
 	bool offline; /* an unlock failed and waits for a retry */
@@ -184,9 +193,17 @@ static uint32_t RC_CCONV read_memory(uint32_t address, uint8_t *buffer, uint32_t
 	return rc_libretro_memory_read(&ra.memory, address, buffer, num_bytes);
 }
 
+/* A request's copy, wiped, then freed. */
+static void free_copy(char *copy, size_t len)
+{
+	if (copy)
+		lw_http_wipe(copy, len);
+	free(copy);
+}
+
 static void free_call(struct call *c)
 {
-	free(c->copy);
+	free_copy(c->copy, c->copy_len);
 	c->copy = NULL;
 	c->state = CALL_FREE;
 }
@@ -381,6 +398,7 @@ static bool keep_for_later(struct call *c, const rc_api_request_t *request)
 	c->copy = malloc(lu + lp + lt);
 	if (!c->copy)
 		return false;
+	c->copy_len = lu + lp + lt;
 	memcpy(c->copy, request->url, lu);
 	if (lp)
 		memcpy(c->copy + lu, request->post_data, lp);
@@ -507,27 +525,55 @@ static void RC_CCONV event_handler(const rc_client_event_t *event, rc_client_t *
 	}
 }
 
+static void start_load(void);
+
 static void RC_CCONV login_done(int result, const char *error, rc_client_t *client, void *userdata)
 {
 	const rc_client_user_t *user = rc_client_get_user_info(client);
+	/* A password login's outcome is shown by who asked for it (the Wii's
+	 * keyboard, the PC's --ra-login): logged only, no popup. */
+	bool by_password = ra.password_login;
 	char screen[64];
 
 	(void)userdata;
+	if (result == RC_ABORTED) { /* lw_cheevos_logout during the login */
+		LW_LOGD(MOD, "login aborted");
+		return;
+	}
 	if (result != RC_OK || !user) {
 		ra.state = ra.login = LW_CHEEVOS_FAILED;
-		note(LW_CHEEVOS_NOTE_PROBLEM, "Login failed (see the log)",
-		     "RetroAchievements login failed: %s", error ? error : rc_error_str(result));
+		ra.login_error = result == RC_INVALID_CREDENTIALS || result == RC_EXPIRED_TOKEN ||
+		                         result == RC_ACCESS_DENIED
+		                         ? LW_CHEEVOS_LOGIN_CREDENTIALS
+		                         : result == RC_NO_RESPONSE ? LW_CHEEVOS_LOGIN_NO_ANSWER
+		                                                    : LW_CHEEVOS_LOGIN_OTHER;
+		ra.password_login = false;
+		if (by_password)
+			LW_LOGW(MOD, "RetroAchievements login failed: %s",
+			        error ? error : rc_error_str(result));
+		else
+			note(LW_CHEEVOS_NOTE_PROBLEM, "Login failed (see the log)",
+			     "RetroAchievements login failed: %s", error ? error : rc_error_str(result));
 		return;
 	}
 	ra.login = LW_CHEEVOS_LOGGED_IN;
-	if (ra.state == LW_CHEEVOS_LOGGING_IN)
+	ra.login_error = LW_CHEEVOS_LOGIN_OK;
+	if (ra.state == LW_CHEEVOS_LOGGING_IN || ra.state == LW_CHEEVOS_FAILED ||
+	    ra.state == LW_CHEEVOS_LOGGED_OUT)
 		ra.state = LW_CHEEVOS_LOGGED_IN;
 	snprintf(screen, sizeof screen, "Logged in as %s", user->display_name);
-	note(LW_CHEEVOS_NOTE_INFO, screen, "Logged in as %s (%u points, casual)", user->display_name,
-	     (unsigned)user->score_softcore);
+	if (by_password)
+		LW_LOGI(MOD, "Logged in as %s (%u points, casual)", user->display_name,
+		        (unsigned)user->score_softcore);
+	else
+		note(LW_CHEEVOS_NOTE_INFO, screen, "Logged in as %s (%u points, casual)",
+		     user->display_name, (unsigned)user->score_softcore);
 	if (ra.password_login && ra.hooks.save_token)
 		ra.hooks.save_token(ra.hooks.user, user->username, user->token);
 	ra.password_login = false;
+	/* A game that waited for this login (none at first, or a failed one). */
+	if (ra.wanted && !ra.load_started && !ra.disabled)
+		start_load();
 }
 
 /* From either thread (the loader's, if building the set fails): kept for
@@ -558,6 +604,8 @@ static void finish_load(int result, const char *error)
 		LW_LOGD(MOD, "the game's loading was cancelled");
 		return;
 	}
+	if (result != RC_OK && result != RC_NO_GAME_LOADED)
+		ra.load_started = false; /* the next successful login tries again */
 	if (result == RC_NO_GAME_LOADED || (result == RC_OK && game && game->id == 0)) {
 		ra.state = LW_CHEEVOS_NO_GAME;
 		note(LW_CHEEVOS_NOTE_PROBLEM, "No achievements for this game",
@@ -604,6 +652,7 @@ bool lw_cheevos_init(const char *host, const struct lw_cheevos_hooks *hooks)
 	}
 	if (hooks)
 		ra.hooks = *hooks;
+	ra.state = ra.login = LW_CHEEVOS_LOGGED_OUT; /* until a login starts */
 	/* rc_client's messages carry no level. With debug on for "ra", all of
 	 * them, as 'D'; otherwise only its warnings and errors, as 'W' (its
 	 * info lines are steps of its own work: our own lines say what
@@ -685,6 +734,7 @@ void lw_cheevos_login_token(const char *username, const char *token)
 	if (!ra.client)
 		return;
 	ra.state = ra.login = LW_CHEEVOS_LOGGING_IN;
+	ra.login_error = LW_CHEEVOS_LOGIN_OK;
 	ra.password_login = false;
 	LW_LOGI(MOD, "logging in as %s (stored token)", username);
 	rc_client_begin_login_with_token(ra.client, username, token, login_done, NULL);
@@ -695,24 +745,44 @@ void lw_cheevos_login_password(const char *username, const char *password)
 	if (!ra.client)
 		return;
 	ra.state = ra.login = LW_CHEEVOS_LOGGING_IN;
+	ra.login_error = LW_CHEEVOS_LOGIN_OK;
 	ra.password_login = true;
 	LW_LOGI(MOD, "logging in as %s (password)", username);
 	rc_client_begin_login_with_password(ra.client, username, password, login_done, NULL);
 }
 
-void lw_cheevos_load_game(const char *path, const void *data, size_t size)
+static void start_load(void)
 {
-	if (!ra.client || ra.login == LW_CHEEVOS_FAILED)
-		return;
+	ra.load_started = true;
 	ra.state = LW_CHEEVOS_LOADING;
 	ra.cancelled_load = false; /* the last game's cancellation, if never reported */
 	ra.memory_console = 0; /* rebuilt for the new game */
 	ra.memory_ready = false;
-	rc_client_begin_identify_and_load_game(ra.client, RC_CONSOLE_UNKNOWN, path,
-	                                       (const uint8_t *)data, size, load_done, NULL);
+	rc_client_begin_identify_and_load_game(ra.client, RC_CONSOLE_UNKNOWN, ra.game_path,
+	                                       (const uint8_t *)ra.game_data, ra.game_size,
+	                                       load_done, NULL);
 }
 
-void lw_cheevos_unload_game(void)
+void lw_cheevos_load_game(const char *path, const void *data, size_t size)
+{
+	if (!ra.client)
+		return;
+	ra.wanted = true;
+	ra.load_started = false;
+	snprintf(ra.game_path, sizeof ra.game_path, "%s", path ? path : "");
+	ra.game_data = data;
+	ra.game_size = size;
+	if (ra.disabled)
+		return;
+	if (ra.login == LW_CHEEVOS_LOGGED_OUT || ra.login == LW_CHEEVOS_FAILED) {
+		LW_LOGD(MOD, "the game's achievements wait for a login");
+		return;
+	}
+	start_load();
+}
+
+/* rc_client forgets the game (see lw_cheevos_unload_game); wanted stays. */
+static void unload(void)
 {
 	int loader;
 
@@ -740,8 +810,60 @@ void lw_cheevos_unload_game(void)
 	unlock();
 	ra.memory_console = 0;
 	ra.memory_ready = false;
+	ra.load_started = false;
 	ra.state = ra.login;
+}
+
+void lw_cheevos_unload_game(void)
+{
+	if (!ra.client)
+		return;
+	unload();
+	ra.wanted = false;
+	ra.game_data = NULL;
 	LW_LOGI(MOD, "game unloaded");
+}
+
+void lw_cheevos_set_enabled(bool on)
+{
+	if (!ra.client || ra.disabled == !on)
+		return;
+	ra.disabled = !on;
+	if (!on) {
+		unload();
+		LW_LOGI(MOD, "achievements turned off");
+		return;
+	}
+	LW_LOGI(MOD, "achievements turned on");
+	if (ra.wanted && ra.login == LW_CHEEVOS_LOGGED_IN)
+		start_load();
+}
+
+void lw_cheevos_logout(void)
+{
+	const rc_client_user_t *user;
+
+	if (!ra.client)
+		return;
+	user = rc_client_get_user_info(ra.client);
+	LW_LOGI(MOD, "logging %s out", user && user->display_name ? user->display_name : "the user");
+	unload();
+	rc_client_logout(ra.client);
+	ra.password_login = false;
+	ra.login_error = LW_CHEEVOS_LOGIN_OK;
+	ra.state = ra.login = LW_CHEEVOS_LOGGED_OUT;
+}
+
+void lw_cheevos_cancel_login(void)
+{
+	if (!ra.client || ra.login != LW_CHEEVOS_LOGGING_IN)
+		return;
+	LW_LOGI(MOD, "login cancelled");
+	unload();
+	rc_client_logout(ra.client); /* the answer comes as RC_ABORTED */
+	ra.password_login = false;
+	ra.login_error = LW_CHEEVOS_LOGIN_OK;
+	ra.state = ra.login = LW_CHEEVOS_LOGGED_OUT;
 }
 
 void lw_cheevos_reset(void)
@@ -758,9 +880,15 @@ void lw_cheevos_summary(struct lw_cheevos_summary *out)
 	out->state = ra.client ? ra.state : LW_CHEEVOS_OFF;
 	if (!ra.client)
 		return;
+	out->enabled = !ra.disabled;
+	out->logged_in = ra.login == LW_CHEEVOS_LOGGED_IN;
+	out->logging_in = ra.login == LW_CHEEVOS_LOGGING_IN; /* state may say LOADING meanwhile */
+	out->login_error = ra.state == LW_CHEEVOS_FAILED ? ra.login_error : LW_CHEEVOS_LOGIN_OK;
 	user = rc_client_get_user_info(ra.client);
 	if (user && user->display_name)
 		snprintf(out->user, sizeof out->user, "%s", user->display_name);
+	if (user)
+		out->points = user->score_softcore;
 	if (ra.state == LW_CHEEVOS_ACTIVE) {
 		rc_client_user_game_summary_t summary;
 
@@ -837,12 +965,14 @@ void lw_cheevos_poll(void)
 		lw_http_queue_poll(ra.http);
 		while (lw_http_queue_room(ra.http) > 0) {
 			char *copy = NULL;
+			size_t copy_len = 0;
 			const char *post, *type;
 
 			lock();
 			c = oldest_waiting();
 			if (c) {
 				copy = c->copy;
+				copy_len = c->copy_len;
 				c->copy = NULL;
 				c->state = CALL_SENT; /* submit says which */
 			}
@@ -852,7 +982,7 @@ void lw_cheevos_poll(void)
 			post = c->has_post ? copy + strlen(copy) + 1 : NULL;
 			type = c->has_type ? (post ? post : copy) + strlen(post ? post : copy) + 1 : NULL;
 			submit(c, copy, post, type);
-			free(copy);
+			free_copy(copy, copy_len);
 		}
 	}
 	closed = !ra.http || lw_http_queue_is_closed(ra.http);
@@ -862,7 +992,7 @@ void lw_cheevos_poll(void)
 		c = &ra.calls[i];
 		lock();
 		if (c->state == CALL_WAITING && closed) {
-			free(c->copy);
+			free_copy(c->copy, c->copy_len);
 			c->copy = NULL;
 			c->state = CALL_FAILED;
 		}

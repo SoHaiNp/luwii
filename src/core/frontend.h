@@ -92,8 +92,8 @@ void lw_frontend_av_info(struct lw_av_info *out);
  * a successful load it is known before the first frame. */
 enum lw_pixel_format lw_frontend_pixel_format(void);
 void lw_frontend_run_frame(void);
-/* The game restarts, as the console's reset button would (the battery save
- * kept). */
+/* The game restarts, as the console's reset button would: the battery save
+ * and the cartridge's clock kept (Gambatte's own reset zeroes the clock). */
 void lw_frontend_reset(void);
 /* Core memory (RETRO_MEMORY_SAVE_RAM, RETRO_MEMORY_SYSTEM_RAM, ...), for
  * rcheevos. NULL with *size 0 if the core does not expose it. */

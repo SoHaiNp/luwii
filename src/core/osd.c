@@ -219,6 +219,18 @@ bool lw_osd_showing(void)
 	return osd.showing;
 }
 
+static uint32_t paused_at;
+
+void lw_osd_pause(uint32_t now_ms)
+{
+	paused_at = now_ms;
+}
+
+void lw_osd_resume(uint32_t now_ms)
+{
+	osd.shown_at += now_ms - paused_at; /* the time paused does not count */
+}
+
 /* The scale for a screen: whole steps of 640x480, at least 1. */
 static int scale_for(int screen_w, int screen_h)
 {
