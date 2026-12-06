@@ -49,7 +49,7 @@ jobs:
         with:
           submodules: recursive
       - name: Install SDL2
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libsdl2-dev
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libsdl2-dev zlib1g-dev
       - name: Build the Gambatte core for Linux
         run: tools/build-core.sh gambatte linux
       - name: Build the headless runner and the SDL2 program
@@ -76,7 +76,7 @@ jobs:
         with:
           submodules: recursive
       - name: Install SDL2
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libsdl2-dev
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libsdl2-dev zlib1g-dev
       - name: Build the core and the programs with ASan and UBSan
         run: make SANITIZE=1
       - name: Test with the sanitizers on

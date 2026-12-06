@@ -78,9 +78,13 @@ and the acid2 references:
     the next game picked runs, its achievements loaded with the same login
     (the fake server).
   - games in .zip files (#81), through the game list: a zip with no game
-    in it, picked, says so (in plain words, in the log) and the list comes
-    back; then dmg-acid2 zipped (deflate, a readme first in the zip) is
-    picked and runs, its framebuffer the same as the dmg-acid2 case's.
+    in it, picked, says so on the error screen (waiting as for a player,
+    --test-error-home: closed by a HOME still held when the list comes
+    back, which must not leave the list) and the list comes back, on the
+    last game that loaded (the broken zip is not remembered); then
+    dmg-acid2 zipped (deflate, a readme first in the zip) is picked and
+    runs, drawn by the GPU again after the error's text screen, its
+    framebuffer the same as the dmg-acid2 case's, and is remembered.
 
 Every run, any case: Dolphin's log must have no invalid memory access by
 the program ("Invalid read from ...", logged instead of a dialog: see
@@ -1274,10 +1278,13 @@ def run_game_list(dol, outdir):
 
 def run_zip_game(dol, outdir):
     # Three games, sorted: Broken.zip (a readme, no game), cgb-acid2.gbc,
-    # dmg-acid2.zip. The list starts on Broken.zip: A picks it, the error,
-    # the list again (on Broken.zip, the last pick), down, down, A:
-    # dmg-acid2.zip, run with the dmg-acid2 case's options.
-    base = fresh_card()
+    # dmg-acid2.zip. The list starts on cgb-acid2.gbc (last-game.dat): up,
+    # A picks Broken.zip; the error screen, closed by HOME; the list again,
+    # still on cgb-acid2.gbc; down, A: dmg-acid2.zip, run with the
+    # dmg-acid2 case's options.
+    base = list_card("cgb-acid2.gbc")
+    for name in os.listdir(os.path.join(base, "roms")):
+        os.remove(os.path.join(base, "roms", name))
     roms = os.path.join(base, "roms")
     with zipfile.ZipFile(os.path.join(roms, "Broken.zip"), "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr("readme.txt", "No game in this zip.\n")
@@ -1287,7 +1294,8 @@ def run_zip_game(dol, outdir):
     shutil.copy(os.path.join(acid2.ROMS, "cgb-acid2", "cgb-acid2.gbc"), roms)
     dmg = next(c for c in CASES if c["name"] == "dmg-acid2")
     with open(os.path.join(base, "args.txt"), "w") as f:
-        f.write(f"--frames {LIST_SHOT_FRAMES} --test-list a|down,down,a --no-achievements "
+        f.write(f"--frames {LIST_SHOT_FRAMES} --test-list up,a|down,a --test-error-home "
+                f"--no-achievements "
                 f"--test-list-shot sd:/luwii/list.ppm --screenshot sd:/luwii/shot.ppm\n"
                 + " ".join(option_args(dmg["options"])) + "\n")
     proc, log = run_dolphin(dol)
@@ -1297,8 +1305,9 @@ def run_zip_game(dol, outdir):
         return [f"run-dolphin.sh failed ({proc.returncode}) or the program did not exit"]
     problems = []
     said = "Broken.zip: There is no Game Boy game in the zip file."
-    for line in ("game list: 3 games, starting on Broken.zip", "game list: picked Broken.zip",
-                 said, "game list: 3 games, starting on Broken.zip",
+    for line in ("game list: 3 games, starting on cgb-acid2.gbc", "game list: picked Broken.zip",
+                 said, "error screen closed by HOME",
+                 "game list: 3 games, starting on cgb-acid2.gbc",
                  "game list: picked dmg-acid2.zip",
                  "dmg-acid2.zip: dmg-acid2.gb, 32768 bytes"):
         at = log.find(line)
@@ -1310,6 +1319,10 @@ def run_zip_game(dol, outdir):
     problems += ["unexpected: " + n for n in ours_noisy(log)
                  if "Broken.zip" not in n and "no file with an extension" not in n]
     problems += exit_problems(log, f"--frames {LIST_SHOT_FRAMES} done")
+    if "game list: left without a game" in log:
+        problems.append("the HOME that closed the error screen left the list")
+    if read_last(base) != "dmg-acid2.zip":
+        problems.append(f"last-game.dat holds {read_last(base)!r}, expected 'dmg-acid2.zip'")
     shot = os.path.join(base, "list.ppm")
     if os.path.isfile(shot):
         acid2.write_png(os.path.join(outdir, "zip-game-list.png"), acid2.read_ppm(shot))
@@ -1330,9 +1343,10 @@ def run_zip_game(dol, outdir):
         if len(efb) != len(ref) or off:
             problems.append(f"the zipped game differs from the dmg-acid2 case's framebuffer "
                             f"({len(off)} pixels; first {off[:1]})")
-    return problems or ("a zip without a game, picked in the list, says so and the list comes "
-                        "back; dmg-acid2.zip, shown in the list, runs with the dmg-acid2 case's "
-                        "framebuffer")
+    return problems or ("a zip without a game, picked in the list, says so on the error screen; "
+                        "the HOME that closes it, still held, does not leave the list, which "
+                        "comes back on the last game loaded; dmg-acid2.zip, shown in the list, "
+                        "runs with the dmg-acid2 case's framebuffer and is remembered")
 
 
 def menu_shot_problems(shot, game, ref):

@@ -48,10 +48,12 @@ static char lower(char c)
 bool lw_zip_is_zip_name(const char *path)
 {
 	size_t len = strlen(path);
-	const char *ext = path + len - 4;
+	const char *ext;
 
-	return len > 4 && ext[0] == '.' && lower(ext[1]) == 'z' && lower(ext[2]) == 'i' &&
-	       lower(ext[3]) == 'p';
+	if (len <= 4)
+		return false;
+	ext = path + len - 4;
+	return ext[0] == '.' && lower(ext[1]) == 'z' && lower(ext[2]) == 'i' && lower(ext[3]) == 'p';
 }
 
 /* ext (len bytes) is one of "a|b|c", case ignored. */
@@ -106,6 +108,7 @@ static enum lw_zip_result find_directory(const struct lw_zip_source *src, size_t
 	size_t tail = src->size < EOCD_LEN + COMMENT_MAX ? src->size : EOCD_LEN + COMMENT_MAX;
 	size_t start = src->size - tail, i;
 	unsigned char *buf;
+	const char *first_why = NULL;
 	enum lw_zip_result r = LW_ZIP_DAMAGED;
 
 	if (src->size < EOCD_LEN) {
@@ -120,47 +123,55 @@ static enum lw_zip_result find_directory(const struct lw_zip_source *src, size_t
 		free(buf);
 		return LW_ZIP_READ_ERROR;
 	}
-	/* The last record whose comment fits: a comment may itself hold the
-	 * signature, so search from the end. */
+	/* The last record whose comment fits and that makes sense: a comment
+	 * may itself hold the signature, so search from the end, and go on
+	 * past a record that does not hold up. The reason given is that of
+	 * the record nearest the end. */
 	for (i = tail - EOCD_LEN + 1; i-- > 0;) {
 		const unsigned char *e = buf + i;
+		enum lw_zip_result bad;
+		const char *why;
 
 		if (get32(e) != EOCD_SIG || i + EOCD_LEN + get16(e + 20) > tail)
 			continue;
 		if (get16(e + 4) != 0 || get16(e + 6) != 0 || get16(e + 8) != get16(e + 10)) {
-			LW_LOGE(MOD, "a zip in several parts");
-			r = LW_ZIP_UNSUPPORTED;
+			why = "a zip in several parts";
+			bad = LW_ZIP_UNSUPPORTED;
 		} else if (get16(e + 10) == 0xffff || get32(e + 12) == 0xffffffffu ||
 		           get32(e + 16) == 0xffffffffu) {
-			LW_LOGE(MOD, "a Zip64 archive");
-			r = LW_ZIP_UNSUPPORTED;
+			why = "a Zip64 archive";
+			bad = LW_ZIP_UNSUPPORTED;
 		} else if (get32(e + 16) > start + i || get32(e + 12) > start + i - get32(e + 16)) {
-			LW_LOGE(MOD, "the central directory (%lu bytes at %lu) is past its end record",
-			        (unsigned long)get32(e + 12), (unsigned long)get32(e + 16));
+			why = "the central directory is past its end record";
+			bad = LW_ZIP_DAMAGED;
 		} else if (get32(e + 12) > LW_ZIP_DIR_MAX) {
-			LW_LOGE(MOD, "a central directory of %lu bytes (at most %lu)",
-			        (unsigned long)get32(e + 12), LW_ZIP_DIR_MAX);
-			r = LW_ZIP_UNSUPPORTED;
+			why = "a central directory over 1 MiB";
+			bad = LW_ZIP_UNSUPPORTED;
 		} else {
 			*dir_offset = get32(e + 16);
 			*dir_size = get32(e + 12);
 			*count = get16(e + 10);
-			r = LW_ZIP_OK;
+			free(buf);
+			return LW_ZIP_OK;
 		}
-		free(buf);
-		return r;
+		LW_LOGD(MOD, "an end record at %lu passed over: %s", (unsigned long)(start + i), why);
+		if (!first_why) {
+			first_why = why;
+			r = bad;
+		}
 	}
-	LW_LOGE(MOD, "not a zip, or cut short: no end of central directory record");
+	LW_LOGE(MOD, "%s", first_why ? first_why
+	                             : "not a zip, or cut short: no end of central directory record");
 	free(buf);
-	return LW_ZIP_DAMAGED;
+	return r;
 }
 
 /* The first game in the central directory. */
 static enum lw_zip_result find_entry(const struct lw_zip_source *src, const char *extensions,
                                      struct entry *out)
 {
-	size_t dir_offset, dir_size, pos = 0;
-	unsigned count, i, files = 0;
+	size_t dir_offset = 0, dir_size = 0, pos = 0;
+	unsigned count = 0, i, files = 0, too_long = 0;
 	unsigned char *dir;
 	enum lw_zip_result r;
 
@@ -195,8 +206,10 @@ static enum lw_zip_result find_entry(const struct lw_zip_source *src, const char
 		if (!name_len || c[CENTRAL_LEN + name_len - 1] == '/')
 			continue; /* a folder */
 		files++;
-		if (name_len > LW_ZIP_NAME_MAX)
+		if (name_len > LW_ZIP_NAME_MAX) {
+			too_long++;
 			continue;
+		}
 		memcpy(out->name, c + CENTRAL_LEN, name_len);
 		out->name[name_len] = '\0';
 		if (strlen(out->name) != name_len || !is_game(out->name, extensions))
@@ -210,8 +223,14 @@ static enum lw_zip_result find_entry(const struct lw_zip_source *src, const char
 		r = LW_ZIP_OK;
 		break;
 	}
-	if (r == LW_ZIP_NO_GAME)
+	if (r == LW_ZIP_NO_GAME && too_long)
+		LW_LOGE(MOD, "no file with an extension of %s among its %u files (%u skipped: name "
+		             "over %d bytes)", extensions, files, too_long, LW_ZIP_NAME_MAX);
+	else if (r == LW_ZIP_NO_GAME)
 		LW_LOGE(MOD, "no file with an extension of %s among its %u files", extensions, files);
+	else if (too_long)
+		LW_LOGW(MOD, "%u file(s) before %s skipped: name over %d bytes", too_long, out->name,
+		        LW_ZIP_NAME_MAX);
 	free(dir);
 	return r;
 }
