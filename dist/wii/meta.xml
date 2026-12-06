@@ -4,5 +4,5 @@
   <coder>LuWii contributors</coder>
   <version>0.1.0</version>
   <short_description>Game Boy, with RetroAchievements to come</short_description>
-  <long_description>Lists the games in luwii/roms on the SD card or a USB drive (.gb, .gbc or .dmg) to pick one with the controller. Arguments can also go in luwii/args.txt. HOME goes back to the Homebrew Channel. Source and instructions: https://github.com/SoHaiNp/luwii</long_description>
+  <long_description>Lists the games in luwii/roms on the SD card or a USB drive (.gb, .gbc or .dmg) to pick one with the controller. Arguments can also go in luwii/args.txt. In a game, HOME opens a menu (Resume, Achievements, Reset, Quit game back to the list); in the list, HOME goes back to the Homebrew Channel. Source and instructions: https://github.com/SoHaiNp/luwii</long_description>
 </app>

@@ -110,18 +110,6 @@ const char *lw_game_list_selected(const struct lw_game_list *l)
 	return l->count ? l->names[l->selected] : NULL;
 }
 
-/* The first of the move buttons in mask, in a fixed order. */
-static unsigned first_move(unsigned mask)
-{
-	static const unsigned order[] = { LW_LIST_UP, LW_LIST_DOWN, LW_LIST_LEFT, LW_LIST_RIGHT };
-	size_t i;
-
-	for (i = 0; i < sizeof order / sizeof order[0]; i++)
-		if (mask & order[i])
-			return order[i];
-	return 0;
-}
-
 static bool step(struct lw_game_list *l, unsigned move)
 {
 	size_t page = l->rows ? l->rows : 1, last = l->count - 1, old = l->selected;
@@ -147,28 +135,13 @@ static bool step(struct lw_game_list *l, unsigned move)
 
 enum lw_list_action lw_game_list_input(struct lw_game_list *l, unsigned buttons, uint32_t now_ms)
 {
-	const unsigned moves = LW_LIST_UP | LW_LIST_DOWN | LW_LIST_LEFT | LW_LIST_RIGHT;
-	unsigned pressed = buttons & ~l->held, move = 0;
+	unsigned ev = lw_nav_poll(&l->nav, buttons, now_ms);
 
-	l->held = buttons;
-	if (!l->started) {
-		l->started = true; /* held from before: no press */
+	if (!l->count || !ev || ev == LW_NAV_BACK)
 		return LW_LIST_NONE;
-	}
-	if (!(buttons & l->repeat_move))
-		l->repeat_move = 0;
-	if (!l->count)
-		return LW_LIST_NONE;
-	if (pressed & LW_LIST_PICK)
+	if (ev == LW_NAV_PICK)
 		return LW_LIST_PICKED;
-	if (pressed & moves) {
-		move = l->repeat_move = first_move(pressed & moves);
-		l->repeat_at = now_ms + LW_GAME_LIST_REPEAT_DELAY_MS;
-	} else if (l->repeat_move && (int32_t)(now_ms - l->repeat_at) >= 0) {
-		move = l->repeat_move;
-		l->repeat_at = now_ms + LW_GAME_LIST_REPEAT_MS;
-	}
-	return move && step(l, move) ? LW_LIST_MOVED : LW_LIST_NONE;
+	return step(l, ev) ? LW_LIST_MOVED : LW_LIST_NONE;
 }
 
 /* Where the footer's text starts, and how many rows fit above it. */

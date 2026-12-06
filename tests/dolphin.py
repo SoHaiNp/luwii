@@ -69,6 +69,14 @@ and the acid2 references:
     would pick another game. A ROM in args.txt starts directly, without
     the list, and leaves last-game.dat alone. With no game on the card,
     the list says "No game found" as before.
+  - the HOME menu (#79), opened by --test-menu after frame 30: over the
+    paused game, pixel for pixel test_menu's
+    (tests/osd/menu-dmg-acid2-640x480.ppm) where opaque and the game
+    dimmed elsewhere; after Resume (by HOME), the game's picture as
+    without it. Reset restarts the game (the counter ROM counts a second
+    boot). Quit game writes the battery save, goes back to the list, and
+    the next game picked runs, its achievements loaded with the same login
+    (the fake server).
 
 Every run, any case: Dolphin's log must have no invalid memory access by
 the program ("Invalid read from ...", logged instead of a dialog: see
@@ -116,7 +124,8 @@ FRAMES = 300
 DOLPHIN_SECONDS = 120
 TV_TOLERANCE = 12  # per channel: YUV 4:2:2 and back loses a little
 FILL_RANGE = (0.5, 1.5)  # of the target, at the end (measured: 1.19 and 1.23); gross errors only
-OUR_MODULES = ("wii", "gx", "aud", "pad", "fe", "ra", "net", "http", "pace", "save", "list")
+OUR_MODULES = ("wii", "gx", "aud", "pad", "fe", "ra", "net", "http", "pace", "save", "list",
+               "home")
 POWER_CUT_FRAMES = 480  # 8 s: past the first 5 s sync
 SLOW_FRAME, SLOW_MS = 60, 40  # main.c's SLOW_FRAME; 40 ms: 2 or 3 refreshes missed
 DROPOUT_POLLS = 12  # 200 ms: below input.c's half second, so no disconnection
@@ -132,6 +141,11 @@ POPUP_LEFT, POPUP_BOTTOM, POPUP_H = 40, 32, 66  # core/osd.h on 640x480
 LIST_FRAMES = 90
 LIST_SHOT_FRAMES = 240  # the achievements case's: the picture still by then
 LIST_LAST_BYTES = 256  # list.c's LAST_BYTES: the name, NUL-padded
+MENU_FRAMES = 90
+MENU_FRAME = 30  # main.c's MENU_TEST_FRAME
+MENU_DIM = (36, 36, 36)  # test_menu's dimming over its grey stand-in (0x80)
+MENU_DIM_ALPHA = 0xB8  # core/menu.c's DIM
+MENU_TOLERANCE = 2  # per channel: the GPU's blending rounds its own way
 
 # tests/acid2.py's two matching cases, with its core options. The TV check
 # is for the grey one only: 4:2:2 shares colour between pixel pairs.
@@ -1251,6 +1265,241 @@ def run_game_list(dol, outdir):
                         "starts directly, the last game kept")
 
 
+def menu_shot_problems(shot, game, ref):
+    """The menu over the paused game: where test_menu's reference is opaque,
+    its pixels; elsewhere the game dimmed (its alpha)."""
+    efb, base, ref_px = acid2.read_ppm(shot), acid2.read_ppm(game), acid2.read_ppm(ref)
+    if (len(efb), len(efb[0])) != (len(ref_px), len(ref_px[0])) or len(base) != len(efb):
+        return [f"the menu's screen is {len(efb[0])}x{len(efb)}, expected "
+                f"{len(ref_px[0])}x{len(ref_px)}"]
+    opaque_bad = dim_bad = 0
+    first = None
+    keep = 255 - MENU_DIM_ALPHA
+    for y, (row, grow, rrow) in enumerate(zip(efb, base, ref_px)):
+        for x, (p, g, r) in enumerate(zip(row, grow, rrow)):
+            if tuple(r) != MENU_DIM:
+                ok = tuple(p) == tuple(r)
+                opaque_bad += not ok
+            else:
+                ok = all(abs(pc - gc * keep / 255) <= MENU_TOLERANCE for pc, gc in zip(p, g))
+                dim_bad += not ok
+            if not ok and first is None:
+                first = (x, y, tuple(p), tuple(r) if tuple(r) != MENU_DIM else tuple(g))
+    if opaque_bad or dim_bad:
+        return [f"the menu over the game: {opaque_bad} of its own pixels and {dim_bad} of the "
+                f"dimmed game differ; first {first}"]
+    return []
+
+
+def run_home_menu(dol, outdir):
+    dmg = next(c for c in CASES if c["name"] == "dmg-acid2")
+    plain = os.path.join(outdir, "dmg-acid2-efb.ppm")
+    if not os.path.isfile(plain):
+        return ["no dmg-acid2 framebuffer to compare with (the dmg-acid2 case runs first)"]
+
+    # 1. Opened after frame 30: down, up, HOME. The menu over the paused
+    # game, then the game as without the menu.
+    base = list_card(None)
+    with open(os.path.join(base, "args.txt"), "w") as f:
+        f.write(f"--frames {MENU_FRAMES} --test-menu down,up,home "
+                f"--test-menu-shot sd:/luwii/menu.ppm --screenshot sd:/luwii/shot.ppm "
+                "sd:/luwii/roms/dmg-acid2.gb\n" + " ".join(option_args(dmg["options"])) + "\n")
+    proc, log = run_dolphin(dol)
+    with open(os.path.join(outdir, "home-menu.log"), "w") as f:
+        f.write(log)
+    if proc.returncode != 0 or "timed out" in proc.stderr:
+        return [f"run-dolphin.sh failed ({proc.returncode}) or the program did not exit"]
+    problems = []
+    for line in ("[home] I HOME menu opened", "the game goes on"):
+        if line not in log:
+            problems.append(f"no '{line}' line")
+    # HOME held at the start opens nothing; pressed after frame 30, the
+    # menu, once: the HOME that closed it (still held a few polls) does
+    # not open it again.
+    opened = re.findall(r"\] I HOME menu at frame (\d+) \(HOME \(a test's\)\)", log)
+    if len(opened) != 1 or not MENU_FRAME <= int(opened[0]) <= MENU_FRAME + 3:
+        problems.append(f"the menu opened at frames {opened}, expected once, just after "
+                        f"{MENU_FRAME}")
+    if "[home] I chosen:" in log:
+        problems.append("an item was chosen: HOME must only resume")
+    m = re.search(r"\[home\] I HOME menu closed after (\d+) ms", log)
+    if not m or int(m.group(1)) < 500:
+        problems.append("the menu did not stay open for its keys (half a second at least)")
+    if not re.search(r"\] I frame %d [0-9a-f]{16} " % MENU_FRAMES, log):
+        problems.append(f"no 'frame {MENU_FRAMES}' line: the game did not go on to the end")
+    if not re.search(r"s in the HOME menu", log) or re.search(r"; 0\.0 s in the HOME menu", log):
+        problems.append("the frames line does not count the time in the menu")
+    problems += ["unexpected: " + n for n in ours_noisy(log)]
+    problems += exit_problems(log, f"--frames {MENU_FRAMES} done")
+    shot = os.path.join(base, "menu.ppm")
+    ref = os.path.join(REPO, "tests", "osd", "menu-dmg-acid2-640x480.ppm")
+    if not os.path.isfile(shot):
+        problems.append("the menu's screenshot was not written")
+    else:
+        acid2.write_png(os.path.join(outdir, "home-menu.png"), acid2.read_ppm(shot))
+        problems += menu_shot_problems(shot, plain, ref)
+        # Negative control: the plain game is not the menu over it.
+        if not menu_shot_problems(plain, plain, ref):
+            problems.append("negative control: the game without the menu passed as the menu")
+    game = os.path.join(base, "shot.ppm")
+    if not os.path.isfile(game):
+        problems.append("the game's screenshot was not written")
+    elif acid2.read_ppm(game) != acid2.read_ppm(plain):
+        problems.append("after Resume, the game's picture differs from the dmg-acid2 case's "
+                        "(the menu left on screen?)")
+    if problems:
+        return problems
+
+    # 2. Reset (down, down, A) in the counter ROM: it boots a second time,
+    # counting it in its save, written at exit.
+    base = fresh_card()
+    with open(os.path.join(base, "roms", "counter.gb"), "wb") as f:
+        f.write(battery_rom.make_rom())
+    srm = os.path.join(base, "saves", "counter.srm")
+    with open(os.path.join(base, "args.txt"), "w") as f:
+        f.write(f"--frames {MENU_FRAMES} --test-menu down,down,a\n")
+    proc, log = run_dolphin(dol)
+    with open(os.path.join(outdir, "home-menu-reset.log"), "w") as f:
+        f.write(log)
+    if proc.returncode != 0 or "timed out" in proc.stderr:
+        return [f"reset: run-dolphin.sh failed ({proc.returncode}) or the program did not exit"]
+    if "[home] I chosen: Reset" not in log or not re.search(r"\] I game reset at frame \d+", log):
+        problems.append("no 'chosen: Reset' and 'game reset at frame' lines")
+    count = battery_rom.counter(open(srm, "rb").read()) if os.path.isfile(srm) else None
+    if count != 2:
+        problems.append(f"after a Reset, counter.srm holds {count}, expected 2 (two boots; a "
+                        "run without the Reset counts 1, see the battery case)")
+    problems += ["unexpected: " + n for n in ours_noisy(log)]
+    problems += exit_problems(log, f"--frames {MENU_FRAMES} done")
+    if problems:
+        return problems
+
+    # 3. Quit game, with achievements (the fake server): the counter ROM
+    # (unknown to the server) picked, quit from the menu (down x3, A), its
+    # save written; the list again, on it; down, A: dmg-acid2, identified
+    # and its achievements earned with the same login.
+    state = cheevos_live.FakeRA(cheevos_live.rom_hash(cheevos_live.ROM))
+    server = ThreadingHTTPServer(("127.0.0.1", 0), cheevos_live.make_handler(state))
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    host = "http://127.0.0.1:%d" % server.server_address[1]
+    base = fresh_card()
+    roms = os.path.join(base, "roms")
+    shutil.copy(cheevos_live.ROM, roms)
+    with open(os.path.join(roms, "counter.gb"), "wb") as f:
+        f.write(battery_rom.make_rom())
+    with open(os.path.join(base, "retroachievements.cfg"), "w") as f:
+        f.write("# LuWii: RetroAchievements login.\nuser=%s\ntoken=%s\n"
+                % (cheevos_live.USER, cheevos_live.TOKEN))
+    with open(os.path.join(base, "args.txt"), "w") as f:
+        f.write(f"--frames {ACH_FRAMES} --test-list \"a|down,a\" --test-menu down,down,down,a "
+                f"--ra-host {host} --screenshot sd:/luwii/shot.ppm\n"
+                + " ".join(option_args(dmg["options"])) + "\n")
+    try:
+        proc, log = run_dolphin(dol)
+    finally:
+        server.shutdown()
+    with open(os.path.join(outdir, "home-menu-quit.log"), "w") as f:
+        f.write(log)
+    if proc.returncode != 0 or "timed out" in proc.stderr:
+        return [f"quit: run-dolphin.sh failed ({proc.returncode}) or the program did not exit"]
+    order = ["game list: picked counter.gb", "[home] I chosen: Quit game",
+             "closing: the battery save", "[ra  ] I game unloaded", "game list: 2 games, starting on counter.gb",
+             "game list: picked dmg-acid2.gb", f"] I frame {ACH_FRAMES} "]
+    at = 0
+    for line in order:
+        i = log.find(line, at)
+        if i < 0:
+            problems.append(f"no '{line}' line after '{order[order.index(line) - 1]}'"
+                            if order.index(line) else f"no '{line}' line")
+            break
+        at = i + len(line)
+    srm = os.path.join(base, "saves", "counter.srm")
+    count = battery_rom.counter(open(srm, "rb").read()) if os.path.isfile(srm) else None
+    if count != 1:
+        problems.append(f"after Quit game, counter.srm holds {count}, expected 1")
+    if read_last(base) != "dmg-acid2.gb":
+        problems.append(f"last-game.dat holds {read_last(base)!r}, expected 'dmg-acid2.gb'")
+    with state.lock:
+        granted = sorted(state.granted)
+        kinds = [form.get("r") for form, _ in state.everything]
+    if kinds.count("login2") != 1:
+        problems.append(f"{kinds.count('login2')} logins, expected 1 (the login lasts from game "
+                        "to game)")
+    if kinds.count("achievementsets") != 2:
+        problems.append(f"{kinds.count('achievementsets')} achievement set requests, expected 2 "
+                        "(one per game)")
+    if granted != sorted([cheevos_live.ACH_OK, cheevos_live.ACH_WIDE]):
+        problems.append(f"unlocks sent: {granted}: the second game's achievements did not run")
+    if "No achievements for this game" not in log and "has no achievements" not in log:
+        problems.append("the counter ROM was not reported as having no achievements")
+    # Its two warnings are expected (an unknown game); nothing else.
+    problems += ["unexpected: " + n for n in ours_noisy(log)
+                 if "Unknown game" not in n and "has no achievements" not in n]
+    problems += exit_problems(log, f"--frames {ACH_FRAMES} done")
+    game = os.path.join(base, "shot.ppm")
+    if not os.path.isfile(game) or acid2.read_ppm(game)[:380] != acid2.read_ppm(plain)[:380]:
+        problems.append("the second game's picture (above the popup) differs from the dmg-acid2 "
+                        "case's")
+    if problems:
+        return problems
+
+    # 4. The last achievements' answers late (3 s), saying the game is
+    # completed, after Quit game and while the program ends from the list:
+    # rc_client reads the current game in that answer, and there is none
+    # (cheevos.c keeps the answer: without it, a read near address 0).
+    state = cheevos_live.FakeRA(cheevos_live.rom_hash(cheevos_live.ROM))
+    state.award_delay, state.award_remaining = 3.0, 0
+    server = ThreadingHTTPServer(("127.0.0.1", 0), cheevos_live.make_handler(state))
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    host = "http://127.0.0.1:%d" % server.server_address[1]
+    base = fresh_card()
+    roms = os.path.join(base, "roms")
+    shutil.copy(cheevos_live.ROM, roms)
+    with open(os.path.join(roms, "counter.gb"), "wb") as f:
+        f.write(battery_rom.make_rom())
+    with open(os.path.join(base, "retroachievements.cfg"), "w") as f:
+        f.write("# LuWii: RetroAchievements login.\nuser=%s\ntoken=%s\n"
+                % (cheevos_live.USER, cheevos_live.TOKEN))
+    with open(os.path.join(base, "args.txt"), "w") as f:
+        f.write(f"--frames {ACH_FRAMES} --test-list \"down,a|home\" --test-menu down,down,down,a "
+                f"--test-menu-frame 120 --ra-host {host}\n")
+    try:
+        proc, log = run_dolphin(dol)
+    finally:
+        server.shutdown()
+    with open(os.path.join(outdir, "home-menu-late-unlock.log"), "w") as f:
+        f.write(log)
+    if proc.returncode != 0 or "timed out" in proc.stderr:
+        return [f"late unlock: run-dolphin.sh failed ({proc.returncode}) or no exit"]
+    order = ["game list: picked dmg-acid2.gb", "] I POST ", "[home] I chosen: Quit game",
+             "[ra  ] I game unloaded", "game list: left without a game",
+             "closing: achievements and the network"]
+    at = 0
+    for line in order:
+        i = log.find(line, at)
+        if i < 0:
+            problems.append(f"late unlock: no '{line}' line in its place")
+            break
+        at = i + len(line)
+    with state.lock:
+        granted = sorted(state.granted)
+    if granted != sorted([cheevos_live.ACH_OK, cheevos_live.ACH_WIDE]):
+        problems.append(f"late unlock: unlocks sent {granted}")
+    if not re.search(r"awardachievement.* -> 200", log[log.find("game list: left without"):]):
+        problems.append("late unlock: the unlocks' answers did not come after the game was gone "
+                        "(the case tests nothing)")
+    problems += ["late unlock, unexpected: " + n for n in ours_noisy(log)]
+    problems += exit_problems(log, "left the game list")
+    return problems or ("the menu over the paused game as on the PC, the game dimmed under it, "
+                        "untouched after Resume, opened once by HOME (not by one held at the "
+                        "start, nor again by the one that closed it); Reset boots the game again; "
+                        "Quit game writes the save, goes back to the list, and the next game runs "
+                        "with its achievements, logged in once; an unlock answered after its game "
+                        "is gone does no harm")
+
+
 def run_null_read(dol, outdir):
     """Positive control of the invalid-access check: a read of address 0 at
     frame 60 (--test-null-read) must be caught, as a problem, while the
@@ -1300,7 +1549,8 @@ def main():
              ("battery", run_battery), ("pad-dropout", run_pad_dropout),
              ("overlay", run_overlay), ("null-read", run_null_read),
              ("big-set", run_big_set), ("big-set-inline", run_big_set_inline),
-             ("slow-set", run_slow_set), ("game-list", run_game_list)]
+             ("slow-set", run_slow_set), ("game-list", run_game_list),
+             ("home-menu", run_home_menu)]
     results = []
     for name, run in runs:
         RUN_ACCESSES["problems"].clear()

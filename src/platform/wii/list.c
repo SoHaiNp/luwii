@@ -20,109 +20,22 @@
 #include "core/game_list.h"
 #include "core/log.h"
 #include "core/save_file.h"
-#include "libretro/libretro.h"
+#include "core/test_keys.h"
 
 #define MOD "list"
 #define LAST_FILE "last-game.dat"
 #define LAST_BYTES (LW_GAME_LIST_NAME_MAX + 1)
 #define PATH_LEN 512
 
-/* --test-list: the screenshot at this refresh, the keys from TEST_START
- * on, each held TEST_HOLD refreshes then released TEST_HOLD; "held-a"
- * holds A from the first refresh until TEST_HOLD before TEST_START (as the
- * A that started the program from the Homebrew Channel), so that the
- * first key is a new press. Without a pick by TEST_LIMIT refreshes, the
- * list gives up (a test never hangs). */
+/* --test-list (core/test_keys.h: one script each time the list shows):
+ * the screenshot at this refresh; without a pick by TEST_LIMIT refreshes,
+ * the list gives up (a test never hangs). */
 #define TEST_SHOT 10
-#define TEST_START 20
-#define TEST_HOLD 4
 #define TEST_LIMIT 600
-#define TEST_KEYS_MAX 32
-
-static const struct {
-	const char *word;
-	unsigned button;
-} test_words[] = {
-	{ "up", LW_LIST_UP },     { "down", LW_LIST_DOWN }, { "left", LW_LIST_LEFT },
-	{ "right", LW_LIST_RIGHT }, { "a", LW_LIST_PICK },
-};
-
-/* The keys of a --test-list value; false if a word is unknown, or too many.
- * held: it starts with "held-a". */
-static bool parse_keys(const char *text, unsigned *keys, size_t *n, bool *held)
-{
-	char word[16];
-	const char *p = text;
-
-	*n = 0;
-	*held = false;
-	while (*p) {
-		size_t len = strcspn(p, ","), i;
-		bool known = false;
-
-		if (len == 0 || len >= sizeof word)
-			return false;
-		memcpy(word, p, len);
-		word[len] = '\0';
-		p += len + (p[len] == ',');
-		if (strcmp(word, "held-a") == 0 && *n == 0 && !*held) {
-			*held = true;
-			continue;
-		}
-		for (i = 0; i < sizeof test_words / sizeof test_words[0] && !known; i++) {
-			if (strcmp(word, test_words[i].word) != 0)
-				continue;
-			if (*n == TEST_KEYS_MAX)
-				return false;
-			keys[(*n)++] = test_words[i].button;
-			known = true;
-		}
-		if (!known)
-			return false;
-	}
-	return *n > 0; /* "held-a" alone could never pick */
-}
 
 bool lw_wii_list_test_valid(const char *keys)
 {
-	unsigned k[TEST_KEYS_MAX];
-	size_t n;
-	bool held;
-
-	return parse_keys(keys, k, &n, &held);
-}
-
-/* The test's buttons at this refresh. */
-static unsigned test_buttons(const unsigned *keys, size_t n, bool held, unsigned refresh)
-{
-	unsigned step;
-
-	if (refresh < TEST_START)
-		return held && refresh < TEST_START - TEST_HOLD ? LW_LIST_PICK : 0;
-	step = (refresh - TEST_START) / TEST_HOLD;
-	if (step / 2 >= n || step % 2)
-		return 0;
-	return keys[step / 2];
-}
-
-/* Player 1's controllers (input.c: all read as one) as the list's buttons. */
-static unsigned pad_buttons(void)
-{
-	unsigned s = (uint16_t)lw_wii_input_state(NULL, 0, RETRO_DEVICE_JOYPAD, 0,
-	                                          RETRO_DEVICE_ID_JOYPAD_MASK);
-	unsigned b = 0;
-
-	if (s & (1u << RETRO_DEVICE_ID_JOYPAD_UP))
-		b |= LW_LIST_UP;
-	if (s & (1u << RETRO_DEVICE_ID_JOYPAD_DOWN))
-		b |= LW_LIST_DOWN;
-	if (s & (1u << RETRO_DEVICE_ID_JOYPAD_LEFT))
-		b |= LW_LIST_LEFT;
-	if (s & (1u << RETRO_DEVICE_ID_JOYPAD_RIGHT))
-		b |= LW_LIST_RIGHT;
-	if (s & (1u << RETRO_DEVICE_ID_JOYPAD_A)) /* not Start: Start + Z is the GameCube's way out */
-		b |= LW_LIST_PICK;
-	return b;
+	return lw_test_keys_valid(keys);
 }
 
 static bool scan(const char *base, struct lw_game_list *list)
@@ -180,16 +93,20 @@ enum lw_wii_list lw_wii_game_list(const char *base, bool (*stop)(void), const ch
                                   const char *test_shot, char *rom, size_t size)
 {
 	static struct lw_game_list list;
+	static unsigned shown; /* times the list showed: the test's script */
+	struct lw_test_keys keys;
 	char last[LAST_BYTES];
-	unsigned keys[TEST_KEYS_MAX], refresh;
-	size_t nkeys = 0;
-	bool held = false, test = test_keys != NULL, may_write;
+	unsigned refresh;
+	bool test = test_keys != NULL, may_write;
 	uint32_t *pixels = NULL;
 	int w, h;
 	enum lw_wii_list result = LW_WII_LIST_FAILED;
 
-	if (test && !parse_keys(test_keys, keys, &nkeys, &held))
-		return LW_WII_LIST_FAILED; /* checked with the arguments */
+	if (test && !lw_test_keys_parse(test_keys, shown, &keys)) {
+		LW_LOGE(MOD, "--test-list has no script for the list's showing %u", shown + 1);
+		return LW_WII_LIST_FAILED;
+	}
+	shown++;
 	lw_game_list_init(&list);
 	if (!scan(base, &list)) {
 		LW_LOGE(MOD, "%s/roms cannot be read", base);
@@ -230,18 +147,20 @@ enum lw_wii_list lw_wii_game_list(const char *base, bool (*stop)(void), const ch
 			result = LW_WII_LIST_QUIT;
 			break;
 		}
+		if (test && (lw_test_keys_pressed(&keys, refresh) & LW_TEST_KEY_HOME))
+			lw_wii_input_test_home(LW_TEST_KEYS_HOLD);
 		lw_wii_input_poll(NULL);
-		if (lw_wii_input_quit()) {
+		if (lw_wii_input_home()) {
 			result = LW_WII_LIST_QUIT;
 			break;
 		}
-		buttons = pad_buttons();
+		buttons = lw_wii_input_nav();
 		if (test) {
 			if (refresh == TEST_LIMIT) {
 				LW_LOGE(MOD, "--test-list: nothing picked in %d refreshes", TEST_LIMIT);
 				break;
 			}
-			buttons |= test_buttons(keys, nkeys, held, refresh);
+			buttons |= lw_test_keys_buttons(&keys, refresh) & ~LW_TEST_KEY_HOME;
 		}
 		switch (lw_game_list_input(&list, buttons, lw_log_now_ms())) {
 		case LW_LIST_PICKED:

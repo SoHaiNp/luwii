@@ -14,8 +14,9 @@
  *   lw_cheevos_attach_threads(threads)   optional, see below
  *   lw_cheevos_login_token(user, token)  or lw_cheevos_login_password
  *   lw_cheevos_load_game(path, data, size), after lw_frontend_load
- *   (one game per session for now: there is no unload yet, so deinit
- *   before lw_frontend_unload, as rc_client reads the core's memory)
+ *   lw_cheevos_unload_game() before lw_frontend_unload (rc_client reads
+ *   the core's memory), then the next game's lw_cheevos_load_game; the
+ *   login stays
  *   every frame: lw_frontend_run_frame(); lw_cheevos_do_frame();
  *   between frames: lw_cheevos_poll()
  *   lw_cheevos_busy() to wait for pending requests (an unlock) before exit
@@ -128,6 +129,22 @@ void lw_cheevos_login_password(const char *username, const char *password);
  * for the login if it is still running. data must stay valid until the
  * loading ends (state no longer LOADING): the hash is read from it. */
 void lw_cheevos_load_game(const char *path, const void *data, size_t size);
+/* The game is going (the HOME menu's Quit game): waits for the loader
+ * thread if it is building its set (it cannot be interrupted), then
+ * rc_client forgets the game; its unlocks still in flight are delivered.
+ * The state goes back to the login's. Before lw_frontend_unload. */
+void lw_cheevos_unload_game(void);
+/* The game was reset (lw_frontend_reset): the achievements' conditions
+ * start over, as the game does. */
+void lw_cheevos_reset(void);
+
+/* For the HOME menu. */
+struct lw_cheevos_summary {
+	enum lw_cheevos_state state;
+	char user[64];            /* display name, "" before the login */
+	unsigned unlocked, total; /* the game's, when ACTIVE */
+};
+void lw_cheevos_summary(struct lw_cheevos_summary *out);
 
 /* After each retro_run: checks the achievements, then runs rc_client's
  * timers (rc_client_idle). Usually only memory reads and comparisons, but

@@ -24,6 +24,7 @@ enum { CALL_FREE, CALL_WAITING, CALL_SENT, CALL_FAILED };
 enum { LOADER_IDLE, LOADER_RUNNING, LOADER_DONE };
 /* How a request for a game's achievement set begins (rc_api puts r first). */
 #define SET_REQUEST "r=achievementsets&"
+#define AWARD_REQUEST "r=awardachievement&"
 /* Smaller answers are built on the main thread: in well under a ms, and
  * among them every "unknown game" answer (rc_client then makes it the
  * current game without its lock: it must not happen on the loader). */
@@ -41,6 +42,7 @@ struct call {
 	char *copy;
 	bool has_post, has_type;
 	bool set; /* asks for a game's achievement set */
+	bool award; /* an unlock: see without_remaining */
 };
 
 static struct {
@@ -48,6 +50,7 @@ static struct {
 	struct lw_cheevos_hooks hooks;
 	struct lw_http_queue *http;
 	enum lw_cheevos_state state;
+	enum lw_cheevos_state login; /* LOGGING_IN, LOGGED_IN or FAILED: the state without a game */
 	bool password_login;
 	bool memory_ready;
 	uint32_t memory_console; /* the system the map was built for; 0: none */
@@ -56,6 +59,7 @@ static struct {
 	struct call calls[CALLS];
 	uint32_t next_seq;
 	bool closing; /* in deinit: answers are made up, not the server's */
+	bool cancelled_load; /* lw_cheevos_unload_game cancelled a load under way */
 	char log_level; /* the letter rc_client's messages are logged with */
 	/* The loader thread (#87). With it, calls[], loader and the load's
 	 * result below are shared with it: touched only under lock(). */
@@ -123,13 +127,21 @@ static void note(enum lw_cheevos_note kind, const char *screen, const char *fmt,
  * today; this keeps it so). */
 static void RC_CCONV client_log(const char *message, const rc_client_t *client)
 {
-	char clean[512];
+	char clean[512], aborted[32];
+	bool ours;
 
 	(void)client;
 	lw_http_redact(clean, sizeof clean, message, strlen(message));
 	/* While closing, its complaints are about the answers made up in
-	 * deinit (a ping "not sent"): debug only, not a warning on every exit. */
-	lw_log(MOD, ra.closing ? 'D' : ra.log_level, "rc_client: %s", clean);
+	 * deinit (a ping "not sent"): debug only, not a warning on every exit.
+	 * The same for a game's load that lw_cheevos_unload_game cancelled
+	 * (rc_client reports it when the load's next answer comes): logged
+	 * there already. */
+	snprintf(aborted, sizeof aborted, "Load failed (%d)", RC_ABORTED);
+	ours = ra.cancelled_load && strncmp(clean, aborted, strlen(aborted)) == 0;
+	if (ours)
+		ra.cancelled_load = false;
+	lw_log(MOD, ra.closing || ours ? 'D' : ra.log_level, "rc_client: %s", clean);
 }
 
 static void RC_CCONV core_memory_info(uint32_t id, rc_libretro_core_memory_info_t *info)
@@ -270,6 +282,41 @@ static void reap_loader(void)
 
 /* ---- requests ----------------------------------------------------------- */
 
+/* An unlock's answer that comes while no game is loaded (after
+ * lw_cheevos_unload_game: Quit game, or the exit): rc_client's handler of
+ * a successful unlock that completes the game ("AchievementsRemaining":
+ * 0) reads the current game without checking it is there (rcheevos v12.4
+ * and v12.5). The field is renamed in a copy of the answer (same length),
+ * so rc_client takes the count as unknown; the rest is the server's. NULL:
+ * nothing to change, or no memory (the answer goes as it is). */
+static char *without_remaining(const struct lw_http_response *res)
+{
+	static const char key[] = "\"AchievementsRemaining\"";
+	const size_t n = sizeof key - 1;
+	char *copy;
+	size_t at;
+	bool found = false;
+
+	if (res->error || res->body_len < n)
+		return NULL;
+	copy = malloc(res->body_len + 1);
+	if (!copy)
+		return NULL;
+	memcpy(copy, res->body, res->body_len);
+	copy[res->body_len] = '\0';
+	for (at = 0; at + n <= res->body_len; at++)
+		if (memcmp(copy + at, key, n) == 0) {
+			copy[at + n - 2] = '_'; /* "AchievementsRemainin_" */
+			found = true;
+		}
+	if (!found) {
+		free(copy);
+		return NULL;
+	}
+	LW_LOGD(MOD, "an unlock answered with no game loaded: its count of what is left dropped");
+	return copy;
+}
+
 static void on_http_done(void *user, const struct lw_http_response *res)
 {
 	struct call *c = user;
@@ -278,7 +325,10 @@ static void on_http_done(void *user, const struct lw_http_response *res)
 	void *data;
 	bool set;
 	uint32_t start;
+	char *edited = NULL;
 
+	if (c->award && !rc_client_get_game_info(ra.client))
+		edited = without_remaining(res);
 	/* Free the record first: the callback may ask for another request. */
 	lock();
 	callback = c->callback;
@@ -297,12 +347,13 @@ static void on_http_done(void *user, const struct lw_http_response *res)
 		response.body_length = strlen(res->error);
 		response.http_status_code = RC_API_SERVER_RESPONSE_RETRYABLE_CLIENT_ERROR;
 	} else {
-		response.body = res->body;
+		response.body = edited ? edited : res->body;
 		response.body_length = res->body_len;
 		response.http_status_code = res->status;
 	}
 	start = lw_log_now_ms();
 	callback(&response, data);
+	free(edited);
 	if (set)
 		LW_LOGI(MOD, "achievement set prepared in %lu ms on the game's thread (%lu KB)",
 		        (unsigned long)(lw_log_now_ms() - start), (unsigned long)(res->body_len / 1024));
@@ -367,6 +418,8 @@ static void RC_CCONV server_call(const rc_api_request_t *request,
 		c->copy = NULL;
 		c->set = request->post_data &&
 		         strncmp(request->post_data, SET_REQUEST, sizeof SET_REQUEST - 1) == 0;
+		c->award = request->post_data &&
+		           strncmp(request->post_data, AWARD_REQUEST, sizeof AWARD_REQUEST - 1) == 0;
 		/* Failed unless sent or kept below: reported by the next poll. */
 		c->state = CALL_FAILED;
 		if (ra.http && ra.loader == LOADER_IDLE) {
@@ -461,11 +514,12 @@ static void RC_CCONV login_done(int result, const char *error, rc_client_t *clie
 
 	(void)userdata;
 	if (result != RC_OK || !user) {
-		ra.state = LW_CHEEVOS_FAILED;
+		ra.state = ra.login = LW_CHEEVOS_FAILED;
 		note(LW_CHEEVOS_NOTE_PROBLEM, "Login failed (see the log)",
 		     "RetroAchievements login failed: %s", error ? error : rc_error_str(result));
 		return;
 	}
+	ra.login = LW_CHEEVOS_LOGGED_IN;
 	if (ra.state == LW_CHEEVOS_LOGGING_IN)
 		ra.state = LW_CHEEVOS_LOGGED_IN;
 	snprintf(screen, sizeof screen, "Logged in as %s", user->display_name);
@@ -482,6 +536,8 @@ static void RC_CCONV load_done(int result, const char *error, rc_client_t *clien
 {
 	(void)client;
 	(void)userdata;
+	if (result == RC_ABORTED)
+		return; /* an unloaded game's: logged by lw_cheevos_unload_game */
 	lock();
 	ra.load_pending = true;
 	ra.load_result = result;
@@ -498,6 +554,10 @@ static void finish_load(int result, const char *error)
 
 	if (!error[0])
 		error = NULL;
+	if (result == RC_ABORTED) { /* unloaded first (lw_cheevos_unload_game) */
+		LW_LOGD(MOD, "the game's loading was cancelled");
+		return;
+	}
 	if (result == RC_NO_GAME_LOADED || (result == RC_OK && game && game->id == 0)) {
 		ra.state = LW_CHEEVOS_NO_GAME;
 		note(LW_CHEEVOS_NOTE_PROBLEM, "No achievements for this game",
@@ -624,7 +684,7 @@ void lw_cheevos_login_token(const char *username, const char *token)
 {
 	if (!ra.client)
 		return;
-	ra.state = LW_CHEEVOS_LOGGING_IN;
+	ra.state = ra.login = LW_CHEEVOS_LOGGING_IN;
 	ra.password_login = false;
 	LW_LOGI(MOD, "logging in as %s (stored token)", username);
 	rc_client_begin_login_with_token(ra.client, username, token, login_done, NULL);
@@ -634,7 +694,7 @@ void lw_cheevos_login_password(const char *username, const char *password)
 {
 	if (!ra.client)
 		return;
-	ra.state = LW_CHEEVOS_LOGGING_IN;
+	ra.state = ra.login = LW_CHEEVOS_LOGGING_IN;
 	ra.password_login = true;
 	LW_LOGI(MOD, "logging in as %s (password)", username);
 	rc_client_begin_login_with_password(ra.client, username, password, login_done, NULL);
@@ -642,13 +702,72 @@ void lw_cheevos_login_password(const char *username, const char *password)
 
 void lw_cheevos_load_game(const char *path, const void *data, size_t size)
 {
-	if (!ra.client || ra.state == LW_CHEEVOS_FAILED)
+	if (!ra.client || ra.login == LW_CHEEVOS_FAILED)
 		return;
 	ra.state = LW_CHEEVOS_LOADING;
+	ra.cancelled_load = false; /* the last game's cancellation, if never reported */
 	ra.memory_console = 0; /* rebuilt for the new game */
 	ra.memory_ready = false;
 	rc_client_begin_identify_and_load_game(ra.client, RC_CONSOLE_UNKNOWN, path,
 	                                       (const uint8_t *)data, size, load_done, NULL);
+}
+
+void lw_cheevos_unload_game(void)
+{
+	int loader;
+
+	if (!ra.client)
+		return;
+	/* The loader works on rc_client's load of this game: let it finish. */
+	lock();
+	loader = ra.loader;
+	unlock();
+	if (loader != LOADER_IDLE) {
+		if (loader == LOADER_RUNNING)
+			LW_LOGI(MOD, "waiting for the achievement set being prepared");
+		ra.threads.join(ra.threads.user);
+		lock();
+		ra.loader = LOADER_IDLE;
+		unlock();
+	}
+	if (ra.state == LW_CHEEVOS_LOADING) {
+		ra.cancelled_load = true;
+		LW_LOGI(MOD, "the game's achievements were still loading: cancelled");
+	}
+	rc_client_unload_game(ra.client); /* a load under way is aborted */
+	lock();
+	ra.load_pending = false; /* this game's result, never reported now */
+	unlock();
+	ra.memory_console = 0;
+	ra.memory_ready = false;
+	ra.state = ra.login;
+	LW_LOGI(MOD, "game unloaded");
+}
+
+void lw_cheevos_reset(void)
+{
+	if (ra.client)
+		rc_client_reset(ra.client);
+}
+
+void lw_cheevos_summary(struct lw_cheevos_summary *out)
+{
+	const rc_client_user_t *user;
+
+	memset(out, 0, sizeof *out);
+	out->state = ra.client ? ra.state : LW_CHEEVOS_OFF;
+	if (!ra.client)
+		return;
+	user = rc_client_get_user_info(ra.client);
+	if (user && user->display_name)
+		snprintf(out->user, sizeof out->user, "%s", user->display_name);
+	if (ra.state == LW_CHEEVOS_ACTIVE) {
+		rc_client_user_game_summary_t summary;
+
+		rc_client_get_user_game_summary(ra.client, &summary);
+		out->unlocked = summary.num_unlocked_achievements;
+		out->total = summary.num_core_achievements;
+	}
 }
 
 static bool load_pending(int *result)

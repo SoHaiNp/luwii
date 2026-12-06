@@ -26,9 +26,11 @@
  * Arguments come from the loader first (the Homebrew Channel's meta.xml,
  * wiiload), then from args.txt; a ROM given twice is an error.
  *
- * To quit: HOME (Wii Remote or Classic), Start + Z held on a GameCube
- * controller, or the console's Reset button: back to the loader. The
- * console's Power button (or a Wii Remote's) turns the Wii off.
+ * In a game, HOME (Wii Remote or Classic, or Start + Z held on a GameCube
+ * controller) opens the HOME menu (home.c): Resume, Achievements, Reset,
+ * Quit game (back to the list; the core and the achievements' login stay).
+ * In the list, HOME goes back to the loader. The console's Reset button
+ * quits at once; its Power button (or a Wii Remote's) turns the Wii off.
  */
 /* newlib: fileno, fsync and usleep with -std=c99. */
 #define _DEFAULT_SOURCE
@@ -57,6 +59,7 @@
 #include "core/log.h"
 #include "core/health.h"
 #include "core/missed.h"
+#include "core/test_keys.h"
 #include "platform/common/cli.h"
 #include "platform/wii/args.h"
 #include "platform/wii/log_rotate.h"
@@ -85,6 +88,8 @@
 #define SAVE_EXIT_WAIT_MS 5000 /* the battery save at exit waits this long for the card */
 #define MAX_SLOW_MS 1000ul
 #define MAX_SLOW_SET_MS 60000ul
+#define MENU_TEST_FRAME 30 /* --test-menu: HOME pressed after this frame (--test-menu-frame) */
+#define MENU_TEST_START_POLLS 10 /* --test-menu: HOME held this long at the start: no menu */
 
 static u64 t0;
 static bool video_ok;
@@ -415,7 +420,7 @@ static const char *quit_button(void)
 	}
 	if (reset_pressed)
 		return "the console's Reset button";
-	return lw_wii_input_quit_reason();
+	return lw_wii_input_home_reason();
 }
 
 /* One log line with the words, quoted when they hold a space. */
@@ -541,7 +546,7 @@ static void show_error(bool wait, const char *what)
 	       "Press HOME (or Reset) to go back.\n", what);
 	while (!reset_pressed && !power_pressed && clock_ms() - start < ERROR_WAIT_MS) {
 		lw_wii_input_poll(NULL);
-		if (lw_wii_input_quit())
+		if (lw_wii_input_home())
 			break;
 		VIDEO_WaitVSync();
 	}
@@ -622,10 +627,10 @@ static bool battery_open(const char *save_dir, const char *rom)
 	                       sizes[LW_BATTERY_CLOCK], clock_ms());
 }
 
-/* At exit, before the core goes: what the game saved since the last write
- * goes to the card, waiting for the writer (at most SAVE_EXIT_WAIT_MS in
+/* When the game ends, before the core's game goes: what the game saved
+ * since the last write goes to the card, waiting for the writer (at most SAVE_EXIT_WAIT_MS in
  * all), once more if a write failed. Then the writer ends. */
-static void battery_close(void)
+static bool battery_close(void)
 {
 	uint32_t start = clock_ms();
 	unsigned failures = lw_battery_failures(&battery), round;
@@ -649,10 +654,13 @@ static void battery_close(void)
 			        (unsigned)(clock_ms() - start));
 	}
 	lw_battery_close(&battery);
-	if (!lw_wii_save_writer_stop())
+	if (!lw_wii_save_writer_stop()) {
 		LW_LOGE(MOD, "the battery save was still being written after %u ms: the card is stuck, "
 		             "the last save may be lost",
 		        (unsigned)(clock_ms() - start));
+		return false; /* its thread still holds the writer: no next game */
+	}
+	return true;
 }
 
 static const char usage_text[] =
@@ -699,7 +707,406 @@ static const char usage_text[] =
 	"  --test-list KEYS    with --frames and no ROM: the game list, with these\n"
 	"                      buttons pressed in turn, e.g. down,up,a (up, down,\n"
 	"                      left, right, a; a first held-a holds A from the start)\n"
-	"  --test-list-shot FILE  with --test-list: the list's screen (PPM)\n";
+	"  --test-list-shot FILE  with --test-list: the list's screen (PPM)\n"
+	"                      (several scripts separated by |: one each time the\n"
+	"                      list shows, after a Quit game in the HOME menu)\n"
+	"  --test-menu KEYS    with --frames: HOME held at the first game's start\n"
+	"                      (no menu), then pressed after its frame 30: the HOME\n"
+	"                      menu, with these buttons pressed in turn (as\n"
+	"                      --test-list, and b and home)\n"
+	"  --test-menu-frame N with --test-menu: after frame N instead of 30\n"
+	"  --test-menu-shot FILE  with --test-menu: the menu over the game (PPM)\n"
+	"  (--frames counts each game's frames; the run ends when a game reaches it)\n";
+
+/* What main hands play_game: the arguments, and what lasts from game to
+ * game. */
+struct session {
+	const char *base, *save_dir, *shot, *ra_host;
+	const char *menu_keys, *menu_shot; /* --test-menu: the first game only */
+	unsigned long max_frames, slow_ms, menu_frame;
+	void *data; /* the last game's ROM: freed after the core (rc_client hashed it) */
+	bool wait, use_ra, ra_tried, ra_on, power_cut, null_read, overlay;
+	struct lw_health *health_screen, *health_log;
+};
+
+enum played {
+	PLAYED_DONE,  /* the program ends: --frames done, Reset or Power */
+	PLAYED_QUIT,  /* "Quit game" in the HOME menu: back to the list */
+	PLAYED_FAILED /* shown with show_error */
+};
+
+/* What goes on in the HOME menu, with the game paused: the achievements'
+ * timers (a failed unlock's retry) and the server's answers, the battery
+ * save, the log. */
+static bool home_ra_on;
+
+static void home_tick(void)
+{
+	if (home_ra_on) {
+		lw_cheevos_idle();
+		lw_cheevos_poll();
+	}
+	lw_battery_tick(&battery, clock_ms());
+	if (clock_ms() - log_sync_asked_ms >= LOG_SYNC_MS)
+		log_sync(false);
+}
+
+/* The Achievements item's lines. */
+static void menu_status(const struct session *ss, struct lw_menu_status *st)
+{
+	struct lw_cheevos_summary sum;
+	unsigned n = 0;
+
+	memset(st, 0, sizeof *st);
+#define LINE(...) snprintf(st->lines[n++], sizeof st->lines[0], __VA_ARGS__)
+	LINE("RetroAchievements");
+	if (!ss->use_ra) {
+		LINE("Turned off");
+		LINE("(--no-achievements)");
+	} else if (!ss->ra_on) {
+		LINE("Not logged in");
+		LINE("No account on the card");
+	} else {
+		lw_cheevos_summary(&sum);
+		if (sum.user[0])
+			LINE("%s", sum.user);
+		switch (sum.state) {
+		case LW_CHEEVOS_ACTIVE:
+			LINE("%u of %u unlocked", sum.unlocked, sum.total);
+			LINE("Casual mode");
+			break;
+		case LW_CHEEVOS_LOGGING_IN:
+			LINE("Logging in...");
+			break;
+		case LW_CHEEVOS_LOADING:
+		case LW_CHEEVOS_LOGGED_IN:
+			LINE("Loading achievements...");
+			break;
+		case LW_CHEEVOS_NO_GAME:
+			LINE("No achievements");
+			LINE("for this game");
+			break;
+		default:
+			LINE(sum.user[0] ? "Unavailable" : "Login failed");
+			if (n < LW_MENU_STATUS_LINES)
+				LINE("(see the log)");
+			break;
+		}
+	}
+#undef LINE
+	st->count = n;
+}
+
+/* The HOME menu over the paused game. test: the --test-menu run (once). */
+static enum lw_wii_home open_menu(struct session *ss, const char *game, bool test)
+{
+	static const struct lw_wii_home_hooks hooks = { stop_requested, home_tick };
+	struct lw_menu_status st;
+	enum lw_wii_home chosen;
+
+	menu_status(ss, &st);
+	home_ra_on = ss->ra_on;
+	chosen = lw_wii_home_menu(game, &st, &hooks, test ? ss->menu_keys : NULL,
+	                          test ? ss->menu_shot : NULL);
+	if (test)
+		ss->menu_keys = NULL;
+	return chosen;
+}
+
+/* One game. After "Quit game", unloaded (the core and the achievements'
+ * login stay for the next); otherwise the program ends, and main stops the
+ * achievements (an unlock just earned sent with its game still loaded:
+ * rc_client needs it) before the core and its game go. */
+static enum played play_game(struct session *ss, const char *rom)
+{
+	struct lw_core_info info;
+	struct lw_av_info av;
+	struct lw_pace pace;
+	struct lw_missed missed;
+	unsigned long frame = 0, late = 0, refreshes = 0, skipped = 0;
+	unsigned passed = 1;
+	bool audio_ok = false, ra_on = false, home_held = true, quit_to_list = false;
+	const char *name = strrchr(rom, '/') ? strrchr(rom, '/') + 1 : rom;
+	void *data = NULL;
+	size_t size = 0;
+	u64 start, end = 0, pass_start, paused = 0;
+	bool tested_home = false;
+	enum played result = PLAYED_FAILED;
+
+	memset(&last, 0, sizeof last);
+	lw_missed_init(&missed);
+	/* The overlay's numbers from this game on, not the list's time. */
+	lw_health_init(ss->health_screen, ss->health_screen->period_ms);
+	lw_health_init(ss->health_log, ss->health_log->period_ms);
+	if (!(data = lw_cli_read_file(rom, &size)) || !lw_frontend_load(rom, data, size)) {
+		show_error(ss->wait, "The game could not be loaded (see the log).");
+		free(data);
+		return PLAYED_FAILED;
+	}
+	ss->data = data;
+	lw_frontend_av_info(&av);
+	lw_frontend_core_info(&info);
+	LW_LOGI(MOD, "%s %s: %s, %ux%u, %.4f fps, %.0f Hz", info.name, info.version, rom,
+	        av.base_width, av.base_height, av.fps, av.sample_rate);
+	if (!battery_open(ss->save_dir, rom)) {
+		show_error(ss->wait, "Out of memory for the battery save (see the log).");
+		goto out;
+	}
+	/* Logging in (with the first game, once: it lasts from game to game)
+	 * and identifying the game happen on the network thread while the game
+	 * runs; data stays loaded until the game goes. */
+	if (ss->use_ra && !ss->ra_tried) {
+		ss->ra_tried = true;
+		ss->ra_on = lw_wii_ra_start(ss->base, ss->ra_host);
+	}
+	ra_on = ss->ra_on;
+	if (ra_on)
+		lw_cheevos_load_game(rom, data, size);
+	if (!video_ok || !lw_wii_video_start(&av, lw_frontend_pixel_format()) ||
+	    !lw_pace_init(&pace, av.fps, lw_wii_video_refresh_hz())) {
+		show_error(ss->wait, "The video could not start (see the log).");
+		goto out;
+	}
+	LW_LOGI(MOD, "pacing: %s", pace.locked ? "one frame per refresh, sound following"
+	                                       : "the game's own speed, some frames not shown");
+	audio_ok = lw_wii_audio_open(av.sample_rate);
+	log_memory("with the game loaded");
+	log_sync(false);
+
+	/* Each pass of the loop is timed in parts, for core/missed.h: a pass
+	 * that misses a refresh is logged with them. The count starts at a
+	 * refresh: the time taken to start (the game loaded, the log synced)
+	 * shows no game picture, so it is no stutter. */
+	lw_wii_video_wait();
+	start = pass_start = lap_mark = gettime();
+	(void)take_card_us(); /* the writes until now are no pass's */
+	if (ss->menu_keys) /* a HOME held as the game starts opens nothing */
+		lw_wii_input_test_home(MENU_TEST_START_POLLS);
+	while (!reset_pressed && !power_pressed) {
+		unsigned n = lw_pace_frames(&pace, passed), k;
+
+		lw_wii_input_set_network_busy(ra_on && lw_cheevos_network_busy());
+
+		for (k = 0; k < n && !(ss->max_frames && frame == ss->max_frames); k++) {
+			/* With the frame handed to the backend (the texture filled). */
+			lw_frontend_run_frame();
+			if (ss->slow_ms && frame + 1 == SLOW_FRAME)
+				usleep((useconds_t)(ss->slow_ms * 1000));
+			if (ss->null_read && frame + 1 == SLOW_FRAME) {
+				/* Through a volatile address: the compiler may not turn a
+				 * literal null read into a trap of its own. */
+				volatile uintptr_t zero = 0;
+
+				(void)*(volatile u32 *)zero;
+			}
+			lw_missed_add(&missed, LW_MISSED_CORE, lap_us());
+			if (ra_on) {
+				lw_cheevos_do_frame();
+				lw_missed_add(&missed, LW_MISSED_ACHIEVEMENTS, lap_us());
+			}
+			frame++;
+		}
+		lw_missed_frames(&missed, k);
+		skipped += n > 1 ? n - 1 : 0;
+		/* HOME pressed (not held from before: at the start, or the HOME
+		 * that closed the menu): the game pauses in the menu. */
+		{
+			bool home = lw_wii_input_home();
+
+			if (home && !home_held) {
+				u64 opened = gettime();
+				enum lw_wii_home chosen;
+
+				LW_LOGI(MOD, "HOME menu at frame %lu (%s)", frame, lw_wii_input_home_reason());
+				chosen = open_menu(ss, name, ss->menu_keys != NULL);
+				paused += gettime() - opened;
+				home_held = lw_wii_input_home();
+				(void)lw_wii_input_overlay_toggle(); /* L + R held in the menu: not for the game */
+				lw_health_init(ss->health_screen, ss->health_screen->period_ms);
+				if (chosen == LW_WII_HOME_QUIT) {
+					quit_to_list = true;
+					break;
+				}
+				if (chosen == LW_WII_HOME_STOP)
+					break;
+				if (chosen == LW_WII_HOME_RESET) {
+					lw_frontend_reset();
+					if (ra_on)
+						lw_cheevos_reset();
+					LW_LOGI(MOD, "game reset at frame %lu", frame);
+				}
+				/* The pass goes on from now: the menu's time is no stutter. */
+				pass_start = lap_mark = gettime();
+				(void)take_card_us();
+			} else {
+				home_held = home;
+			}
+			/* --test-menu: HOME pressed, as a player would, once. */
+			if (ss->menu_keys && !tested_home && frame >= ss->menu_frame) {
+				lw_wii_input_test_home(LW_TEST_KEYS_HOLD);
+				tested_home = true;
+			}
+		}
+		if (audio_ok)
+			lw_wii_audio_update(&pace);
+		lw_missed_add(&missed, LW_MISSED_SOUND, lap_us());
+		if (lw_wii_video_osd(clock_ms()))
+			lw_missed_mark(&missed, LW_MISSED_NEW_POPUP);
+		{
+			const char *by = lw_wii_input_overlay_toggle();
+			uint32_t now = clock_ms();
+			struct lw_health_extra extra;
+
+			bool screen_due = lw_health_due(ss->health_screen, now);
+			bool log_due = lw_health_due(ss->health_log, now);
+
+			if (screen_due || log_due)
+				health_extra(&extra, ra_on); /* once, for both */
+			if (by) {
+				ss->overlay = !ss->overlay;
+				LW_LOGI(MOD, "health overlay %s (%s)", ss->overlay ? "on" : "off", by);
+				if (!ss->overlay) {
+					lw_wii_video_panel_hide();
+				} else if (ss->health_screen->count) {
+					show_health(ss->health_screen); /* the last second, at once */
+					lw_missed_mark(&missed, LW_MISSED_OVERLAY);
+				}
+			}
+			if (screen_due) {
+				lw_health_update(ss->health_screen, now, &extra);
+				if (ss->overlay) {
+					show_health(ss->health_screen);
+					lw_missed_mark(&missed, LW_MISSED_OVERLAY);
+				}
+			}
+			if (log_due) {
+				char line[512];
+
+				lw_health_update(ss->health_log, now, &extra);
+				lw_health_join(ss->health_log, line, sizeof line);
+				LW_LOGI(MOD, "health over the last %lu s: %s",
+				        (unsigned long)(ss->health_log->period_ms / 1000), line);
+			}
+		}
+		lw_missed_add(&missed, LW_MISSED_POPUP, lap_us());
+		lw_wii_video_draw();
+		lw_missed_add(&missed, LW_MISSED_DRAW, lap_us());
+		if (ss->max_frames && frame == ss->max_frames) {
+			if (ss->power_cut) /* nothing closed, nothing more written */
+				SYS_ResetSystem(SYS_POWEROFF, 0, 0);
+			end = gettime(); /* the run, without the screenshots */
+			snprintf(exit_note, sizeof exit_note, "--frames %lu done", ss->max_frames);
+			lw_wii_audio_close(); /* its statistics, before the pause they make */
+			if (last.pixels && !last.hashed) {
+				last.hash = lw_frame_hash(last.pixels, last.width, last.height, last.pitch,
+				                          last.format);
+				last.hashed = true;
+			}
+			/* The same line as the headless runner prints, for tests/dolphin.py. */
+			if (last.hashed)
+				LW_LOGI(MOD, "frame %lu %016llx %ux%u %s", frame,
+				        (unsigned long long)last.hash, last.width, last.height,
+				        lw_pixel_format_name(last.format));
+			else
+				LW_LOGE(MOD, "no frame produced after %lu frames", frame);
+			if (ss->shot && !lw_wii_video_screenshot(ss->shot)) {
+				snprintf(exit_note, sizeof exit_note, "--frames %lu done, the screenshot failed",
+				         ss->max_frames);
+				goto out;
+			}
+			if (!last.hashed) {
+				snprintf(exit_note, sizeof exit_note, "--frames %lu done, no frame produced",
+				         ss->max_frames);
+				goto out;
+			}
+			lw_wii_video_show();
+			if (ss->shot) {
+				char tv[PATH_MAX_LEN];
+
+				snprintf(tv, sizeof tv, "%s.tv.ppm", ss->shot);
+				if (!lw_wii_video_screenshot_tv(tv)) {
+					snprintf(exit_note, sizeof exit_note,
+					         "--frames %lu done, the TV screenshot failed", ss->max_frames);
+					goto out;
+				}
+			}
+			break;
+		}
+		lw_wii_video_copy();
+		lw_missed_add(&missed, LW_MISSED_COPY, lap_us());
+		if (ra_on && lw_cheevos_network_busy())
+			lw_missed_mark(&missed, LW_MISSED_NETWORK);
+		{
+			uint32_t pass_us = (uint32_t)ticks_to_microsecs(lap_mark - pass_start);
+
+			passed = lw_wii_video_wait();
+			/* The next pass starts at the refresh: what follows is its
+			 * time (its "log" part), the last one's line included. */
+			pass_start = lap_mark = gettime();
+			lw_missed_card(&missed, take_card_us());
+			lw_health_pass(ss->health_screen, missed.part_us, missed.frames, passed, pass_us);
+			lw_health_pass(ss->health_log, missed.part_us, missed.frames, passed, pass_us);
+			lw_missed_end(&missed, passed, pass_us, clock_ms(), frame);
+		}
+		/* Right after the picture went out: the most time before the next. */
+		if (clock_ms() - log_sync_asked_ms >= LOG_SYNC_MS)
+			log_sync(false); /* asked of the writer: never waits for the card */
+		lw_missed_add(&missed, LW_MISSED_LOG, lap_us());
+		lw_battery_tick(&battery, clock_ms()); /* the writing is the save writer's */
+		lw_missed_add(&missed, LW_MISSED_SAVE, lap_us());
+		if (ra_on) {
+			if (lw_cheevos_network_busy()) /* answered now: not busy at the end */
+				lw_missed_mark(&missed, LW_MISSED_NETWORK);
+			lw_cheevos_poll(); /* between frames: answers from the server */
+		}
+		lw_missed_add(&missed, LW_MISSED_SERVER, lap_us());
+		refreshes += passed;
+		late += passed > 1 ? passed - 1 : 0;
+	}
+	lw_missed_finish(&missed);
+	{
+		double secs = (double)ticks_to_microsecs((end ? end : gettime()) - start - paused) / 1e6;
+
+		LW_LOGI(MOD, "%lu frames in %.2f s (%.2f fps; the core asks for %.2f); "
+		             "%lu refreshes, %lu missed, %lu frames not shown; %.1f s in the HOME menu",
+		        frame, secs, secs > 0 ? frame / secs : 0.0, av.fps, refreshes, late, skipped,
+		        (double)ticks_to_microsecs(paused) / 1e6);
+	}
+	if (quit_to_list) {
+		result = PLAYED_QUIT;
+	} else {
+		if (!exit_note[0] && quit_button())
+			snprintf(exit_note, sizeof exit_note, "%s", quit_button());
+		result = PLAYED_DONE;
+	}
+out:
+	lw_missed_finish(&missed); /* if a --frames failure skipped it above */
+	/* Each step on the card before it runs: if one hangs, the log says
+	 * which. The battery save first: the player's progress (written before
+	 * a "Quit game" goes back to the list, too). */
+	if (!battery_close() && result == PLAYED_QUIT) {
+		snprintf(exit_note, sizeof exit_note,
+		         "Quit game, but the battery save's writer is stuck in the card: the program "
+		         "ends instead of going back to the list");
+		result = PLAYED_DONE;
+	}
+	closing_step("the sound");
+	lw_wii_audio_close();
+	if (result != PLAYED_QUIT)
+		return result; /* main stops the achievements, then the core */
+	/* Before the core's game goes (rc_client reads its memory). An unlock's
+	 * answer still on its way is kept until the next game (cheevos.c). */
+	if (ss->ra_on) {
+		closing_step("the game's achievements");
+		lw_cheevos_unload_game();
+	}
+	closing_step("the game");
+	lw_frontend_unload();
+	lw_wii_video_end_game();
+	free(data);
+	ss->data = NULL;
+	return result;
+}
 
 int main(int argc, char **argv)
 {
@@ -710,28 +1117,20 @@ int main(int argc, char **argv)
 	size_t nwords = 0, file_words = 0, i;
 	struct lw_frontend_config config;
 	struct lw_platform platform;
-	struct lw_core_info info;
-	struct lw_av_info av;
-	struct lw_pace pace;
-	struct lw_missed missed;
 	/* The health overlay's text (each second) and the log's (#13). */
 	static struct lw_health health_screen, health_log;
+	static struct session ss;
 	bool overlay = false;
 	const char *base, *rom = NULL, *shot = NULL, *log_spec = NULL, *ra_host = NULL;
-	const char *list_keys = NULL, *list_shot = NULL;
-	unsigned long max_frames = 0, frame = 0, late = 0, refreshes = 0, skipped = 0;
-	unsigned passed = 1;
-	bool core_debug = false, wait = true, audio_ok, use_ra = true, ra_on = false;
+	const char *list_keys = NULL, *list_shot = NULL, *menu_keys = NULL, *menu_shot = NULL;
+	unsigned long max_frames = 0, games = 0, menu_frame = MENU_TEST_FRAME;
+	bool core_debug = false, wait = true, use_ra = true, from_list;
 	bool power_cut = false, stall = false, needs_frames = false, null_read = false;
 	unsigned long slow_ms = 0;
 	char *args_text;
-	void *data = NULL;
-	size_t size = 0;
-	u64 start, end = 0, pass_start;
 	int status = 1;
 
 	t0 = gettime();
-	lw_missed_init(&missed);
 	lw_health_init(&health_screen, LW_HEALTH_OVERLAY_MS);
 	lw_health_init(&health_log, LW_HEALTH_LOG_MS);
 	video_ok = lw_wii_video_init();
@@ -859,6 +1258,20 @@ int main(int argc, char **argv)
 			needs_frames = true;
 		} else if (strcmp(arg, "--test-list-shot") == 0) {
 			list_shot = val;
+		} else if (strcmp(arg, "--test-menu") == 0) {
+			if (!lw_test_keys_valid(val) || strchr(val, '|')) {
+				show_error(wait, "Bad --test-menu.");
+				goto out_log;
+			}
+			menu_keys = val;
+			needs_frames = true;
+		} else if (strcmp(arg, "--test-menu-shot") == 0) {
+			menu_shot = val;
+		} else if (strcmp(arg, "--test-menu-frame") == 0) {
+			if (!lw_cli_parse_count(val, MAX_FRAMES, &menu_frame) || menu_frame == 0) {
+				show_error(wait, "Bad --test-menu-frame.");
+				goto out_log;
+			}
 		} else if (strcmp(arg, "--test-net-stall") == 0) {
 			unsigned long ms;
 
@@ -924,8 +1337,9 @@ int main(int argc, char **argv)
 		show_error(wait, "--screenshot needs --frames.");
 		goto out_log;
 	}
-	if ((list_keys && rom) || (list_shot && !list_keys)) {
-		show_error(wait, "--test-list needs no ROM; --test-list-shot needs --test-list.");
+	if ((list_keys && rom) || (list_shot && !list_keys) || (menu_shot && !menu_keys)) {
+		show_error(wait, "--test-list needs no ROM; --test-list-shot needs --test-list; "
+		                 "--test-menu-shot needs --test-menu.");
 		goto out_log;
 	}
 	if (!lw_cli_set_log_levels(log_spec, core_debug)) {
@@ -935,38 +1349,6 @@ int main(int argc, char **argv)
 	/* After the levels (log.h: set before a second thread starts); until
 	 * now, this thread wrote the lines itself. */
 	log_writer_start();
-	/* No game given: the list, for the player to pick one (a test run
-	 * without --test-list has no one to pick: its first game). */
-	if (!rom && (wait || list_keys)) {
-		switch (video_ok ? lw_wii_game_list(base, stop_requested, list_keys, list_shot,
-		                                    rom_path, sizeof rom_path)
-		                 : LW_WII_LIST_FAILED) {
-		case LW_WII_LIST_PICKED:
-			rom = rom_path;
-			break;
-		case LW_WII_LIST_EMPTY:
-			show_error(wait, "No game found: put a .gb, .gbc or .dmg file in luwii/roms.");
-			goto out_log;
-		case LW_WII_LIST_QUIT:
-			snprintf(exit_note, sizeof exit_note, "left the game list, by %s",
-			         quit_button() ? quit_button() : "nobody");
-			status = 0;
-			goto out_log;
-		case LW_WII_LIST_FAILED:
-			show_error(wait, "The game list failed (see the log).");
-			goto out_log;
-		}
-		/* A + B or L + R held in the list is not a request for the game's
-		 * health overlay. */
-		(void)lw_wii_input_overlay_toggle();
-	} else if (!rom) {
-		if (!first_rom(base, rom_path, sizeof rom_path)) {
-			show_error(wait, "No game found: put a .gb, .gbc or .dmg file in luwii/roms.");
-			goto out_log;
-		}
-		rom = rom_path;
-	}
-
 	snprintf(system_dir, sizeof system_dir, "%s/system", base);
 	snprintf(save_dir, sizeof save_dir, "%s/saves", base);
 	mkdir(system_dir, 0777);
@@ -983,212 +1365,95 @@ int main(int argc, char **argv)
 	platform.input_state = lw_wii_input_state;
 	if (!lw_frontend_init(&platform, &config)) {
 		show_error(wait, "The emulator did not start (see the log).");
-		goto out_log;
-	}
-	if (!(data = lw_cli_read_file(rom, &size)) || !lw_frontend_load(rom, data, size)) {
-		show_error(wait, "The game could not be loaded (see the log).");
 		goto out;
 	}
-	lw_frontend_av_info(&av);
-	lw_frontend_core_info(&info);
-	LW_LOGI(MOD, "%s %s: %s, %ux%u, %.4f fps, %.0f Hz", info.name, info.version, rom,
-	        av.base_width, av.base_height, av.fps, av.sample_rate);
-	if (!battery_open(save_dir, rom)) {
-		show_error(wait, "Out of memory for the battery save (see the log).");
-		goto out;
-	}
-	/* Logging in and identifying the game happen on the network thread
-	 * while the game runs; data stays loaded until the end. */
-	if (use_ra && (ra_on = lw_wii_ra_start(base, ra_host)))
-		lw_cheevos_load_game(rom, data, size);
-	if (!video_ok || !lw_wii_video_start(&av, lw_frontend_pixel_format()) ||
-	    !lw_pace_init(&pace, av.fps, lw_wii_video_refresh_hz())) {
-		show_error(wait, "The video could not start (see the log).");
-		goto out;
-	}
-	LW_LOGI(MOD, "pacing: %s", pace.locked ? "one frame per refresh, sound following"
-	                                       : "the game's own speed, some frames not shown");
-	audio_ok = lw_wii_audio_open(av.sample_rate);
-	log_memory("with the game loaded");
-	log_sync(false);
+	if (video_ok)
+		lw_wii_home_prepare();
 
-	/* Each pass of the loop is timed in parts, for core/missed.h: a pass
-	 * that misses a refresh is logged with them. The count starts at a
-	 * refresh: the time taken to start (the game loaded, the log synced)
-	 * shows no game picture, so it is no stutter. */
-	lw_wii_video_wait();
-	start = pass_start = lap_mark = gettime();
-	(void)take_card_us(); /* the writes until now are no pass's */
-	while (!reset_pressed && !power_pressed) {
-		unsigned n = lw_pace_frames(&pace, passed), k;
-
-		lw_wii_input_set_network_busy(ra_on && lw_cheevos_network_busy());
-
-		for (k = 0; k < n && !(max_frames && frame == max_frames); k++) {
-			/* With the frame handed to the backend (the texture filled). */
-			lw_frontend_run_frame();
-			if (slow_ms && frame + 1 == SLOW_FRAME)
-				usleep((useconds_t)(slow_ms * 1000));
-			if (null_read && frame + 1 == SLOW_FRAME) {
-				/* Through a volatile address: the compiler may not turn a
-				 * literal null read into a trap of its own. */
-				volatile uintptr_t zero = 0;
-
-				(void)*(volatile u32 *)zero;
-			}
-			lw_missed_add(&missed, LW_MISSED_CORE, lap_us());
-			if (ra_on) {
-				lw_cheevos_do_frame();
-				lw_missed_add(&missed, LW_MISSED_ACHIEVEMENTS, lap_us());
-			}
-			frame++;
-		}
-		lw_missed_frames(&missed, k);
-		skipped += n > 1 ? n - 1 : 0;
-		if (lw_wii_input_quit())
-			break;
-		if (audio_ok)
-			lw_wii_audio_update(&pace);
-		lw_missed_add(&missed, LW_MISSED_SOUND, lap_us());
-		if (lw_wii_video_osd(clock_ms()))
-			lw_missed_mark(&missed, LW_MISSED_NEW_POPUP);
-		{
-			const char *by = lw_wii_input_overlay_toggle();
-			uint32_t now = clock_ms();
-			struct lw_health_extra extra;
-
-			bool screen_due = lw_health_due(&health_screen, now);
-			bool log_due = lw_health_due(&health_log, now);
-
-			if (screen_due || log_due)
-				health_extra(&extra, ra_on); /* once, for both */
-			if (by) {
-				overlay = !overlay;
-				LW_LOGI(MOD, "health overlay %s (%s)", overlay ? "on" : "off", by);
-				if (!overlay) {
-					lw_wii_video_panel_hide();
-				} else if (health_screen.count) {
-					show_health(&health_screen); /* the last second, at once */
-					lw_missed_mark(&missed, LW_MISSED_OVERLAY);
-				}
-			}
-			if (screen_due) {
-				lw_health_update(&health_screen, now, &extra);
-				if (overlay) {
-					show_health(&health_screen);
-					lw_missed_mark(&missed, LW_MISSED_OVERLAY);
-				}
-			}
-			if (log_due) {
-				char line[512];
-
-				lw_health_update(&health_log, now, &extra);
-				lw_health_join(&health_log, line, sizeof line);
-				LW_LOGI(MOD, "health over the last %lu s: %s",
-				        (unsigned long)(health_log.period_ms / 1000), line);
-			}
-		}
-		lw_missed_add(&missed, LW_MISSED_POPUP, lap_us());
-		lw_wii_video_draw();
-		lw_missed_add(&missed, LW_MISSED_DRAW, lap_us());
-		if (max_frames && frame == max_frames) {
-			if (power_cut) /* nothing closed, nothing more written */
-				SYS_ResetSystem(SYS_POWEROFF, 0, 0);
-			end = gettime(); /* the run, without the screenshots */
-			snprintf(exit_note, sizeof exit_note, "--frames %lu done", max_frames);
-			lw_wii_audio_close(); /* its statistics, before the pause they make */
-			if (last.pixels && !last.hashed) {
-				last.hash = lw_frame_hash(last.pixels, last.width, last.height, last.pitch,
-				                          last.format);
-				last.hashed = true;
-			}
-			/* The same line as the headless runner prints, for tests/dolphin.py. */
-			if (last.hashed)
-				LW_LOGI(MOD, "frame %lu %016llx %ux%u %s", frame,
-				        (unsigned long long)last.hash, last.width, last.height,
-				        lw_pixel_format_name(last.format));
-			else
-				LW_LOGE(MOD, "no frame produced after %lu frames", frame);
-			if (shot && !lw_wii_video_screenshot(shot)) {
-				snprintf(exit_note, sizeof exit_note, "--frames %lu done, the screenshot failed",
-				         max_frames);
+	memset(&ss, 0, sizeof ss);
+	ss.base = base;
+	ss.save_dir = save_dir;
+	ss.shot = shot;
+	ss.ra_host = ra_host;
+	ss.menu_keys = menu_keys;
+	ss.menu_shot = menu_shot;
+	ss.max_frames = max_frames;
+	ss.menu_frame = menu_frame;
+	ss.slow_ms = slow_ms;
+	ss.wait = wait;
+	ss.use_ra = use_ra;
+	ss.power_cut = power_cut;
+	ss.null_read = null_read;
+	ss.overlay = overlay;
+	ss.health_screen = &health_screen;
+	ss.health_log = &health_log;
+	/* No game given: the list, for the player to pick one (a test run
+	 * without --test-list has no one to pick: its first game). Again after
+	 * each "Quit game". */
+	from_list = !rom && (wait || list_keys);
+	for (;;) {
+		if (from_list) {
+			switch (video_ok ? lw_wii_game_list(base, stop_requested, list_keys,
+			                                    games ? NULL : list_shot, rom_path,
+			                                    sizeof rom_path)
+			                 : LW_WII_LIST_FAILED) {
+			case LW_WII_LIST_PICKED:
+				rom = rom_path;
+				break;
+			case LW_WII_LIST_EMPTY:
+				show_error(wait, "No game found: put a .gb, .gbc or .dmg file in luwii/roms.");
+				goto out;
+			case LW_WII_LIST_QUIT:
+				snprintf(exit_note, sizeof exit_note, "left the game list, by %s",
+				         quit_button() ? quit_button() : "nobody");
+				status = 0;
+				goto out;
+			case LW_WII_LIST_FAILED:
+				show_error(wait, "The game list failed (see the log).");
 				goto out;
 			}
-			if (!last.hashed) {
-				snprintf(exit_note, sizeof exit_note, "--frames %lu done, no frame produced",
-				         max_frames);
+			/* A + B or L + R held in the list is not a request for the
+			 * game's health overlay. */
+			(void)lw_wii_input_overlay_toggle();
+		} else if (!rom) {
+			if (!first_rom(base, rom_path, sizeof rom_path)) {
+				show_error(wait, "No game found: put a .gb, .gbc or .dmg file in luwii/roms.");
 				goto out;
 			}
-			lw_wii_video_show();
-			if (shot) {
-				char tv[PATH_MAX_LEN];
-
-				snprintf(tv, sizeof tv, "%s.tv.ppm", shot);
-				if (!lw_wii_video_screenshot_tv(tv)) {
-					snprintf(exit_note, sizeof exit_note,
-					         "--frames %lu done, the TV screenshot failed", max_frames);
-					goto out;
-				}
-			}
+			rom = rom_path;
+		}
+		games++;
+		switch (play_game(&ss, rom)) {
+		case PLAYED_DONE:
+			status = 0;
+			goto out;
+		case PLAYED_FAILED:
+			goto out;
+		case PLAYED_QUIT:
 			break;
 		}
-		lw_wii_video_copy();
-		lw_missed_add(&missed, LW_MISSED_COPY, lap_us());
-		if (ra_on && lw_cheevos_network_busy())
-			lw_missed_mark(&missed, LW_MISSED_NETWORK);
-		{
-			uint32_t pass_us = (uint32_t)ticks_to_microsecs(lap_mark - pass_start);
-
-			passed = lw_wii_video_wait();
-			/* The next pass starts at the refresh: what follows is its
-			 * time (its "log" part), the last one's line included. */
-			pass_start = lap_mark = gettime();
-			lw_missed_card(&missed, take_card_us());
-			lw_health_pass(&health_screen, missed.part_us, missed.frames, passed, pass_us);
-			lw_health_pass(&health_log, missed.part_us, missed.frames, passed, pass_us);
-			lw_missed_end(&missed, passed, pass_us, clock_ms(), frame);
+		/* "Quit game": back to the list (also after a game given in
+		 * args.txt or by wiiload), but a test run without --test-list has
+		 * no one to pick a game. */
+		if (!video_ok || (!wait && !list_keys)) {
+			snprintf(exit_note, sizeof exit_note,
+			         "Quit game in the HOME menu (no game list in a test run without "
+			         "--test-list)");
+			status = 0;
+			goto out;
 		}
-		/* Right after the picture went out: the most time before the next. */
-		if (clock_ms() - log_sync_asked_ms >= LOG_SYNC_MS)
-			log_sync(false); /* asked of the writer: never waits for the card */
-		lw_missed_add(&missed, LW_MISSED_LOG, lap_us());
-		lw_battery_tick(&battery, clock_ms()); /* the writing is the save writer's */
-		lw_missed_add(&missed, LW_MISSED_SAVE, lap_us());
-		if (ra_on) {
-			if (lw_cheevos_network_busy()) /* answered now: not busy at the end */
-				lw_missed_mark(&missed, LW_MISSED_NETWORK);
-			lw_cheevos_poll(); /* between frames: answers from the server */
-		}
-		lw_missed_add(&missed, LW_MISSED_SERVER, lap_us());
-		refreshes += passed;
-		late += passed > 1 ? passed - 1 : 0;
+		from_list = true;
+		rom = NULL;
+		log_memory("back at the game list");
 	}
-	lw_missed_finish(&missed);
-	{
-		double secs = (double)ticks_to_microsecs((end ? end : gettime()) - start) / 1e6;
-
-		LW_LOGI(MOD, "%lu frames in %.2f s (%.2f fps; the core asks for %.2f); "
-		             "%lu refreshes, %lu missed, %lu frames not shown",
-		        frame, secs, secs > 0 ? frame / secs : 0.0, av.fps, refreshes, late, skipped);
-	}
-	if (!exit_note[0] && quit_button())
-		snprintf(exit_note, sizeof exit_note, "%s", quit_button());
-	status = 0;
 out:
-	lw_missed_finish(&missed); /* if a --frames failure skipped it above */
-	/* Each step on the card before it runs: if one hangs, the log says
-	 * which. The battery save first: the player's progress. */
-	battery_close();
-	closing_step("the sound");
-	lw_wii_audio_close();
-	/* Before the core goes (rc_client reads its memory); waits up to 5 s for
-	 * requests in flight, an unlock just earned above all, and 3 s for the
-	 * network worker. */
+	/* Waits up to 5 s for requests in flight, an unlock just earned above
+	 * all, and 3 s for the network worker. */
 	closing_step("achievements and the network");
 	lw_wii_ra_stop(5000);
 	closing_step("the core");
 	lw_frontend_deinit();
-	free(data);
+	free(ss.data);
 	log_memory("at exit");
 out_log:
 	lw_wii_input_report();

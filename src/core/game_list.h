@@ -12,11 +12,10 @@
  *     if it changed, lw_game_list_draw(&list, pixels, pitch, w, h)
  *   lw_game_list_free(&list)
  *
- * Moving: up and down one game, left and right one page; held, the last
- * one pressed repeats after LW_GAME_LIST_REPEAT_DELAY_MS, every
- * LW_GAME_LIST_REPEAT_MS. A picks the selected game. Only a press counts:
- * a button already held at the first input (the A that started the program
- * from the Homebrew Channel, a direction) does nothing until released.
+ * Moving: up and down one game, left and right one page; A picks the
+ * selected game. Presses and repeats as core/nav.h: a button already held
+ * at the first input (the A that started the program from the Homebrew
+ * Channel, a direction) does nothing until released.
  * Start does not pick: on the GameCube controller, Start + Z is the way
  * out. Quitting (HOME, Start + Z) is the platform's.
  *
@@ -36,18 +35,20 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "core/nav.h"
+
 #define LW_GAME_LIST_MAX 2000 /* games kept; the rest of a bigger folder (in its order) is left out */
 #define LW_GAME_LIST_NAME_MAX 255 /* bytes of a file name (FAT's long names) */
-#define LW_GAME_LIST_REPEAT_DELAY_MS 400
-#define LW_GAME_LIST_REPEAT_MS 80
+#define LW_GAME_LIST_REPEAT_DELAY_MS LW_NAV_REPEAT_DELAY_MS
+#define LW_GAME_LIST_REPEAT_MS LW_NAV_REPEAT_MS
 
-/* Buttons, as a mask (the platform maps its controllers to them). */
+/* Buttons: core/nav.h's (left and right: a page; BACK does nothing). */
 enum {
-	LW_LIST_UP = 1u << 0,
-	LW_LIST_DOWN = 1u << 1,
-	LW_LIST_LEFT = 1u << 2,  /* a page up */
-	LW_LIST_RIGHT = 1u << 3, /* a page down */
-	LW_LIST_PICK = 1u << 4   /* A */
+	LW_LIST_UP = LW_NAV_UP,
+	LW_LIST_DOWN = LW_NAV_DOWN,
+	LW_LIST_LEFT = LW_NAV_LEFT,
+	LW_LIST_RIGHT = LW_NAV_RIGHT,
+	LW_LIST_PICK = LW_NAV_PICK
 };
 
 enum lw_list_action {
@@ -63,10 +64,7 @@ struct lw_game_list {
 	size_t selected;
 	size_t top;    /* the first name shown */
 	size_t rows;   /* names a screen shows: set by lw_game_list_draw */
-	unsigned held; /* the buttons of the last input */
-	bool started;  /* an input was seen (the buttons held from before) */
-	unsigned repeat_move; /* the move held down, repeating */
-	uint32_t repeat_at;
+	struct lw_nav nav;
 };
 
 void lw_game_list_init(struct lw_game_list *l);
