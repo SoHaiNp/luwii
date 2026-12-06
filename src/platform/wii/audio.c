@@ -33,6 +33,7 @@ static int16_t block[BLOCK_FRAMES * 2] ATTRIBUTE_ALIGN(32);
 static AESNDPB *voice;
 static double core_rate;
 static bool playing;
+static bool aesnd_on; /* AESND_Init once; later games unpause it */
 static unsigned long last_missing, refills;
 
 /* DSP interrupt: the voice has taken the previous block. AESND copies the
@@ -54,7 +55,14 @@ bool lw_wii_audio_open(double rate)
 	}
 	lw_audio_ring_init(&ring, ring_storage, RING_FRAMES);
 	core_rate = rate;
-	AESND_Init();
+	last_missing = refills = 0;
+	playing = false;
+	if (!aesnd_on) {
+		AESND_Init();
+		aesnd_on = true;
+	} else {
+		AESND_Pause(false); /* paused by the last game's lw_wii_audio_close */
+	}
 	voice = AESND_AllocateVoiceWithArg(on_voice, NULL);
 	if (!voice) {
 		LW_LOGE(MOD, "no AESND voice: no sound");
@@ -115,6 +123,19 @@ void lw_wii_audio_update(const struct lw_pace *pace)
 		playing = true;
 	}
 	AESND_SetVoiceFrequency(voice, (f32)lw_pace_audio_rate(pace, core_rate, fill, TARGET_FRAMES));
+}
+
+void lw_wii_audio_pause(void)
+{
+	u32 level;
+
+	if (!voice || !playing)
+		return;
+	AESND_SetVoiceStop(voice, true);
+	_CPU_ISR_Disable(level);
+	memset(block, 0, sizeof block); /* not the cut-short block again */
+	_CPU_ISR_Restore(level);
+	playing = false; /* lw_wii_audio_update plays again once refilled */
 }
 
 void lw_wii_audio_close(void)

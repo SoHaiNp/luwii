@@ -9,16 +9,23 @@
  *     D-pad or stick, A = A, B = B, X = X, Y = Y, L = L, R = R, Z = Select,
  *     Start = Start
  *
- * Buttons go by their printed names (A is A), not by position. To quit:
- * HOME, or Start + Z held for a second on a GameCube controller, or the
- * console's Reset button.
+ * Buttons go by their printed names (A is A), not by position. HOME (on
+ * the Wii Remote or the Classic Controller), or Start + Z held for a
+ * second on a GameCube controller, is the HOME button (lw_wii_input_home):
+ * in a game it opens the HOME menu, in the game list it goes back to the
+ * loader. The console's Reset button quits at once.
+ *
+ * In the list and the menu (lw_wii_input_nav, core/nav.h): the D-pad or a
+ * stick moves, A chooses (not Start: Start + Z is the GameCube's HOME),
+ * B or HOME goes back.
  *
  * For validation on a real Wii, the log (module "pad") records each
  * controller connected or disconnected (any port, with the Wii Remote's
  * expansion), once the change has lasted half a second, never per frame
  * (at most MAX_CHANGES lines a port); and at exit, player 1's controllers
- * that were used, with their presses (any button, HOME included). The quit
- * button goes to main.c's exit line (lw_wii_input_quit_reason).
+ * that were used, with their presses (any button, HOME included). The HOME
+ * button that left the list goes to main.c's exit line
+ * (lw_wii_input_home_reason).
  *
  * The health overlay (#13) is toggled by holding, for a second, L + R on
  * the Classic Controller or the GameCube controller, or A + B on the Wii
@@ -60,6 +67,7 @@
 
 #include "core/dropout.h"
 #include "core/log.h"
+#include "core/nav.h"
 #include "libretro/libretro.h"
 
 #define MOD "pad"
@@ -81,9 +89,11 @@
 #define TEST_DISCONNECT_AT 300 /* --test-pad-disconnect: the Wii closes the link then */
 
 static uint16_t state;
-static bool quit;
-static const char *quit_reason;
-static unsigned gc_quit_polls;
+static bool home;
+static const char *home_reason;
+static unsigned gc_home_polls;
+static unsigned test_home_polls; /* --test-menu: HOME held for these polls */
+static uint16_t masked; /* held when the menu closed: not the game's until released */
 static unsigned overlay_polls;
 static bool overlay_toggled;
 static const char *overlay_by;
@@ -597,6 +607,8 @@ void lw_wii_input_poll(void *user)
 	s_gc = apply(gamecube, sizeof gamecube / sizeof gamecube[0], gc);
 	s_gc |= gamecube_stick();
 	state = (uint16_t)(s_remote | s_classic | s_gc);
+	masked &= state; /* released: the game's again */
+	state &= (uint16_t)~masked;
 	/* Every button counts (HOME too), and a stick as its directions. */
 	count_presses(0, remote & 0xffffu);
 	count_presses(1, WPAD_Data(0) && WPAD_Data(0)->exp.type == WPAD_EXP_CLASSIC
@@ -605,18 +617,22 @@ void lw_wii_input_poll(void *user)
 	count_presses(2, (gc & 0xffffu) | ((u32)gamecube_stick() << 16));
 
 	if ((gc & (PAD_BUTTON_START | PAD_TRIGGER_Z)) == (PAD_BUTTON_START | PAD_TRIGGER_Z))
-		gc_quit_polls++;
+		gc_home_polls++;
 	else
-		gc_quit_polls = 0;
+		gc_home_polls = 0;
 	if (remote & WPAD_BUTTON_HOME)
-		quit_reason = "HOME on Wii Remote 1";
+		home_reason = "HOME on Wii Remote 1";
 	else if (remote & WPAD_CLASSIC_BUTTON_HOME)
-		quit_reason = "HOME on the Classic Controller";
-	else if (gc_quit_polls >= QUIT_HOLD_POLLS)
-		quit_reason = "Start + Z held on the GameCube controller";
+		home_reason = "HOME on the Classic Controller";
+	else if (gc_home_polls >= QUIT_HOLD_POLLS)
+		home_reason = "Start + Z held on the GameCube controller";
 	else
-		quit_reason = NULL;
-	quit = quit_reason != NULL;
+		home_reason = NULL;
+	if (test_home_polls) {
+		test_home_polls--;
+		home_reason = "HOME (a test's)";
+	}
+	home = home_reason != NULL;
 
 	{
 		const char *by = NULL;
@@ -661,14 +677,46 @@ int16_t lw_wii_input_state(void *user, unsigned port, unsigned device, unsigned 
 	return id < 16 ? (int16_t)((state >> id) & 1) : 0;
 }
 
-bool lw_wii_input_quit(void)
+bool lw_wii_input_home(void)
 {
-	return quit;
+	return home;
 }
 
-const char *lw_wii_input_quit_reason(void)
+const char *lw_wii_input_home_reason(void)
 {
-	return quit_reason;
+	return home_reason;
+}
+
+void lw_wii_input_test_home(unsigned polls)
+{
+	test_home_polls = polls;
+}
+
+void lw_wii_input_mask_held(void)
+{
+	masked = state;
+	state = 0;
+}
+
+unsigned lw_wii_input_nav(void)
+{
+	static const struct {
+		unsigned id, nav;
+	} map[] = {
+		{ RETRO_DEVICE_ID_JOYPAD_UP, LW_NAV_UP },
+		{ RETRO_DEVICE_ID_JOYPAD_DOWN, LW_NAV_DOWN },
+		{ RETRO_DEVICE_ID_JOYPAD_LEFT, LW_NAV_LEFT },
+		{ RETRO_DEVICE_ID_JOYPAD_RIGHT, LW_NAV_RIGHT },
+		{ RETRO_DEVICE_ID_JOYPAD_A, LW_NAV_PICK },
+		{ RETRO_DEVICE_ID_JOYPAD_B, LW_NAV_BACK },
+	};
+	unsigned b = home ? LW_NAV_BACK : 0;
+	size_t i;
+
+	for (i = 0; i < sizeof map / sizeof map[0]; i++)
+		if (state & (1u << map[i].id))
+			b |= map[i].nav;
+	return b;
 }
 
 void lw_wii_input_report(void)

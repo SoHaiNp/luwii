@@ -65,7 +65,7 @@ static unsigned osd_tex_w, osd_tex_h;
 static int osd_max_w, osd_max_h; /* osd_pixels' size */
 static GXTexObj osd_obj;
 static struct lw_osd_box osd_box;
-static bool osd_ready;
+static bool osd_ready, osd_failed;
 
 /* The health panel: the same, for its largest box. */
 static uint32_t *panel_pixels;
@@ -182,6 +182,30 @@ static bool panel_alloc(void)
 	return true;
 }
 
+/* The whole-screen texture (the game list, the HOME menu), once: before
+ * the first game at the latest, so that opening the menu never allocates. */
+static bool screen_alloc(void)
+{
+	if (screen_tex)
+		return true;
+	lw_tile_size(rmode->fbWidth, rmode->efbHeight, LW_PIXEL_XRGB8888, &screen_tex_w,
+	             &screen_tex_h, &screen_bytes);
+	screen_tex = memalign(32, screen_bytes);
+	if (!screen_tex) {
+		LW_LOGE(MOD, "out of memory for a screen (%lu bytes)", (unsigned long)screen_bytes);
+		return false;
+	}
+	GX_InitTexObj(&screen_obj, screen_tex, (u16)screen_tex_w, (u16)screen_tex_h, GX_TF_RGBA8,
+	              GX_CLAMP, GX_CLAMP, GX_FALSE);
+	GX_InitTexObjLOD(&screen_obj, GX_NEAR, GX_NEAR, 0, 0, 0, GX_FALSE, GX_FALSE, GX_ANISO_1);
+	screen_box.x = screen_box.y = 0;
+	screen_box.w = rmode->fbWidth;
+	screen_box.h = rmode->efbHeight;
+	screen_box.scale = 1;
+	screen_box.compact = false;
+	return true;
+}
+
 /* The GPU, once (for the game list or the game, whichever comes first):
  * its command queue, the framebuffer and its copy to the TV, and one
  * textured rectangle in screen pixels. */
@@ -268,7 +292,7 @@ bool lw_wii_video_start(const struct lw_av_info *av, enum lw_pixel_format format
 
 	/* The notes' buffer and texture, once, for the largest note on this
 	 * screen. Without them the game still runs, without notes. */
-	{
+	if (!osd_tex && !osd_failed) {
 		int w, h;
 
 		lw_osd_max_box(rmode->fbWidth, rmode->efbHeight, &w, &h);
@@ -292,10 +316,13 @@ bool lw_wii_video_start(const struct lw_av_info *av, enum lw_pixel_format format
 			free(osd_tex);
 			osd_pixels = NULL;
 			osd_tex = NULL;
+			osd_failed = true;
 		}
 	}
 
 	panel_alloc(); /* without it the game runs, without the overlay */
+	if (!screen_alloc())
+		LW_LOGW(MOD, "the HOME menu will not show (no memory for its screen)");
 
 	GX_CopyDisp(xfb[current_xfb], GX_TRUE);
 	GX_DrawDone();
@@ -342,8 +369,8 @@ bool lw_wii_video_osd(uint32_t now_ms)
 	return true;
 }
 
-/* A note or the panel over the picture: its texels' alpha (0 or 255)
- * chooses between it and what is under it. */
+/* A note, the panel or the menu over the picture: its texels' alpha
+ * blends it with what is under it (0 or 255, but the menu's dimming). */
 static void draw_box(GXTexObj *obj, const struct lw_osd_box *box, unsigned tw, unsigned th)
 {
 	s16 x0 = (s16)box->x, y0 = (s16)box->y;
@@ -406,6 +433,8 @@ void lw_wii_video_draw(void)
 	GX_Position2s16(x0, y1);
 	GX_TexCoord2f32(0, v);
 	GX_End();
+	if (screen_ready) /* the HOME menu, its alpha dimming the game */
+		draw_box(&screen_obj, &screen_box, screen_tex_w, screen_tex_h);
 	if (osd_ready && lw_osd_showing())
 		draw_box(&osd_obj, &osd_box, osd_tex_w, osd_tex_h);
 	if (panel_ready)
@@ -436,26 +465,8 @@ void lw_wii_video_size(int *w, int *h)
 
 bool lw_wii_video_screen(const uint32_t *pixels)
 {
-	if (!rmode || !gx_start())
+	if (!rmode || !gx_start() || !screen_alloc())
 		return false;
-	if (!screen_tex) {
-		lw_tile_size(rmode->fbWidth, rmode->efbHeight, LW_PIXEL_XRGB8888, &screen_tex_w,
-		             &screen_tex_h, &screen_bytes);
-		screen_tex = memalign(32, screen_bytes);
-		if (!screen_tex) {
-			LW_LOGE(MOD, "out of memory for a screen (%lu bytes)", (unsigned long)screen_bytes);
-			return false;
-		}
-		GX_InitTexObj(&screen_obj, screen_tex, (u16)screen_tex_w, (u16)screen_tex_h,
-		              GX_TF_RGBA8, GX_CLAMP, GX_CLAMP, GX_FALSE);
-		GX_InitTexObjLOD(&screen_obj, GX_NEAR, GX_NEAR, 0, 0, 0, GX_FALSE, GX_FALSE,
-		                 GX_ANISO_1);
-		screen_box.x = screen_box.y = 0;
-		screen_box.w = rmode->fbWidth;
-		screen_box.h = rmode->efbHeight;
-		screen_box.scale = 1;
-		screen_box.compact = false;
-	}
 	/* The GPU is done with the texture: lw_wii_video_draw waited for it. */
 	lw_tile_argb(screen_tex, screen_tex_w, pixels, rmode->fbWidth, rmode->efbHeight,
 	             rmode->fbWidth);
@@ -466,13 +477,25 @@ bool lw_wii_video_screen(const uint32_t *pixels)
 
 void lw_wii_video_screen_end(void)
 {
-	screen_ready = false;
-	free(screen_tex);
-	screen_tex = NULL;
+	screen_ready = false; /* the texture stays, for the next screen */
 }
 
 void lw_wii_video_panel_hide(void)
 {
+	panel_ready = false;
+}
+
+void lw_wii_video_end_game(void)
+{
+	GX_DrawDone(); /* the GPU is done with the texture */
+	free(tex);
+	tex = NULL;
+	tex_bytes = 0;
+	tex_w = tex_h = 0;
+	frame_w = frame_h = 0;
+	scale = 0;
+	bad_frame_logged = false;
+	osd_ready = false;
 	panel_ready = false;
 }
 

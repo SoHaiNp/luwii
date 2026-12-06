@@ -11,6 +11,7 @@
 #include "core/battery.h"
 #include "core/frontend.h"
 #include "core/log.h"
+#include "core/menu.h"
 #include "core/pace.h"
 
 /* ---- video.c ---------------------------------------------------------- */
@@ -23,8 +24,14 @@ bool lw_wii_video_init(void);
 double lw_wii_video_refresh_hz(void);
 /* "640x480 interlaced, NTSC" and the like, for the log. */
 const char *lw_wii_video_mode_name(void);
-/* The GPU (GX) and the texture for the core's largest frame. */
+/* The GPU (GX) and the texture for the core's largest frame; the buffers
+ * for notes, the health panel and a whole screen (the HOME menu), once:
+ * nothing is allocated while the game runs. Again for each game, after
+ * lw_wii_video_end_game. */
 bool lw_wii_video_start(const struct lw_av_info *av, enum lw_pixel_format format);
+/* The game is gone: its texture freed, no game picture drawn (the game
+ * list's screen shows again). */
+void lw_wii_video_end_game(void);
 /* lw_platform.video: converts the frame into the texture (4x4 tiles). */
 void lw_wii_video_frame(void *user, const void *pixels, unsigned width, unsigned height,
                         size_t pitch, enum lw_pixel_format format);
@@ -44,10 +51,11 @@ void lw_wii_video_panel_hide(void);
 /* The EFB's size, the screen given to core/osd and core/game_list (0 x 0
  * without a video mode). */
 void lw_wii_video_size(int *w, int *h);
-/* A whole screen before the game (the game list): pixels, the EFB's size in
- * ARGB8888 values, shown by every lw_wii_video_draw until a game frame comes
- * (starts the GPU if lw_wii_video_start has not). Again for each change.
- * false if it cannot show (no memory). lw_wii_video_screen_end frees it. */
+/* A whole screen: pixels, the EFB's size in ARGB8888 values, shown by
+ * every lw_wii_video_draw until lw_wii_video_screen_end: the game list
+ * (starts the GPU if lw_wii_video_start has not), or the HOME menu over
+ * the game's last picture (its alpha blending the two). Again for each
+ * change. false if it cannot show (no memory: only before the first game). */
 bool lw_wii_video_screen(const uint32_t *pixels);
 void lw_wii_video_screen_end(void);
 /* Writes what lw_wii_video_draw left in the GPU's framebuffer (EFB) as a
@@ -80,8 +88,11 @@ size_t lw_wii_audio_push(void *user, const int16_t *frames, size_t count);
 /* Once per refresh: starts playback when the buffer is full enough, and sets
  * the playback rate (core/pace.h). */
 void lw_wii_audio_update(const struct lw_pace *pace);
+/* The game paused (the HOME menu): silence at once. lw_wii_audio_update
+ * starts again once the game has refilled the buffer. */
+void lw_wii_audio_pause(void);
 /* Logs the statistics (played, dropped and missing audio) and stops; a
- * second call does nothing. */
+ * second call does nothing. Again lw_wii_audio_open for the next game. */
 void lw_wii_audio_close(void);
 
 /* ---- input.c ---------------------------------------------------------- */
@@ -95,10 +106,19 @@ void lw_wii_input_poll(void *user);
 int16_t lw_wii_input_state(void *user, unsigned port, unsigned device, unsigned index,
                            unsigned id);
 /* HOME on the Wii Remote or the Classic, or Start + Z held for a second on
- * the GameCube controller (seen by the last poll). */
-bool lw_wii_input_quit(void);
-/* What asked to quit ("HOME on Wii Remote 1", ...), or NULL. */
-const char *lw_wii_input_quit_reason(void);
+ * the GameCube controller (seen by the last poll): held now. */
+bool lw_wii_input_home(void);
+/* Which ("HOME on Wii Remote 1", ...), or NULL. */
+const char *lw_wii_input_home_reason(void);
+/* The buttons held at the last poll as core/nav.h's: directions (D-pad or
+ * a stick), A (PICK), B or HOME (BACK). */
+unsigned lw_wii_input_nav(void);
+/* When the HOME menu closes: the buttons held now (the A that chose
+ * Resume) are not the game's until released. */
+void lw_wii_input_mask_held(void);
+/* Tests (--test-menu, and the word "home" of --test-list and --test-menu):
+ * HOME held for the next polls polls, as if pressed. */
+void lw_wii_input_test_home(unsigned polls);
 /* At exit: a log line per controller of player 1 that was used, with its
  * presses (sticks count as D-pad presses), or "no controller was used";
  * then Wii Remote 1's dropouts (core/dropout.h) and battery. */
@@ -166,10 +186,10 @@ void lw_wii_ra_test_inline(void);
  * receives its path (and base/last-game.dat its name). After
  * lw_wii_video_init; the list's screen is gone when it returns.
  *
- * test_keys (--test-list, else NULL): buttons pressed one after the other
- * from the 20th refresh, e.g. "down,up,a" (up, down, left, right, a); a
- * first word "held-a" holds A from the start until shortly before (the
- * 16th refresh), as the A that started the program; at least one key. test_shot (or NULL): the screen at the 10th refresh, as
+ * test_keys (--test-list, else NULL): core/test_keys.h's scripts, the
+ * first for the list's first showing, the next after a "Quit game", e.g.
+ * "held-a,down,a|a"; no script for a showing is a failure. test_shot (or
+ * NULL): the screen at the 10th refresh of the first showing, as
  * lw_wii_video_screenshot. With test_keys, nothing picked in 600 refreshes
  * is a failure. */
 enum lw_wii_list {
@@ -182,5 +202,36 @@ enum lw_wii_list lw_wii_game_list(const char *base, bool (*stop)(void), const ch
                                   const char *test_shot, char *rom, size_t size);
 /* A --test-list value that lw_wii_game_list takes. */
 bool lw_wii_list_test_valid(const char *keys);
+
+/* ---- home.c ----------------------------------------------------------- */
+
+/* The HOME menu's screen buffer, once (after lw_wii_video_init, before the
+ * first game): false (logged) without memory, and then HOME does nothing. */
+bool lw_wii_home_prepare(void);
+/* What the HOME menu (#79, core/menu.h) did. */
+enum lw_wii_home {
+	LW_WII_HOME_RESUME,
+	LW_WII_HOME_RESET,
+	LW_WII_HOME_QUIT,  /* Quit game: back to the game list */
+	LW_WII_HOME_STOP,  /* the console's Reset or Power: the program ends */
+	LW_WII_HOME_FAILED /* logged; the game resumes */
+};
+/* While the menu is open, each refresh, for the work that goes on with the
+ * game paused (achievements' timers and answers, the battery save, the
+ * log). */
+struct lw_wii_home_hooks {
+	bool (*stop)(void); /* the console's Reset or Power */
+	void (*tick)(void);
+};
+/* The HOME menu over the paused game until resumed or an item chosen:
+ * game: its file name; status: the Achievements item's lines (may be
+ * NULL). test_keys (--test-menu, else NULL): core/test_keys.h's script,
+ * nothing chosen in 600 refreshes then resumes (logged as a failure);
+ * test_shot (or NULL): the screen at the 10th refresh; with test_keys, no
+ * clock (the screen is the same at every run). The game's sound is
+ * paused before and its last picture stays under the menu. */
+enum lw_wii_home lw_wii_home_menu(const char *game, const struct lw_menu_status *status,
+                                  const struct lw_wii_home_hooks *hooks, const char *test_keys,
+                                  const char *test_shot);
 
 #endif

@@ -167,7 +167,12 @@ $(OUT)/test_osd: $(OUT)/obj/tests/unit/test_osd.o $(OUT)/obj/src/core/osd.o $(OU
 	$(CC) $(LINK_FLAGS) -o $@ $^
 
 $(OUT)/test_game_list: $(OUT)/obj/tests/unit/test_game_list.o $(OUT)/obj/src/core/game_list.o \
-  $(OUT)/obj/src/core/osd.o $(OUT)/obj/src/core/font_8x16.o
+  $(OUT)/obj/src/core/nav.o $(OUT)/obj/src/core/osd.o $(OUT)/obj/src/core/font_8x16.o
+	$(CC) $(LINK_FLAGS) -o $@ $^
+
+$(OUT)/test_menu: $(OUT)/obj/tests/unit/test_menu.o $(OUT)/obj/src/core/menu.o \
+  $(OUT)/obj/src/core/nav.o $(OUT)/obj/src/core/test_keys.o $(OUT)/obj/src/core/osd.o \
+  $(OUT)/obj/src/core/font_8x16.o
 	$(CC) $(LINK_FLAGS) -o $@ $^
 
 $(OUT)/test_pace: $(OUT)/obj/tests/unit/test_pace.o $(OUT)/obj/src/core/pace.o
@@ -239,10 +244,11 @@ $(LINUX_LIB) $(LINUX_COMMON_LIB) &: $(FLAGS_STAMP) $(CORE_OVERRIDES) $(CORE_HEAD
 # opens and no sound plays; the picture goes through SDL's software renderer
 # and is read back from the window. Images go to build/test-output (or
 # build/test-output-san), so the two kinds of run do not overwrite each other.
-test: $(LINUX_BIN) $(SDL2_BIN) $(UNIT_TESTS) $(OUT)/test_osd $(OUT)/test_game_list $(HTTP_LIVE)
+test: $(LINUX_BIN) $(SDL2_BIN) $(UNIT_TESTS) $(OUT)/test_osd $(OUT)/test_game_list $(OUT)/test_menu $(HTTP_LIVE)
 	@for t in $(UNIT_TESTS); do $$t || exit 1; done
 	@mkdir -p $(TEST_OUT)/osd && $(OUT)/test_osd tests/osd $(TEST_OUT)/osd
 	@$(OUT)/test_game_list tests/osd $(TEST_OUT)/osd
+	@$(OUT)/test_menu tests/osd $(TEST_OUT)/osd
 	python3 tests/http_live.py --bin $(HTTP_LIVE) --out $(TEST_OUT)/http
 	python3 tests/cheevos_live.py --runner $(LINUX_BIN) --sdl2 $(SDL2_BIN) --out $(TEST_OUT)/cheevos
 	python3 tests/acid2.py --runner $(LINUX_BIN) --sdl2 $(SDL2_BIN) --out $(TEST_OUT)

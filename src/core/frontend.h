@@ -13,6 +13,7 @@
  *                                         retro_init
  *   lw_frontend_load(path, data, size)    retro_load_game
  *   lw_frontend_run_frame()               one retro_run, repeatedly
+ *   lw_frontend_reset()                   retro_reset (the HOME menu's Reset)
  *   lw_frontend_unload()                  retro_unload_game
  *   lw_frontend_deinit()                  retro_deinit
  *
@@ -91,6 +92,9 @@ void lw_frontend_av_info(struct lw_av_info *out);
  * a successful load it is known before the first frame. */
 enum lw_pixel_format lw_frontend_pixel_format(void);
 void lw_frontend_run_frame(void);
+/* The game restarts, as the console's reset button would (the battery save
+ * kept). */
+void lw_frontend_reset(void);
 /* Core memory (RETRO_MEMORY_SAVE_RAM, RETRO_MEMORY_SYSTEM_RAM, ...), for
  * rcheevos. NULL with *size 0 if the core does not expose it. */
 void *lw_frontend_memory(unsigned id, size_t *size);

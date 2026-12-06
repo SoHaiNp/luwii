@@ -472,6 +472,12 @@ const struct retro_memory_map *lw_frontend_memory_map(void)
 	return fe.memory_map.num_descriptors ? &fe.memory_map : NULL;
 }
 
+void lw_frontend_reset(void)
+{
+	if (fe.loaded)
+		retro_reset();
+}
+
 void lw_frontend_unload(void)
 {
 	if (!fe.loaded)

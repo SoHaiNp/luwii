@@ -182,6 +182,11 @@ class FakeRA:
         self.award_failures = 0     # how many award requests to answer 503
         self.many = False
         self.big = False
+        # Set directly by tests/dolphin.py: the unlocks' answers late, and
+        # saying none is left (the game completed: rc_client then looks at
+        # the current game).
+        self.award_delay = 0.0
+        self.award_remaining = 1
 
     def reset(self, award_failures=0, many=False, big=False):
         with self.lock:
@@ -219,7 +224,8 @@ class FakeRA:
                     return 503, None
                 self.granted.append(int(form.get("a", "0")))
                 return 200, {"Success": True, "Score": 0, "SoftcoreScore": 15,
-                             "AchievementID": int(form.get("a", "0")), "AchievementsRemaining": 1}
+                             "AchievementID": int(form.get("a", "0")),
+                             "AchievementsRemaining": self.award_remaining}
             if r == "ping":
                 return 200, {"Success": True}
             return 400, {"Success": False, "Error": "unexpected request " + r}
@@ -239,6 +245,8 @@ def make_handler(state):
                 state.requests.append((form, dict(self.headers)))
                 state.everything.append((form, dict(self.headers)))
             status, answer = state.answer(form)
+            if form.get("r") == "awardachievement" and state.award_delay:
+                time.sleep(state.award_delay)  # outside the lock
             data = json.dumps(answer).encode() if answer is not None else b"Service Unavailable"
             self.send_response(status)
             self.send_header("Content-Type", "application/json" if answer is not None else "text/plain")
