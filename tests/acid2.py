@@ -31,6 +31,7 @@ Exit status: 0 if everything passed, 1 otherwise.
 """
 import argparse
 import hashlib
+import math
 import os
 import struct
 import subprocess
@@ -308,6 +309,82 @@ def find_picture(rows, game_w, game_h):
             raise ValueError(f"window row {y}: the bars around the picture are not black "
                              f"(expected a {scale}x picture at ({x0},{y0}))")
     return [row[x0:x1] for row in rows[y0:y1]], scale
+
+
+def picture_rect(game_w, game_h, aspect, screen_w, screen_h, pixel_aspect=1.0):
+    """core/picture.h's rule, written again (#106): (x, y, w, h, rows) of a
+    game_w x game_h frame at the core's aspect (None or <= 0: square
+    pixels) on a screen whose pixels are pixel_aspect as wide as tall."""
+    if not aspect or aspect <= 0:
+        aspect = game_w / game_h
+    rows = max(1, screen_h // game_h)
+    while True:
+        h = game_h * rows
+        w = math.floor(h * aspect / pixel_aspect + 0.5)
+        if w <= screen_w:
+            break
+        if w <= screen_w * 1.10 or rows == 1:  # LW_PICTURE_SQUEEZE_MAX
+            w = screen_w
+            break
+        rows -= 1
+    return (screen_w - w) // 2, (screen_h - h) // 2, w, h, rows
+
+
+def find_shaped(rows, game_w, game_h, aspect, pixel_aspect=1.0):
+    """Returns the game picture from a whole-screen read-back, placed by the
+    core's aspect (picture_rect), checking the bars around it are black."""
+    height, width = len(rows), len(rows[0])
+    x0, y0, w, h, _ = picture_rect(game_w, game_h, aspect, width, height, pixel_aspect)
+    black = {(0, 0, 0)}
+    for y, row in enumerate(rows):
+        bars = row if y < y0 or y >= y0 + h else row[:x0] + row[x0 + w:]
+        if set(bars) - black:
+            raise ValueError(f"screen row {y}: the bars around the picture are not black "
+                             f"(expected a {w}x{h} picture at ({x0},{y0}))")
+    return [row[x0:x0 + w] for row in rows[y0:y0 + h]]
+
+
+def shrink(rows, game_w, game_h):
+    """Undoes a nearest-neighbour scale whose width need not be a whole
+    multiple: each game line a band of whole screen lines, each game pixel
+    the columns between its edges (gx * w / game_w). Every screen pixel
+    wholly inside a game pixel must be that pixel's colour; the columns a
+    pixel's edge crosses are not checked (the scaler rounds them either
+    way)."""
+    height, width = len(rows), len(rows[0])
+    if height % game_h or width < game_w:
+        raise ValueError(f"picture {width}x{height} is not whole lines of a {game_w}x{game_h} game")
+    r = height // game_h
+    out = []
+    for gy in range(game_h):
+        row = []
+        for gx in range(game_w):
+            left, right = gx * width / game_w, (gx + 1) * width / game_w
+            px = rows[gy * r][int((gx + 0.5) * width / game_w)]
+            for dy in range(r):
+                for x in range(math.ceil(left), math.floor(right)):
+                    if rows[gy * r + dy][x] != px:
+                        raise ValueError(f"game pixel ({gx},{gy}) is not one colour: the "
+                                         "scaling is not nearest-neighbour or not in place")
+            row.append(px)
+        out.append(row)
+    return out
+
+
+def sample_flat(rows, game_w, game_h):
+    """For a filtered picture (no longer one colour per game pixel): the
+    colour at each game pixel's centre column, and None where it may be
+    blended (a neighbour across is another colour, so the caller's
+    reference must say which). Returns the game_w x game_h samples."""
+    height, width = len(rows), len(rows[0])
+    r = height // game_h
+    return [[rows[gy * r + r // 2][int((gx + 0.5) * width / game_w)] for gx in range(game_w)]
+            for gy in range(game_h)]
+
+
+def blended(rows, colours):
+    """How many pixels are none of these colours (a filter's blends)."""
+    return sum(1 for row in rows for px in row if px not in colours)
 
 
 def downscale(rows, scale):

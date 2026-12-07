@@ -5,11 +5,16 @@ and the acid2 references:
   - the same frame: the hash of frame 300 equals the headless runner's on
     Linux (core, frontend and byte order on a big-endian machine);
   - the picture: the GPU framebuffer (read back by the program) holds the
-    game at the largest whole scale, centred on black, every Game Boy pixel
-    one uniform block, equal to the acid2 reference (as tests/acid2.py
-    checks the SDL2 window); and what the TV gets (the XFB, back to RGB)
-    has the same colours in the middle of each block, so the copy to the TV
-    framebuffer is in place too;
+    game at the core's shape on the Wii's pixels (#106: 528x432 for the
+    Game Boy's square pixels, 3 lines per line, 3.3 columns per pixel),
+    centred on black, every Game Boy pixel one colour wherever it fills a
+    whole Wii pixel, equal to the acid2 reference; at the width before
+    #106 (480) it must fail; and what the TV gets (the XFB, back to RGB)
+    has the same colours in the middle of each game pixel, so the copy to
+    the TV framebuffer is in place too;
+  - the scalers (#106, --test-scaler): linear and sharp draw the same
+    place, the same colours wherever a game pixel's neighbours across are
+    its colour, and blended colours where two meet (nearest has none);
   - the log: no warning or error from LuWii, the log file on the SD card
     written, a refresh for every frame;
   - with no game on the card, the program says so and exits;
@@ -137,7 +142,7 @@ import zlib
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(REPO, "tests"))
-import acid2  # noqa: E402  (read_ppm, read_png, find_picture, downscale, compare)
+import acid2  # noqa: E402  (read_ppm, read_png, find_shaped, shrink, compare)
 import battery_rom  # noqa: E402  (the counter ROM, #30)
 import cheevos_live  # noqa: E402  (the fake RetroAchievements server)
 from http.server import ThreadingHTTPServer  # noqa: E402
@@ -170,6 +175,7 @@ MENU_FRAME = 30  # main.c's MENU_TEST_FRAME
 MENU_DIM = (36, 36, 36)  # test_menu's dimming over its grey stand-in (0x80)
 MENU_DIM_ALPHA = 0xB8  # core/menu.c's DIM
 MENU_TOLERANCE = 2  # per channel: the GPU's blending rounds its own way
+WII_PIXEL = 10 / 11  # a Wii pixel's width over its height on a 4:3 TV (480i, #106)
 
 # tests/acid2.py's two matching cases, with its core options. The TV check
 # is for the grey one only: 4:2:2 shares colour between pixel pairs.
@@ -328,15 +334,17 @@ def audio_problems(log):
     return problems
 
 
-def tv_mismatches(tv, efb, x0, y0, scale, game_w, game_h, shift=0):
+def tv_mismatches(tv, efb, rect, game_w, game_h, shift=0):
     """Game pixels whose middle in the TV picture differs from the
-    framebuffer's colour (shift: compare one block off, for the control)."""
+    framebuffer's colour (shift: compare one game pixel off, for the
+    control). rect: acid2.picture_rect's (x, y, w, h, rows)."""
+    x0, y0, w, _, rows = rect
+    centre = [x0 + int((gx + 0.5) * w / game_w) for gx in range(game_w)]
     bad = []
-    mid = scale // 2
     for gy in range(game_h):
         for gx in range(game_w - shift):
-            ex, ey = x0 + gx * scale + mid, y0 + gy * scale + mid
-            want = efb[ey][ex + shift * scale]
+            ex, ey = centre[gx], y0 + gy * rows + rows // 2
+            want = efb[ey][centre[gx + shift]]
             got = tv[ey][ex]
             if any(abs(a - b) > TV_TOLERANCE for a, b in zip(got, want)):
                 bad.append((gx, gy, got, want))
@@ -456,11 +464,24 @@ def run_case(case, dol, runner, outdir):
     acid2.write_png(os.path.join(outdir, case["name"] + "-tv.png"), tv)
     reference = acid2.read_png(os.path.join(acid2.ROMS, case["reference"]))
     game_w, game_h = len(reference[0]), len(reference)
+    # The core's shape on the Wii's pixels (#106): Gambatte's square
+    # pixels, 528x432 on 640x480, not the 480 of a whole 3x.
+    rect = acid2.picture_rect(game_w, game_h, game_w / game_h, len(efb[0]), len(efb), WII_PIXEL)
     try:
-        picture, scale = acid2.find_picture(efb, game_w, game_h)
-        game = acid2.downscale(picture, scale)
+        game = acid2.shrink(acid2.find_shaped(efb, game_w, game_h, game_w / game_h, WII_PIXEL),
+                            game_w, game_h)
     except ValueError as e:
         return problems + [f"framebuffer: {e}"]
+    want = f"-> {rect[2]}x{rect[3]} at ({rect[0]},{rect[1]}) on {len(efb[0])}x{len(efb)}"
+    if not re.search(r"\] I picture: .*%s .*, nearest$" % re.escape(want), log, re.M):
+        problems.append(f"no 'picture: ... {want} ..., nearest' line in the log")
+    try:  # negative control: the width before #106 (square Wii pixels) must not pass
+        old = acid2.shrink(acid2.find_shaped(efb, game_w, game_h, game_w / game_h, 1.0),
+                           game_w, game_h)
+        if not acid2.compare(old, reference, case["compare"])[0]:
+            problems.append("negative control: the picture also passed at the width before #106")
+    except ValueError:
+        pass
     bad, first, _ = acid2.compare(game, reference, case["compare"])
     if bad:
         problems.append(f"framebuffer: {bad} pixels differ from the reference; first: " + "; ".join(first))
@@ -471,23 +492,96 @@ def run_case(case, dol, runner, outdir):
             problems.append(f"negative control: a one-pixel change gave {mbad} mismatches, not 1")
     if cheevos_live.popup_pixels(efb_path)[0]:
         problems.append("a popup's gold pixels in the framebuffer, without achievements")
-    x0, y0 = (len(efb[0]) - game_w * scale) // 2, (len(efb) - game_h * scale) // 2
     if case["tv"]:
         if len(tv) != len(efb) or len(tv[0]) != len(efb[0]):
             problems.append(f"TV picture {len(tv[0])}x{len(tv)}, framebuffer {len(efb[0])}x{len(efb)}")
         else:
-            off = tv_mismatches(tv, efb, x0, y0, scale, game_w, game_h)
+            off = tv_mismatches(tv, efb, rect, game_w, game_h)
             if off:
                 gx, gy, got, want = off[0]
                 problems.append(f"TV picture: {len(off)} game pixels off; first ({gx},{gy}) "
                                 f"got {got} want {want}")
-            elif not tv_mismatches(tv, efb, x0, y0, scale, game_w, game_h, shift=1):
+            elif not tv_mismatches(tv, efb, rect, game_w, game_h, shift=1):
                 problems.append("negative control: the TV picture matched one block off")
-    summary = (f"frame hash as on Linux, sound played at the game's speed, framebuffer {len(efb[0])}x{len(efb)} with a {scale}x "
-               f"picture equal to the reference" + (", TV picture in place, older logs moved up" if case["tv"]
+    summary = (f"frame hash as on Linux, sound played at the game's speed, framebuffer {len(efb[0])}x{len(efb)} with a "
+               f"{rect[2]}x{rect[3]} picture (the core's shape) equal to the reference, not at the old width" + (", TV picture in place, older logs moved up" if case["tv"]
                   else ", a failed log rotation keeping the last log")
                + "; exit reason logged")
     return problems or summary
+
+
+def run_scalers(dol, outdir):
+    """dmg-acid2 with --test-scaler linear, then sharp, against the nearest
+    picture of the dmg-acid2 case (run it first)."""
+    case = next(c for c in CASES if c["name"] == "dmg-acid2")
+    plain = os.path.join(outdir, "dmg-acid2-efb.ppm")
+    if not os.path.isfile(plain):
+        return ["no dmg-acid2-efb.ppm: run the dmg-acid2 case first"]
+    efb = acid2.read_ppm(plain)
+    gw, gh = 160, 144
+    try:
+        nearest = acid2.shrink(acid2.find_shaped(efb, gw, gh, gw / gh, WII_PIXEL), gw, gh)
+    except ValueError as e:
+        return [f"the nearest picture: {e}"]
+    colours = {px for row in nearest for px in row}
+    flat = [(gx, gy) for gy in range(gh) for gx in range(1, gw - 1)
+            if nearest[gy][gx - 1] == nearest[gy][gx] == nearest[gy][gx + 1]]
+    problems, notes = [], []
+    if acid2.blended(acid2.find_shaped(efb, gw, gh, gw / gh, WII_PIXEL), colours):
+        problems.append("control: the nearest picture has blended colours")
+    for name in ("linear", "sharp"):
+        rom = os.path.join(acid2.ROMS, case["rom"])
+        base = fresh_card()
+        shutil.copy(rom, os.path.join(base, "roms"))
+        with open(os.path.join(base, "args.txt"), "w") as f:
+            f.write(f"--frames {FRAMES} --screenshot sd:/luwii/shot.ppm --no-achievements "
+                    f"--test-scaler {name}\n" + " ".join(option_args(case["options"])) + "\n")
+        proc, log = run_dolphin(dol)
+        with open(os.path.join(outdir, f"scaler-{name}.log"), "w") as f:
+            f.write(log)
+        if proc.returncode != 0 or "timed out" in proc.stderr:
+            problems.append(f"{name}: run-dolphin.sh failed ({proc.returncode}) or no exit")
+            continue
+        problems += [f"{name}: unexpected: {n}" for n in ours_noisy(log)]
+        if not re.search(r"\] I picture: 160x144 at aspect 1\.1111 -> 528x432 at \(56,24\) "
+                         r"on 640x480 .*, %s$" % name, log, re.M):
+            problems.append(f"{name}: no 'picture: ... 528x432 at (56,24) ..., {name}' line")
+        shot = os.path.join(base, "shot.ppm")
+        if not os.path.isfile(shot):
+            problems.append(f"{name}: no screenshot")
+            continue
+        rows = acid2.read_ppm(shot)
+        acid2.write_png(os.path.join(outdir, f"scaler-{name}.png"), rows)
+        try:
+            picture = acid2.find_shaped(rows, gw, gh, gw / gh, WII_PIXEL)
+        except ValueError as e:
+            problems.append(f"{name}: {e}")
+            continue
+        # Each game line a band of whole screen lines: the filter never
+        # blends two lines.
+        rows_per = len(picture) // gh
+        bands = [gy for gy in range(gh) for dy in range(1, rows_per)
+                 if picture[gy * rows_per + dy] != picture[gy * rows_per]]
+        if bands:
+            problems.append(f"{name}: the screen lines of game line {bands[0]} differ "
+                            f"({len(bands)} in all): two lines blended")
+        got = acid2.sample_flat(picture, gw, gh)
+        off = [(x, y) for x, y in flat if got[y][x] != nearest[y][x]]
+        if off:
+            x, y = off[0]
+            problems.append(f"{name}: {len(off)} of {len(flat)} flat game pixels differ from "
+                            f"nearest's; first ({x},{y}) {got[y][x]} want {nearest[y][x]}")
+        # Negative control: compared two game pixels off across (one is
+        # within a flat pixel's own run), some must differ.
+        if not [1 for x, y in flat if x + 2 < gw and got[y][x] != nearest[y][x + 2]]:
+            problems.append(f"{name}: negative control: two pixels off matched too")
+        n = acid2.blended(picture, colours)
+        if not n:
+            problems.append(f"{name}: no blended colour: the filter did not apply")
+        notes.append(f"{name} {n} blended pixels")
+    return problems or ("linear and sharp: the same 528x432 place, the flat game pixels "
+                        f"({len(flat)}) as nearest's, two pixels off caught; " + ", ".join(notes)
+                        + ", nearest none")
 
 
 def run_achievements(dol, outdir):
@@ -2050,7 +2144,8 @@ def main():
         os.remove(stale)
     dol = os.path.abspath(opts.dol)
     runs = [(c["name"], lambda c=c: run_case(c, dol, opts.runner, opts.out)) for c in CASES]
-    runs += [("no-game", run_no_game), ("achievements", run_achievements),
+    runs += [("scalers", run_scalers),
+             ("no-game", run_no_game), ("achievements", run_achievements),
              ("power-cut", run_power_cut), ("net-stall", run_net_stall),
              ("slow-frame", run_slow_frame), ("slow-card", run_slow_card),
              ("battery", run_battery), ("pad-dropout", run_pad_dropout),

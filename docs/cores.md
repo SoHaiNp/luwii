@@ -58,6 +58,7 @@ The build working is the start. For a core that goes to players:
 - **The "no game" message** names them: "No game found: put a .fds, .nes, .unf, .unif or .zip file in luwii/roms."
 - **The achievements:** rcheevos finds the console from the game's hash, and the User-Agent names the core (`<core>_libretro/<version>`).
 - **The frame rate, the sound's rate and the picture's size**, from the core.
+- **The picture's shape:** the core's `aspect_ratio` (0: square pixels), at its height a whole multiple of the frame's, on the screen's own pixel shape (the Wii's are 10/11 as wide as tall; #106, `src/core/picture.h`); followed when the core changes its geometry.
 
 ## What does not (yet)
 

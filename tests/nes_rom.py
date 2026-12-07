@@ -31,6 +31,10 @@ colour, not the colours (see tests/nes.py).
 Written byte by byte (6502 machine code) by the small assembler below, which
 works out the addresses and the branches. Python standard library only;
 `python3 tests/nes_rom.py FILE.nes` writes the ROM.
+
+`--shape-card` writes another picture instead, for measuring a real TV
+(#106): a ring round and a block square at the NES's 8:7 pixels, and a
+border on the 256x224 that FCEUmm shows (see shape_card).
 """
 import sys
 
@@ -155,7 +159,9 @@ class Asm:
         return bytes(self.code)
 
 
-def program():
+def program(palette=None, screen=None):
+    palette = PALETTE if palette is None else palette
+    screen = nametable() if screen is None else screen
     a = Asm(ORIGIN)
     ABS, REL = "abs", "rel"
     a.label("reset")
@@ -204,7 +210,7 @@ def program():
     a.op(0xBD, (ABS, "palette"))        # lda palette,x
     a.op(0x8D, 0x07, 0x20)              # sta $2007
     a.op(0xE8)                          # inx
-    a.op(0xE0, len(PALETTE))            # cpx #32
+    a.op(0xE0, len(palette))            # cpx #32
     a.op(0xD0, (REL, "palette_loop"))   # bne
     # The first nametable and its attributes: 1024 bytes at $2000.
     a.op(0xA9, 0x20, 0x8D, 0x06, 0x20)  # lda #$20; sta $2006
@@ -233,25 +239,64 @@ def program():
     a.label("interrupt")
     a.op(0x40)                          # rti
     a.label("palette")
-    a.op(*PALETTE)
+    a.op(*palette)
     # The nametable on a page boundary (the copy loop goes by whole pages).
     while a.here() & 0xFF:
         a.op(0x00)
     a.label("screen")
-    a.op(*nametable())
+    a.op(*screen)
     code = a.resolve()
     return code, a.labels
 
 
-def make_rom():
-    code, labels = program()
+# The shape card (#106): for measuring on a real TV, not for make test. A
+# ring that is round, and a block that is square, on a NES's TV (its 8:7
+# pixels): 84 pixels across for 96 lines of radius, a 42x48 block; a
+# border on the 256x224 that FCEUmm shows (lines 8 to 231), to see the
+# TV's overscan. White, orange and blue on black.
+CARD_PALETTE = [0x0F, 0x30, 0x27, 0x21] * 8
+
+
+def shape_card():
+    """The card's tiles and nametable, from its 256x240 picture of colour
+    indices (0-3), with the same tiles shared."""
+    cx, cy, r = 128, 120, 96
+    rx = r * 7 / 8
+    pic = [[0] * 256 for _ in range(240)]
+    for y in range(240):
+        for x in range(256):
+            d = (((x + 0.5 - cx) / rx) ** 2 + ((y + 0.5 - cy) / r) ** 2) ** 0.5
+            if 1 - 2.5 / r <= d <= 1:
+                pic[y][x] = 1
+            if abs(x + 0.5 - cx) <= 21 and abs(y + 0.5 - cy) <= 24:
+                pic[y][x] = 2
+            if y in (8, 231) or (x in (0, 255) and 8 <= y <= 231):
+                pic[y][x] = 3
+    tiles, cells = {}, bytearray()
+    for row in range(30):
+        for col in range(32):
+            t = tile(["".join(str(pic[row * 8 + y][col * 8 + x]) for x in range(8))
+                      for y in range(8)])
+            cells.append(tiles.setdefault(t, len(tiles)))
+    if len(tiles) > 256:
+        raise ValueError("the card needs more than 256 tiles")
+    return list(tiles), bytes(cells) + bytes(64)
+
+
+def make_rom(card=False):
+    if card:
+        tiles, screen = shape_card()
+        code, labels = program(CARD_PALETTE, screen)
+    else:
+        tiles = TILES
+        code, labels = program()
     prg = bytearray(PRG_SIZE)
     prg[:len(code)] = code
     for at, name in ((0x3FFA, "interrupt"), (0x3FFC, "reset"), (0x3FFE, "interrupt")):
         target = labels[name]
         prg[at:at + 2] = bytes((target & 0xFF, target >> 8))
     chr_rom = bytearray(CHR_SIZE)
-    data = b"".join(TILES)
+    data = b"".join(tiles)
     chr_rom[:len(data)] = data
     header = b"NES\x1a" + bytes([PRG_SIZE // 16384, CHR_SIZE // 8192,
                                  0x02,   # mapper 0, horizontal mirroring, battery
@@ -267,7 +312,8 @@ def counter(save_ram):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
-        sys.exit(f"usage: {sys.argv[0]} FILE.nes")
-    with open(sys.argv[1], "wb") as f:
-        f.write(make_rom())
+    card = sys.argv[1:2] == ["--shape-card"]
+    if len(sys.argv) != 2 + card:
+        sys.exit(f"usage: {sys.argv[0]} [--shape-card] FILE.nes")
+    with open(sys.argv[-1], "wb") as f:
+        f.write(make_rom(card))

@@ -29,6 +29,7 @@
 #include "core/frontend.h"
 #include "core/log.h"
 #include "core/osd.h"
+#include "core/picture.h"
 #include "platform/common/cli.h"
 #include "platform/common/ra_account.h"
 #include "libretro/libretro.h"
@@ -111,39 +112,46 @@ static void on_video(void *user, const void *pixels, unsigned width, unsigned he
 	rect.w = (int)width;
 	rect.h = (int)height;
 	SDL_UpdateTexture(v->texture, &rect, pixels, (int)pitch);
-	if (width != v->w || height != v->h) {
-		v->w = width;
-		v->h = height;
-		SDL_RenderSetLogicalSize(v->renderer, (int)width, (int)height);
-	}
+	v->w = width;
+	v->h = height;
 }
 
+/* The picture in window pixels (core/picture.h, #106): the core's aspect
+ * on square pixels, its height a whole multiple of the frame's, centred;
+ * nearest-neighbour, so the columns are of uneven width when the width is
+ * not a whole multiple (the NES's 8:7). */
 static void draw(struct video *v)
 {
-	SDL_Rect src;
+	SDL_Rect src, dst;
+	struct lw_av_info av;
+	struct lw_picture pic;
+	int ow, oh;
 
-	src.x = src.y = 0;
-	src.w = (int)v->w;
-	src.h = (int)v->h;
 	SDL_SetRenderDrawColor(v->renderer, 0, 0, 0, 255);
 	SDL_RenderClear(v->renderer);
-	if (v->w)
-		SDL_RenderCopy(v->renderer, v->texture, &src, NULL);
+	lw_frontend_av_info(&av);
+	if (v->w && v->h && SDL_GetRendererOutputSize(v->renderer, &ow, &oh) == 0 && ow > 0 &&
+	    oh > 0 && lw_picture_place(v->w, v->h, av.aspect_ratio, (unsigned)ow, (unsigned)oh, 1, &pic)) {
+		src.x = src.y = 0;
+		src.w = (int)v->w;
+		src.h = (int)v->h;
+		dst.x = pic.x;
+		dst.y = pic.y;
+		dst.w = pic.w;
+		dst.h = pic.h;
+		SDL_RenderCopy(v->renderer, v->texture, &src, &dst);
+	}
 	if (v->osd_ready && lw_osd_showing()) {
 		SDL_Rect part = { 0, 0, v->osd_box.w, v->osd_box.h };
-		SDL_Rect dst = { v->osd_box.x, v->osd_box.y, v->osd_box.w, v->osd_box.h };
+		SDL_Rect box = { v->osd_box.x, v->osd_box.y, v->osd_box.w, v->osd_box.h };
 
-		/* In window pixels: drop the game's logical size for this copy. */
-		SDL_RenderSetLogicalSize(v->renderer, 0, 0);
-		SDL_RenderCopy(v->renderer, v->osd, &part, &dst);
-		SDL_RenderSetLogicalSize(v->renderer, (int)v->w, (int)v->h);
-		SDL_RenderSetIntegerScale(v->renderer, SDL_TRUE);
+		SDL_RenderCopy(v->renderer, v->osd, &part, &box);
 	}
 }
 
 /* Reads back the whole window, black bars included (call between draw and
  * present), and writes it as a binary PPM. Lets tests check the video path
- * after the core: texture format, integer scaling, centring. */
+ * after the core: texture format, the picture's place and width. */
 static bool screenshot(struct video *v, const char *path)
 {
 	int w, h;
@@ -156,12 +164,7 @@ static bool screenshot(struct video *v, const char *path)
 	rgb = calloc((size_t)w * (size_t)h, 3);
 	if (!rgb)
 		return false;
-	/* SDL reads the current viewport, which the logical size shrinks to
-	 * the game area; drop it for the read, then put it back. */
-	SDL_RenderSetLogicalSize(v->renderer, 0, 0);
 	ok = SDL_RenderReadPixels(v->renderer, NULL, SDL_PIXELFORMAT_RGB24, rgb, w * 3) == 0;
-	SDL_RenderSetLogicalSize(v->renderer, (int)v->w, (int)v->h);
-	SDL_RenderSetIntegerScale(v->renderer, SDL_TRUE);
 	if (!ok)
 		LW_LOGE(MOD, "cannot read the window back: %s", SDL_GetError());
 	f = ok ? fopen(path, "wb") : NULL;
@@ -259,9 +262,17 @@ static bool open_video(struct video *v, const char *title, const struct lw_av_in
 	v->tex_w = av->max_width;
 	v->tex_h = av->max_height;
 	SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "nearest");
-	v->window = SDL_CreateWindow(title, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
-	                             (int)(av->base_width * scale), (int)(av->base_height * scale),
-	                             flags);
+	/* The window: the game's height times the scale, its width the
+	 * picture's at that height (core/picture.h): a 3x NES window is
+	 * 878x672. */
+	{
+		struct lw_picture pic = { 0, 0, 640, 480, 1, 1, 1 }; /* if the core gave no size */
+
+		(void)lw_picture_place(av->base_width, av->base_height, av->aspect_ratio, 1u << 15,
+		                       av->base_height * (unsigned)scale, 1, &pic);
+		v->window = SDL_CreateWindow(title, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
+		                             pic.w, pic.h, flags);
+	}
 	if (!v->window) {
 		LW_LOGE(MOD, "cannot open a window: %s", SDL_GetError());
 		return false;
@@ -277,10 +288,6 @@ static bool open_video(struct video *v, const char *title, const struct lw_av_in
 		LW_LOGE(MOD, "cannot create a %ux%u texture: %s", v->tex_w, v->tex_h, SDL_GetError());
 		return false;
 	}
-	/* Whole multiples of the game's size only: every Game Boy pixel becomes
-	 * the same square of screen pixels, with black bars around if needed. */
-	SDL_RenderSetLogicalSize(v->renderer, (int)av->base_width, (int)av->base_height);
-	SDL_RenderSetIntegerScale(v->renderer, SDL_TRUE);
 	{
 		SDL_RendererInfo info;
 
@@ -337,7 +344,7 @@ static void usage(FILE *out)
 {
 	fprintf(out,
 	        "usage: luwii-sdl2 [options] <rom>\n"
-	        "  --scale N           window size in multiples of the game picture (1-10, default 4)\n"
+	        "  --scale N           window height in multiples of the game's (1-10, default 4)\n"
 	        "  --fullscreen        start in full screen (F11 toggles)\n"
 	        "  --option KEY=VAL    set a core option (repeatable; unknown keys or values fail)\n"
 	        "  --system-dir DIR    directory for BIOS files (default: none)\n"

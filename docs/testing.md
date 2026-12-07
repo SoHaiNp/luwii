@@ -8,7 +8,7 @@ Tests compare against ground truth wherever it exists (upstream reference images
 | `make SANITIZE=1 test` | locally; CI's `sanitizers` job | the same, with AddressSanitizer and UndefinedBehaviorSanitizer |
 | `make check-licenses` | after `make wii`; CI's `wii` job | the licenses of everything linked into the `.dol` |
 | `make check-licenses-linux` | CI's `linux` job | the same for the PC programs, sources only, as warnings |
-| `make test-dolphin` | locally only | the Wii program in Dolphin: 21 cases, several minutes (`CORE=fceumm`: the NES case) |
+| `make test-dolphin` | locally only | the Wii program in Dolphin: 22 cases, several minutes (`CORE=fceumm`: the NES case) |
 
 `main` is protected: a pull request cannot be merged until `wii`, `linux` and `sanitizers` pass. What only a real Wii can show (its network stack, CPU cache, timing, real controllers) is tested by hand; see [Not covered](#not-covered).
 
@@ -46,6 +46,7 @@ Python scripts use the standard library only. Output goes to `build/test-output/
 | `test_pace` | frame pacing and the audio rate |
 | `test_settings` | `luwii/settings.cfg` |
 | `test_tile` | the Wii's 4x4 texture tiles, against positions worked out by hand from the GX layout |
+| `test_picture` | the picture's place and width (#106) for Gambatte's and FCEUmm's geometry, on the Wii's pixels (NTSC, PAL, 240-line modes) and a PC's; a 4:3 picture squeezed to 640, one too wide that drops to one line per line, no ratio, zero sizes |
 | `test_zip` | the first game in a `.zip`, from archives made byte by byte so each case damages exactly one field |
 
 **The game list** (`test_game_list`): which files are games, the order by name, the last game selected, moving with repeat, pages and wrapping, buttons held from before the list doing nothing, scrolling, the gold selection bar, an empty list, the `LW_GAME_LIST_MAX` cap, and the drawn screen against `tests/osd/list-*.ppm` (a long name cut with "...", accented letters). Negative control: one changed pixel must be caught.
@@ -133,7 +134,7 @@ The SDL2 program is checked for where it saves: next to the ROM, or in `--save-d
 
 `tests/nes.py` (`make CORE=fceumm test`) runs a small NES program of our own (`tests/nes_rom.py`, assembled by the script: an NROM cartridge with battery-backed work RAM that draws a fixed screen of tiles in four palettes and counts its starts at $6000). No free test ROM gives a known picture through FCEUmm's palette, so the picture is checked by colour *classes*: each of the program's colour numbers must come out as one colour, and different numbers as different colours.
 
-- **picture:** the headless runner's last frame (256x224: FCEUmm drops 8 lines at the top and bottom) against the screen the script expects; **in the SDL2 program**, its screenshot through the dummy video driver, scaled back;
+- **picture:** the headless runner's last frame (256x224: FCEUmm drops 8 lines at the top and bottom) against the screen the script expects; **in the SDL2 program**, its screenshot through the dummy video driver, scaled back: a 1170x896 window, the picture at FCEUmm's 8:7 (#106), each NES pixel one colour wherever it fills a whole window pixel; found at the width before #106 (square pixels), it must fail;
 - **battery:** the count 1, 2, 3 in `--save-dir`'s `.srm`; nothing written without `--save-dir`; the SDL2 program saves next to the ROM;
 - **achievements:** against the fake server of the achievements test, with a set for console 7 made up for this ROM: one reads work RAM ($0010), one the battery RAM ($6000-$6002, through the core's memory map), and two that never hold must not be sent; the game is identified by rcheevos' NES hash (the ROM without its 16-byte header) and the User-Agent names `fceumm_libretro/SVN-<commit>`;
 - **zip (#107):** the ROM in a zip, after a readme, gives the same frame hash and picture as loose, shares its save, and is identified by the same hash; the zip's name reaches the core (`GET_GAME_INFO_EXT`): FCEUmm runs `nestest (Europe).zip` at PAL's 50.007 fps, `nestest.zip` at 60.0998.
@@ -201,7 +202,7 @@ A failure names the file, the license and the text found; `-v` lists every file 
 
 ## The Dolphin test
 
-`make test-dolphin` builds the Wii program (through Docker), then runs `tests/dolphin.py` and the HTTP test's Wii variant. It is local only: it needs the Dolphin Flatpak and takes several minutes (21 cases, about 30 Dolphin runs). `--only a,b` runs some cases.
+`make test-dolphin` builds the Wii program (through Docker), then runs `tests/dolphin.py` and the HTTP test's Wii variant. It is local only: it needs the Dolphin Flatpak and takes several minutes (22 cases, about 32 Dolphin runs). `--only a,b` runs some cases.
 
 Dolphin runs with a profile and a virtual SD card of its own (`~/.var/app/org.DolphinEmu.dolphin-emu/data/luwii-test`, emptied for each case), so the development profile is never touched.
 
@@ -209,8 +210,9 @@ Dolphin runs with a profile and a virtual SD card of its own (`~/.var/app/org.Do
 
 | Case | What it checks |
 |---|---|
-| `dmg-acid2` | 300 frames: the frame hash equals the PC's; the GPU framebuffer, read back by the program, holds the game at the largest whole scale (3x on 640x480), centred on black, equal to the reference pixel for pixel; the TV picture (XFB) has the same colours in place; the DSP played the game's sound at the game's speed (none dropped, next to none missing); the log on the card was written with no warning, says where the program started from, its arguments, the controllers connected and why it closed; of five earlier logs, the four latest moved up one and the oldest is gone; without an account file the network never starts |
+| `dmg-acid2` | 300 frames: the frame hash equals the PC's; the GPU framebuffer, read back by the program, holds the game at the core's shape on the Wii's pixels (#106: 528x432 on 640x480, 3 lines per line), centred on black, each Game Boy pixel one colour wherever it fills a whole Wii pixel, equal to the reference, the log's `picture:` line saying so; at the width before #106 (480) it must fail; the TV picture (XFB) has the same colours in place; the DSP played the game's sound at the game's speed (none dropped, next to none missing); the log on the card was written with no warning, says where the program started from, its arguments, the controllers connected and why it closed; of five earlier logs, the four latest moved up one and the oldest is gone; without an account file the network never starts |
 | `cgb-acid2` | the same without the TV check; a log rotation that fails keeps the last log and adds this run after a warning |
+| `scalers` | dmg-acid2 again with `--test-scaler linear`, then `sharp` (#106): the same 528x432 place; wherever a game pixel's neighbours across are its colour, the same colour as the nearest picture of `dmg-acid2` (run it first); blended colours where two meet, which the nearest picture has none of. Negative control: compared two game pixels off, they differ |
 | `no-game` | without a game the program says so and exits, directly and through the list |
 | `achievements` | an account file on the card and the fake server of the achievements test: the Wii logs in, identifies the game, earns the two achievements whose conditions hold (one reads 16- and 32-bit values, so a byte-order bug on the big-endian Wii would lose it) and sends them in casual mode with the Wii User-Agent; the unlock popup in the framebuffer pixel for pixel as `test_osd` draws it, the rest of the screen as without achievements; no secret in the logs |
 | `power-cut` | `--test-power-cut` turns the Wii off mid-game without closing the log: the lines from after the game started are on the card |

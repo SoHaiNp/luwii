@@ -1574,6 +1574,11 @@ int main(int argc, char **argv)
 			needs_frames = true;
 		} else if (strcmp(arg, "--test-list-shot") == 0) {
 			list_shot = val;
+		} else if (strcmp(arg, "--test-scaler") == 0) {
+			if (!lw_wii_video_set_scaler(val)) {
+				show_error(wait, "Bad --test-scaler (nearest, linear or sharp).");
+				goto out_log;
+			}
 		} else if (strcmp(arg, "--test-menu") == 0) {
 			if (!lw_test_keys_valid(val) || strchr(val, '|')) {
 				show_error(wait, "Bad --test-menu.");
