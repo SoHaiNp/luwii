@@ -4,3 +4,6 @@
 [submodule "third_party/rcheevos"]
 	path = third_party/rcheevos
 	url = https://github.com/RetroAchievements/rcheevos.git
+[submodule "cores/fceumm"]
+	path = cores/fceumm
+	url = https://github.com/libretro/libretro-fceumm.git

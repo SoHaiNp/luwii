@@ -198,6 +198,8 @@ class FakeRA:
         self.award_remaining = 1
         # tests/dolphin.py's login on the Wii's keyboard: a shorter one.
         self.password = PASSWORD
+        # The set answered for the known game (tests/nes.py gives its own).
+        self.game_set = game_set
         # #92: requests of these kinds ("login2", "achievementsets") whose
         # connection is closed with no answer (drop), reset in the middle
         # of the answer (reset: SO_LINGER 0), or answered 503 with an HTML
@@ -251,7 +253,7 @@ class FakeRA:
                 if form.get("m") != self.known_hash:
                     return 404, {"Success": False, "Error": "Unknown game", "Code": "not_found",
                                  "Status": 404}
-                return 200, game_set(self.known_hash, self.many, self.big)
+                return 200, self.game_set(self.known_hash, self.many, self.big)
             if r == "startsession":
                 return 200, {"Success": True, "Unlocks": [], "HardcoreUnlocks": [],
                              "ServerNow": int(time.time())}

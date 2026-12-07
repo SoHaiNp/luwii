@@ -6,6 +6,7 @@ Every release of LuWii, newest first. Version numbers follow [Semantic Versionin
 
 ### For players
 
+- **NES, Famicom and Famicom Disk System games** through the [FCEUmm](https://github.com/libretro/libretro-fceumm) core (#15), in a program of their own, `apps/luwii-fceumm` (for testing: the release zip still carries the Game Boy program only, until the launcher). The same game list, HOME menu, battery saves and RetroAchievements; loose `.nes`, `.fds`, `.unf` and `.unif` files or inside a `.zip` (#107); Famicom Disk System games need the BIOS, `disksys.rom`, in `luwii/system/` (not tested yet). A NES game runs 0.27% slow on a 60 Hz TV (60.10 frames a second on 59.94), with no frame skipped.
 - A `.zip` with no game inside now says "There is no game for this emulator in the zip file." (it named the Game Boy; #101).
 
 ### For developers
@@ -13,6 +14,10 @@ Every release of LuWii, newest first. Version numbers follow [Semantic Versionin
 - A libretro core that follows the conventions in `docs/cores.md` builds with `make CORE=<name>`: what the build needs to know about it is in `cores/<name>.mk`, and `docs/cores.md` is the checklist for a new one (#101). Which files are games, and the "No game found" message, follow the core's extensions.
 - A benchmark bench (#18, `docs/benchmark.md`): `--bench N` times N frames of a game on the Wii without waiting for the TV (the core, the picture, the sound, the whole pass: average, median, p99, worst) and writes a report to `luwii/bench/`; `--bench-keys` presses buttons at fixed frames; `tools/bench-wii.sh` runs several games and builds over the network and `tools/bench-table.py` puts the reports in one table.
 - `tools/send-wii.sh` passes its arguments to the program: the Homebrew Channel took the first one for the program's path (found with `--bench`, #18).
+- `make CORE=fceumm` builds the NES programs; `make test CORE=fceumm` runs `tests/nes.py` (a NES program of our own: picture, battery save, achievements through the memory map, zips) and `make test-dolphin CORE=fceumm` its Dolphin case (`CORE_DOLPHIN_TESTS` in `cores/<core>.mk`). CI builds, checks and tests both cores.
+- The frontend answers `RETRO_ENVIRONMENT_SET_CONTENT_INFO_OVERRIDE` and `RETRO_ENVIRONMENT_GET_GAME_INFO_EXT` (#107): a core that needs a file path but takes some extensions in memory (FCEUmm) gets zipped games. A core that needs a file path for a zipped game is now refused with a plain error, instead of being given the zip's path.
+- The User-Agent carries the core's whole version, spaces and parentheses made safe: `gambatte_libretro/v0.5.0-netlink-b14881d` (it stopped at the first space), `fceumm_libretro/SVN-fb919fb`.
+- License texts per core: `dist/wii/licenses/*.txt` go into every program, `dist/wii/licenses/<core>/` into that core's only (Gambatte's `README.txt`, `blipper-MIT.txt` and `libretro-common.txt` moved to `gambatte/`). `tools/check-licenses.py` reads MAME's `license:` tags, no longer takes the FSF notice's own "GNU General Public License" for a second, unversioned license, and takes `file` lines in an allow-list (one file's class, decided by reading it; any license it reads in that file still counts).
 - rcheevos' MD5 functions are renamed at compile time (`rc_md5_*`), as a core may bring its own with the same names (FCEUmm's `md5_finish`, #101).
 
 ## [0.1.0] - 2026-12-06

@@ -21,3 +21,7 @@ CORE_APP := luwii
 # The tests of `make test` that need this core (tests/<name>.py, run with
 # the headless runner and the SDL2 program built with it).
 CORE_TESTS := cheevos_live acid2 battery
+
+# The tests of `make test-dolphin` (local, not CI): each runs the Wii program
+# in Dolphin, as tests/<name>.py --dol.
+CORE_DOLPHIN_TESTS := dolphin

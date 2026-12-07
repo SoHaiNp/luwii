@@ -905,7 +905,7 @@ static enum played play_game(struct session *ss, const char *rom)
 	}
 	data = game.data;
 	size = game.size;
-	if (!lw_frontend_load(rom, data, size)) {
+	if (!lw_frontend_load(rom, game.archive_file, data, size)) {
 		show_error(ss->wait, "The game could not be loaded (see the log).");
 		free(data);
 		return PLAYED_FAILED;

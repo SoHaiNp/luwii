@@ -14,7 +14,7 @@ frontend (ours, MIT)  ──  libretro API (libretro.h)  ──  core (e.g. Gamb
         └── rcheevos (rc_client): login, game hash, per-frame checks, unlocks
 ```
 
-- **One `.dol` per core.** Each binary is our frontend plus one core, linked statically, and carries that core's license (`CORE=` in the Makefile). Today there is one in the release: `luwii-gambatte.dol`, with its own game list and HOME menu.
+- **One `.dol` per core.** Each binary is our frontend plus one core, linked statically, and carries that core's license (`CORE=` in the Makefile). Today there is one in the release: `luwii-gambatte.dol`, with its own game list and HOME menu; `luwii-fceumm.dol` (NES, #15) is built and tested the same way, for testing until the launcher.
 - **One frontend, two platforms.** The same frontend code builds for the Wii (libogc) and for Linux (SDL2), so most logic can be tested on a PC.
 - **Planned:** a launcher `.dol` (coverflow, playlists) that starts the per-core binaries.
 

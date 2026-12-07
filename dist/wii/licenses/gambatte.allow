@@ -1,6 +1,6 @@
 # What may be linked into luwii-gambatte.dol: read by tools/check-licenses.py
 # (make check-licenses, and CI after the Wii build). Not shipped: make wii
-# copies only the *.txt files of this folder.
+# copies only the *.txt files of this folder and of its <core>/ folder.
 #
 # The .dol is distributed under the GPL-2.0-only, Gambatte's license, which
 # libogc's wiiuse exception allows (#50, THIRD_PARTY.md). A line changed here
@@ -16,6 +16,14 @@
 #                                GCC version), and its license text in
 #                                dist/wii/licenses/; "none" only with the
 #                                reason in a comment
+#   file <path> <class>          one source file of a core whose notice the
+#                                check cannot read (the submodule is not
+#                                ours to edit): its class, decided by hand,
+#                                with the reason in a comment. It stands
+#                                for what the check cannot read only: any
+#                                license it does read in the file, and red
+#                                flags, still count; a line for a file the
+#                                program does not link fails
 #
 # Paths of source files are where a file comes from: src/..., third_party/...,
 # cores/gambatte/... (the submodule), cores/overrides/gambatte/... (ours,
