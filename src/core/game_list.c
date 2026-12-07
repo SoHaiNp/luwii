@@ -7,6 +7,7 @@
 #include <string.h>
 #include <strings.h>
 
+#include "core/extensions.h"
 #include "core/font_8x16.h"
 #include "core/osd.h"
 
@@ -41,13 +42,9 @@ void lw_game_list_free(struct lw_game_list *l)
 	lw_game_list_init(l);
 }
 
-bool lw_game_list_is_game(const char *name)
+bool lw_game_list_is_game(const char *name, const char *extensions)
 {
-	const char *dot = strrchr(name, '.');
-
-	return name[0] != '.' && dot &&
-	       (strcasecmp(dot, ".gb") == 0 || strcasecmp(dot, ".gbc") == 0 ||
-	        strcasecmp(dot, ".dmg") == 0 || strcasecmp(dot, ".zip") == 0);
+	return lw_extension_game_file(name, extensions);
 }
 
 bool lw_game_list_add(struct lw_game_list *l, const char *name)

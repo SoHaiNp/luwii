@@ -39,7 +39,7 @@ bool lw_wii_list_test_valid(const char *keys)
 	return lw_test_keys_valid(keys);
 }
 
-static bool scan(const char *base, struct lw_game_list *list)
+static bool scan(const char *base, const char *extensions, struct lw_game_list *list)
 {
 	char dir[PATH_LEN];
 	DIR *d;
@@ -50,7 +50,7 @@ static bool scan(const char *base, struct lw_game_list *list)
 	if (!d)
 		return false;
 	while ((e = readdir(d)) != NULL)
-		if (lw_game_list_is_game(e->d_name))
+		if (lw_game_list_is_game(e->d_name, extensions))
 			lw_game_list_add(list, e->d_name);
 	closedir(d);
 	if (list->left_out)
@@ -101,8 +101,9 @@ void lw_wii_list_remember(const char *base)
 	pending[0] = '\0';
 }
 
-enum lw_wii_list lw_wii_game_list(const char *base, bool (*stop)(void), const char *test_keys,
-                                  const char *test_shot, char *rom, size_t size)
+enum lw_wii_list lw_wii_game_list(const char *base, const char *extensions, bool (*stop)(void),
+                                  const char *test_keys, const char *test_shot, char *rom,
+                                  size_t size)
 {
 	static struct lw_game_list list;
 	static unsigned shown; /* times the list showed: the test's script */
@@ -120,7 +121,7 @@ enum lw_wii_list lw_wii_game_list(const char *base, bool (*stop)(void), const ch
 	}
 	shown++;
 	lw_game_list_init(&list);
-	if (!scan(base, &list)) {
+	if (!scan(base, extensions, &list)) {
 		LW_LOGE(MOD, "%s/roms cannot be read", base);
 		result = LW_WII_LIST_EMPTY;
 		goto done;

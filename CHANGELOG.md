@@ -2,6 +2,17 @@
 
 Every release of LuWii, newest first. Version numbers follow [Semantic Versioning](https://semver.org); while the version is 0.x, any release may change how things work. The format follows [Keep a Changelog](https://keepachangelog.com).
 
+## [Unreleased]
+
+### For players
+
+- A `.zip` with no game inside now says "There is no game for this emulator in the zip file." (it named the Game Boy; #101).
+
+### For developers
+
+- A libretro core that follows the conventions in `docs/cores.md` builds with `make CORE=<name>`: what the build needs to know about it is in `cores/<name>.mk`, and `docs/cores.md` is the checklist for a new one (#101). Which files are games, and the "No game found" message, follow the core's extensions.
+- rcheevos' MD5 functions are renamed at compile time (`rc_md5_*`), as a core may bring its own with the same names (FCEUmm's `md5_finish`, #101).
+
 ## [0.1.0] - 2026-12-06
 
 The first public release: **Game Boy and Game Boy Color on a Wii, with RetroAchievements** (casual only, see below). Tested on a real Wii (CRT over AV, Wii Remote and Classic Controller) and in Dolphin.

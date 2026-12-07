@@ -40,7 +40,7 @@ These are RetroArch's default keys (plus Backspace as a second Select), by physi
 - There is no vsync for now, so an occasional torn frame is possible.
 
 **Games in a `.zip`** open as they are, on the PC and on the Wii.
-- LuWii reads the first file inside with a Game Boy extension (`.gb`, `.gbc`, `.dmg`); a readme before it does not matter.
+- LuWii reads the first file inside with an extension the core takes (Gambatte: `.gb`, `.gbc`, `.dmg`); a readme before it does not matter.
 - Its battery save is named after the zip (`<game>.srm`, as RetroArch names it), so a game zipped or not shares the same save. RetroAchievements knows it by the game inside, as the loose ROM.
 - A zip that is damaged, holds no game, or holds a game over 8 MiB is refused with a message saying which. `.7z` is not read.
 

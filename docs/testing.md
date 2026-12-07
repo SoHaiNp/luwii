@@ -19,11 +19,9 @@ It runs, in this order (Makefile, target `test`):
 1. the unit tests (`tests/unit/`);
 2. the screen drawings: `test_osd`, `test_game_list` and `test_menu` against `tests/osd/`;
 3. the HTTP test (`tests/http_live.py`);
-4. the achievements test (`tests/cheevos_live.py`);
-5. the picture tests (`tests/acid2.py`);
-6. the battery save test (`tests/battery.py`);
-7. the license script's test (`tests/check_licenses.py`);
-8. the release test (`tests/release.py`).
+4. the core's tests (`CORE_TESTS` in `cores/<core>.mk`; Gambatte's: the achievements test, `tests/cheevos_live.py`, the picture tests, `tests/acid2.py`, and the battery save test, `tests/battery.py`);
+5. the license script's test (`tests/check_licenses.py`);
+6. the release test (`tests/release.py`).
 
 Python scripts use the standard library only. Output goes to `build/test-output/` (the emulator frames as PNG files); CI uploads it as the `test-output` artifact.
 
@@ -36,6 +34,7 @@ Python scripts use the standard library only. Output goes to `build/test-output/
 | `test_battery` | when battery saves are written (2 s quiet, 30 s at most, retries, the first write of a new save) and `save_file`'s recovery, with a fake clock and a fake card whose rename acts like libfat's |
 | `test_cc_resampler` | our replacement for Gambatte's GPL-3.0 resampler |
 | `test_cheevos_account` | the account file's `user=` and `token=` lines |
+| `test_extensions` | the core's extensions: which files are games (`.zip` always, hidden files never) and the "No game found" message's list, cut short safely |
 | `test_dropout`, `test_missed`, `test_health` | controller dropouts, missed refreshes and the health numbers |
 | `test_game_list` | the game list (below) |
 | `test_http`, `test_http_client` | URLs, request text, the response parser fed in pieces of every size, redaction; the client and queue over a scripted fake socket layer: no read above 48 KB, "try again" retried, the idle timeout, answers in order, secrets kept out of the log |

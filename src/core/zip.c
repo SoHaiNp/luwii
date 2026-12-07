@@ -6,6 +6,7 @@
 
 #include <zlib.h>
 
+#include "core/extensions.h"
 #include "core/log.h"
 
 #define MOD "zip"
@@ -56,29 +57,6 @@ bool lw_zip_is_zip_name(const char *path)
 	return ext[0] == '.' && lower(ext[1]) == 'z' && lower(ext[2]) == 'i' && lower(ext[3]) == 'p';
 }
 
-/* ext (len bytes) is one of "a|b|c", case ignored. */
-static bool extension_listed(const char *ext, size_t len, const char *extensions)
-{
-	const char *p = extensions;
-
-	while (*p) {
-		const char *bar = strchr(p, '|');
-		size_t n = bar ? (size_t)(bar - p) : strlen(p);
-		size_t i;
-
-		if (n == len) {
-			for (i = 0; i < n && lower(p[i]) == lower(ext[i]); i++)
-				;
-			if (i == n)
-				return true;
-		}
-		if (!bar)
-			break;
-		p = bar + 1;
-	}
-	return false;
-}
-
 /* A file that may be the game: not a folder, not hidden, not macOS's
  * resource copy, and with an extension the core takes. */
 static bool is_game(const char *name, const char *extensions)
@@ -90,7 +68,7 @@ static bool is_game(const char *name, const char *extensions)
 	if (!*base || *base == '.' || strncmp(name, "__MACOSX/", 9) == 0)
 		return false;
 	dot = strrchr(base, '.');
-	return dot && dot != base && extension_listed(dot + 1, strlen(dot + 1), extensions);
+	return dot && dot != base && lw_extension_listed(dot + 1, strlen(dot + 1), extensions);
 }
 
 static bool read_at(const struct lw_zip_source *src, size_t offset, void *buf, size_t n)
@@ -406,7 +384,7 @@ const char *lw_zip_result_text(enum lw_zip_result r)
 	case LW_ZIP_DAMAGED:
 		return "The zip file is damaged.";
 	case LW_ZIP_NO_GAME:
-		return "There is no Game Boy game in the zip file.";
+		return "There is no game for this emulator in the zip file.";
 	case LW_ZIP_TOO_LARGE:
 		return "The game in the zip file is too large (more than 8 MB).";
 	case LW_ZIP_UNSUPPORTED:

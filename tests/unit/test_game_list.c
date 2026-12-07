@@ -17,6 +17,9 @@
 
 static int failures;
 
+/* Gambatte's valid_extensions. */
+#define GB "gb|gbc|dmg"
+
 #define CHECK(cond)                                                      \
 	do {                                                             \
 		if (!(cond)) {                                           \
@@ -123,12 +126,16 @@ int main(int argc, char **argv)
 	}
 
 	/* Which files. */
-	CHECK(lw_game_list_is_game("a.gb") && lw_game_list_is_game("A.GBC") &&
-	      lw_game_list_is_game("x.dmg") && lw_game_list_is_game("Game.ZIP"));
-	CHECK(!lw_game_list_is_game("._a.gb") && !lw_game_list_is_game(".gb") &&
-	      !lw_game_list_is_game("a.gba") && !lw_game_list_is_game("noext") &&
-	      !lw_game_list_is_game("a.gb.txt") && !lw_game_list_is_game("a.srm") &&
-	      !lw_game_list_is_game("._a.zip") && !lw_game_list_is_game("a.7z"));
+	CHECK(lw_game_list_is_game("a.gb", GB) && lw_game_list_is_game("A.GBC", GB) &&
+	      lw_game_list_is_game("x.dmg", GB) && lw_game_list_is_game("Game.ZIP", GB));
+	CHECK(!lw_game_list_is_game("._a.gb", GB) && !lw_game_list_is_game(".gb", GB) &&
+	      !lw_game_list_is_game("a.gba", GB) && !lw_game_list_is_game("noext", GB) &&
+	      !lw_game_list_is_game("a.gb.txt", GB) && !lw_game_list_is_game("a.srm", GB) &&
+	      !lw_game_list_is_game("._a.zip", GB) && !lw_game_list_is_game("a.7z", GB));
+	/* Another core's extensions (#101): its games, never a Game Boy's. */
+	CHECK(lw_game_list_is_game("Mario.nes", "nes|fds|unf|unif") &&
+	      lw_game_list_is_game("Mario.zip", "nes|fds|unf|unif") &&
+	      !lw_game_list_is_game("Zelda.gb", "nes|fds|unf|unif"));
 
 	/* Sorting: case ignored, ties in byte order; the selection to the top. */
 	lw_game_list_init(&l);

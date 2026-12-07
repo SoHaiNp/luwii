@@ -36,20 +36,29 @@
 # or LUWII_CFLAGS, or installing SDL2). Without Python 3 it is skipped with a
 # warning: it never fails the build.
 #
-#   CORE=<name>      core to link (default: gambatte)
+#   CORE=<name>      core to link (default: gambatte); each core has
+#                    cores/<name>.mk (its build, license, app folder and
+#                    tests; docs/cores.md)
 #   LUWII_CFLAGS     extra compiler and linker flags (for sanitizers, use
 #                    SANITIZE=1 instead: it keeps them out of build/linux)
 #
-# Changing SANITIZE's flags or LUWII_CFLAGS rebuilds the objects and the core
-# (a stamp file in build/<platform>/ records them).
+# Changing SANITIZE's flags, LUWII_CFLAGS or rcheevos' RC_DEFS rebuilds the
+# objects and the core (a stamp file in build/<platform>/ records them).
 #
 # The core library comes from tools/build-core.sh, which this Makefile runs
-# when the library is missing or out of date (the flags, cores/overrides/ or
-# the submodule's commit changed).
+# when the library is missing or out of date (the flags, cores/overrides/,
+# cores/<core>.mk or the submodule's commit changed).
 #
 # Needs GNU make 4.3 or newer (grouped targets, "&:").
 
 CORE ?= gambatte
+# What the build needs to know about the core (#101): CORE_MAKEFILE,
+# CORE_TARGET, CORE_LICENSE, CORE_LICENSE_AS, CORE_APP, CORE_TESTS.
+CORE_CONF := cores/$(CORE).mk
+ifeq ($(wildcard $(CORE_CONF)),)
+$(error no $(CORE_CONF): every core needs one (see docs/cores.md))
+endif
+include $(CORE_CONF)
 
 # Sanitizer builds go to their own folders, so they never mix with the normal
 # objects. tools/build-core.sh gets the same flags through LUWII_SAN_FLAGS.
@@ -75,14 +84,9 @@ OUT        := build/$(PLATFORM)
 LINK_FLAGS := $(SAN_FLAGS) $(LUWII_CFLAGS)
 TEST_OUT   := build/test-output$(if $(SAN_FLAGS),-san)
 
-# Rebuild when the flags change: the stamp is rewritten only when they differ.
+# Rebuild when the flags change: the stamp (written below, after RC_DEFS)
+# is rewritten only when they differ.
 FLAGS_STAMP := $(OUT)/.flags
-FLAGS_NOW   := $(strip $(SAN_FLAGS) $(LUWII_CFLAGS))
-FLAGS_OLD   := $(if $(wildcard $(FLAGS_STAMP)),[$(strip $(file < $(FLAGS_STAMP)))],missing)
-ifneq ([$(FLAGS_NOW)],$(FLAGS_OLD))
-$(shell mkdir -p $(OUT))
-$(file > $(FLAGS_STAMP),$(FLAGS_NOW))
-endif
 
 WARNINGS := -Wall -Wextra -Wpedantic -Wshadow -Wstrict-prototypes \
             -Wmissing-prototypes -Wformat=2
@@ -111,9 +115,26 @@ CORE_LIBS := $(LINUX_LIB) $(LINUX_COMMON_LIB)
 # the disc, encrypted and zip hashers that no core here needs. With its
 # lock (pthreads on Linux, LWP on the Wii): a game's set is built on a
 # thread of its own (#87).
+#
+# rcheevos' MD5 (rhash/md5.c) has the common names md5_init, md5_append and
+# md5_finish; cores bring their own MD5 with some of the same names and other
+# arguments (FCEUmm's md5_finish, #101). In one static binary that is a
+# duplicate symbol at best, and at worst a core's call bound to rcheevos'
+# function. Renamed here, at compile time (the vendored code stays as it
+# is): no core can meet them.
 RC_DIR    := third_party/rcheevos
 RC_DEFS   := -DRC_CLIENT_SUPPORTS_HASH -DRC_HASH_NO_DISC -DRC_HASH_NO_ENCRYPTED \
-             -DRC_HASH_NO_ZIP
+             -DRC_HASH_NO_ZIP \
+             -Dmd5_init=rc_md5_init -Dmd5_append=rc_md5_append -Dmd5_finish=rc_md5_finish
+
+# RC_DEFS are in the stamp too: rcheevos' objects depend on it only, and a
+# change there (#101's MD5 names) left them built with the old ones.
+FLAGS_NOW := $(strip $(SAN_FLAGS) $(LUWII_CFLAGS) $(RC_DEFS))
+FLAGS_OLD := $(if $(wildcard $(FLAGS_STAMP)),[$(strip $(file < $(FLAGS_STAMP)))],missing)
+ifneq ([$(FLAGS_NOW)],$(FLAGS_OLD))
+$(shell mkdir -p $(OUT))
+$(file > $(FLAGS_STAMP),$(FLAGS_NOW))
+endif
 RC_INC    := -isystem $(RC_DIR)/include -isystem $(RC_DIR)/src -isystem third_party/libretro
 RC_SRC    := $(wildcard $(RC_DIR)/src/*.c $(RC_DIR)/src/rapi/*.c $(RC_DIR)/src/rcheevos/*.c) \
              $(RC_DIR)/src/rhash/hash.c $(RC_DIR)/src/rhash/hash_rom.c $(RC_DIR)/src/rhash/md5.c
@@ -128,7 +149,7 @@ UNIT_TESTS := $(OUT)/test_audio_ring $(OUT)/test_log $(OUT)/test_http $(OUT)/tes
               $(OUT)/test_pace $(OUT)/test_tile $(OUT)/test_args $(OUT)/test_cc_resampler \
               $(OUT)/test_net_resolve $(OUT)/test_cheevos_account $(OUT)/test_log_rotate \
               $(OUT)/test_missed $(OUT)/test_dropout $(OUT)/test_health $(OUT)/test_battery \
-              $(OUT)/test_settings $(OUT)/test_zip
+              $(OUT)/test_settings $(OUT)/test_zip $(OUT)/test_extensions
 
 # Files of ours that tools/build-core.sh copies over the core's own (see
 # cores/overrides/), and the submodule's checked-out commit: the core is
@@ -176,7 +197,7 @@ $(OUT)/test_osd: $(OUT)/obj/tests/unit/test_osd.o $(OUT)/obj/src/core/osd.o $(OU
 	$(CC) $(LINK_FLAGS) -o $@ $^
 
 $(OUT)/test_game_list: $(OUT)/obj/tests/unit/test_game_list.o $(OUT)/obj/src/core/game_list.o \
-  $(OUT)/obj/src/core/nav.o $(OUT)/obj/src/core/osd.o $(OUT)/obj/src/core/font_8x16.o
+  $(OUT)/obj/src/core/extensions.o $(OUT)/obj/src/core/nav.o $(OUT)/obj/src/core/osd.o $(OUT)/obj/src/core/font_8x16.o
 	$(CC) $(LINK_FLAGS) -o $@ $^
 
 $(OUT)/test_menu: $(OUT)/obj/tests/unit/test_menu.o $(OUT)/obj/src/core/menu.o \
@@ -212,8 +233,12 @@ $(OUT)/test_settings: $(OUT)/obj/tests/unit/test_settings.o $(OUT)/obj/src/core/
 	$(CC) $(LINK_FLAGS) -o $@ $^
 
 # zlib: the system's on Linux (zlib1g-dev), devkitPro's ppc-zlib on the Wii.
-$(OUT)/test_zip: $(OUT)/obj/tests/unit/test_zip.o $(OUT)/obj/src/core/zip.o $(OUT)/obj/src/core/log.o
+$(OUT)/test_zip: $(OUT)/obj/tests/unit/test_zip.o $(OUT)/obj/src/core/zip.o \
+  $(OUT)/obj/src/core/extensions.o $(OUT)/obj/src/core/log.o
 	$(CC) $(LINK_FLAGS) -o $@ $^ -lz
+
+$(OUT)/test_extensions: $(OUT)/obj/tests/unit/test_extensions.o $(OUT)/obj/src/core/extensions.o
+	$(CC) $(LINK_FLAGS) -o $@ $^
 
 $(OUT)/test_net_resolve: $(OUT)/obj/tests/unit/test_net_resolve.o $(OUT)/obj/src/core/net_resolve.o \
   $(OUT)/obj/src/core/log.o
@@ -254,8 +279,15 @@ $(OUT)/obj/%.o: %.c $(FLAGS_STAMP)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
 # Both libraries come from one run of the script.
-$(LINUX_LIB) $(LINUX_COMMON_LIB) &: $(FLAGS_STAMP) $(CORE_OVERRIDES) $(CORE_HEAD)
+$(LINUX_LIB) $(LINUX_COMMON_LIB) &: $(FLAGS_STAMP) $(CORE_OVERRIDES) $(CORE_HEAD) $(CORE_CONF)
 	tools/build-core.sh $(CORE) $(PLATFORM)
+
+# The tests that need the core (CORE_TESTS in cores/<core>.mk), each with
+# the programs built with it. Their output folders are kept as they were.
+CORE_TEST_OUT_acid2 := $(TEST_OUT)
+CORE_TEST_OUT_cheevos_live := $(TEST_OUT)/cheevos
+CORE_TEST = python3 tests/$(1).py --runner $(LINUX_BIN) --sdl2 $(SDL2_BIN) \
+            --out $(or $(CORE_TEST_OUT_$(1)),$(TEST_OUT)/$(1))
 
 # The SDL2 check runs with SDL's dummy video and audio drivers: no window
 # opens and no sound plays; the picture goes through SDL's software renderer
@@ -267,9 +299,7 @@ test: $(LINUX_BIN) $(SDL2_BIN) $(UNIT_TESTS) $(OUT)/test_osd $(OUT)/test_game_li
 	@$(OUT)/test_game_list tests/osd $(TEST_OUT)/osd
 	@$(OUT)/test_menu tests/osd $(TEST_OUT)/osd
 	python3 tests/http_live.py --bin $(HTTP_LIVE) --out $(TEST_OUT)/http
-	python3 tests/cheevos_live.py --runner $(LINUX_BIN) --sdl2 $(SDL2_BIN) --out $(TEST_OUT)/cheevos
-	python3 tests/acid2.py --runner $(LINUX_BIN) --sdl2 $(SDL2_BIN) --out $(TEST_OUT)
-	python3 tests/battery.py --runner $(LINUX_BIN) --sdl2 $(SDL2_BIN) --out $(TEST_OUT)/battery
+	$(foreach t,$(CORE_TESTS),$(call CORE_TEST,$(t)) && )true
 	python3 tests/check_licenses.py --out $(TEST_OUT)/licenses
 	python3 tests/release.py --out $(TEST_OUT)/release
 
@@ -330,7 +360,7 @@ WII_LIB    := build/lib/wii/lib$(CORE)_libretro.a
 WII_COMMON_LIB := build/lib/wii/lib$(CORE)_libretro_common.a
 WII_ELF    := build/wii/luwii-$(CORE).elf
 WII_DOL    := build/wii/luwii-$(CORE).dol
-WII_APP    := build/wii/apps/luwii
+WII_APP    := build/wii/apps/$(CORE_APP)
 # zlib (games in .zip files, #81) from devkitPro's portlibs (ppc-zlib).
 WII_PORTLIBS := $(DEVKITPRO)/portlibs/ppc
 WII_SYSLIBS := -L$(WII_PORTLIBS)/lib -lz -L$(DEVKITPRO)/libogc/lib/wii -laesnd -lfat -lwiiuse \
@@ -351,7 +381,7 @@ wii-licenses:
 	rm -rf $(WII_APP)/licenses && mkdir -p $(WII_APP)/licenses
 	cp dist/wii/licenses/*.txt $(WII_APP)/licenses/
 	cp LICENSE $(WII_APP)/licenses/LuWii-MIT.txt
-	cp cores/$(CORE)/COPYING $(WII_APP)/licenses/Gambatte-GPL-2.0.txt
+	cp cores/$(CORE)/$(CORE_LICENSE) $(WII_APP)/licenses/$(CORE_LICENSE_AS)
 	cp $(RC_DIR)/LICENSE $(WII_APP)/licenses/rcheevos-MIT.txt
 ifeq ($(IN_GIT),yes)
 	{ echo "Built from https://github.com/SoHaiNp/luwii"; \
@@ -395,7 +425,7 @@ build/wii/obj/src/core/zip.o: CPPFLAGS += -isystem $(WII_PORTLIBS)/include
 $(WII_CORE_A): $(WII_OBJ)
 	rm -f $@ && $(WII_AR) rcs $@ $^
 
-$(WII_LIB) $(WII_COMMON_LIB) &: $(CORE_OVERRIDES) $(CORE_HEAD)
+$(WII_LIB) $(WII_COMMON_LIB) &: $(CORE_OVERRIDES) $(CORE_HEAD) $(CORE_CONF)
 	tools/build-core.sh $(CORE) wii
 
 # Linked with the C++ driver: the core is C++.
@@ -416,9 +446,15 @@ $(WII_APP)/boot.dol: $(WII_DOL)
 	@mkdir -p $(dir $@)
 	cp $< $@
 
-$(WII_APP)/meta.xml: dist/wii/meta.xml
+# Another core's app (for testing) says which core it is in the Homebrew
+# Channel.
+$(WII_APP)/meta.xml: dist/wii/meta.xml $(CORE_CONF)
 	@mkdir -p $(dir $@)
+ifeq ($(CORE_APP),luwii)
 	cp $< $@
+else
+	sed 's|<name>LuWii</name>|<name>LuWii ($(CORE))</name>|' $< > $@
+endif
 
 # The Homebrew Channel's icon (128x48, drawn in the Spleen font and the HOME
 # menu's colours; tests/release.py checks its size).
@@ -436,13 +472,16 @@ VERSION := $(shell sed -n 's/^\#define LW_VERSION "\(.*\)"/\1/p' src/core/versio
 RELEASE_ZIP := build/release/luwii-$(VERSION)-wii.zip
 
 release: wii check-licenses
+	@test "$(CORE_APP)" = luwii || { \
+	  echo "the release zip carries apps/luwii only: $(CORE)'s app ($(CORE_APP))" \
+	       "is for testing, until the launcher (M7)" >&2; exit 1; }
 	python3 tools/make-release.py --app $(WII_APP) --version $(VERSION) --out $(RELEASE_ZIP) \
 	  $(if $(filter 1,$(RELEASE)),--release)
 
 # Local only: needs the Dolphin Flatpak and builds the Wii program through
 # Docker (tools/build.sh), so it is not part of `make test`.
 test-dolphin: $(LINUX_BIN)
-	tools/build.sh . wii
+	tools/build.sh . wii CORE=$(CORE)
 	python3 tests/dolphin.py --dol $(WII_DOL) --runner $(LINUX_BIN) --out $(TEST_OUT)/dolphin
 	python3 tests/http_live.py --wii $(WII_HTTP_TEST) --out $(TEST_OUT)/http-wii
 

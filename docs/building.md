@@ -29,9 +29,9 @@ make clean                                  # removes build/linux, build/linux-s
 
 - **Cores are built out of tree**, from a copy under `build/cores/`, so the submodules stay clean. Never build inside `cores/`.
 - **Each core also yields `lib<core>_libretro_common.a`**, the core's own copy of libretro-common: statically linked cores expect the frontend to provide it.
-- **`make` rebuilds the core library** when it is missing or out of date (the flags, `cores/overrides/` or the submodule's commit changed). Wii objects are rebuilt when their flags change (`build/wii/.flags`).
+- **`make` rebuilds the core library** when it is missing or out of date (the flags, `cores/overrides/`, `cores/<core>.mk` or the submodule's commit changed). Wii objects are rebuilt when their flags change (`build/wii/.flags`).
 - **Make variables:**
-  - `CORE=<name>` picks the core to link (default `gambatte`);
+  - `CORE=<name>` picks the core to link (default `gambatte`), described by `cores/<name>.mk` (see [cores.md](cores.md));
   - `LUWII_CFLAGS` adds compiler and linker flags (for sanitizers use `make SANITIZE=1` instead: it builds into `build/linux-san/` and keeps them out of `build/linux/`);
   - `RELEASE=1` makes `make release` require a clean checkout.
 - **Warnings:** a change builds without warnings in every target it touches (project policy; CI does not enforce `-Werror` yet).

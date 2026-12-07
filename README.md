@@ -42,6 +42,7 @@ The [Wiki](https://github.com/SoHaiNp/luwii/wiki/Installing) has the full guide,
 - [Running](docs/running.md): on Linux, in Dolphin, on a Wii; battery saves; RetroAchievements on the PC; releases
 - [Testing](docs/testing.md): what each test checks, and what is not covered
 - [Architecture](docs/architecture.md): goals, shape, source layout, milestones
+- [Adding a core](docs/cores.md): what a core needs, and the checklist
 - [AGENTS.md](AGENTS.md): the rules for every change, by a person or an AI agent
 
 ## Use of AI

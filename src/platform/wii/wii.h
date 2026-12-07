@@ -210,7 +210,8 @@ bool lw_wii_settings_save(const char *base, const struct lw_settings *s);
 
 /* ---- list.c ----------------------------------------------------------- */
 
-/* The game list (#78, core/game_list.h): the games in base/roms on the
+/* The game list (#78, core/game_list.h): the games in base/roms (files
+ * with one of the core's extensions, "gb|gbc|dmg", or .zip) on the
  * screen, starting on the last one picked, until one is picked (A; 2 on
  * the sideways Wii Remote), the way out (HOME, or Start + Z held on the
  * GameCube controller), or stop() (the console's Reset or Power). On a pick, rom
@@ -233,8 +234,9 @@ enum lw_wii_list {
 	LW_WII_LIST_QUIT,   /* HOME, Reset or Power */
 	LW_WII_LIST_FAILED  /* logged */
 };
-enum lw_wii_list lw_wii_game_list(const char *base, bool (*stop)(void), const char *test_keys,
-                                  const char *test_shot, char *rom, size_t size);
+enum lw_wii_list lw_wii_game_list(const char *base, const char *extensions, bool (*stop)(void),
+                                  const char *test_keys, const char *test_shot, char *rom,
+                                  size_t size);
 /* The game last picked in the list loaded: its name goes to
  * base/last-game.dat (once; nothing if none was picked since). */
 void lw_wii_list_remember(const char *base);
