@@ -81,6 +81,13 @@ unsigned lw_wii_video_scale(void);
  * without starting the GPU a second time. */
 void lw_wii_video_text(void);
 
+/* ---- build_id.c (made by the Makefile) --------------------------------- */
+
+/* The commit this program was built from (git describe: "6cc438a400b2", with
+ * "-dirty" for uncommitted changes; "unknown" outside git), for --bench's
+ * reports. In a file of its own, so that a new commit rebuilds only it. */
+extern const char lw_build_id[];
+
 /* ---- audio.c ---------------------------------------------------------- */
 
 /* The DSP mixer (AESND) with one stereo voice fed from a ring buffer. Plays

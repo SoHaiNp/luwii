@@ -149,7 +149,8 @@ UNIT_TESTS := $(OUT)/test_audio_ring $(OUT)/test_log $(OUT)/test_http $(OUT)/tes
               $(OUT)/test_pace $(OUT)/test_tile $(OUT)/test_args $(OUT)/test_cc_resampler \
               $(OUT)/test_net_resolve $(OUT)/test_cheevos_account $(OUT)/test_log_rotate \
               $(OUT)/test_missed $(OUT)/test_dropout $(OUT)/test_health $(OUT)/test_battery \
-              $(OUT)/test_settings $(OUT)/test_zip $(OUT)/test_extensions
+              $(OUT)/test_settings $(OUT)/test_zip $(OUT)/test_extensions \
+              $(OUT)/test_bench
 
 # Files of ours that tools/build-core.sh copies over the core's own (see
 # cores/overrides/), and the submodule's checked-out commit: the core is
@@ -238,6 +239,9 @@ $(OUT)/test_zip: $(OUT)/obj/tests/unit/test_zip.o $(OUT)/obj/src/core/zip.o \
 	$(CC) $(LINK_FLAGS) -o $@ $^ -lz
 
 $(OUT)/test_extensions: $(OUT)/obj/tests/unit/test_extensions.o $(OUT)/obj/src/core/extensions.o
+	$(CC) $(LINK_FLAGS) -o $@ $^
+
+$(OUT)/test_bench: $(OUT)/obj/tests/unit/test_bench.o $(OUT)/obj/src/core/bench.o
 	$(CC) $(LINK_FLAGS) -o $@ $^
 
 $(OUT)/test_net_resolve: $(OUT)/obj/tests/unit/test_net_resolve.o $(OUT)/obj/src/core/net_resolve.o \
@@ -421,6 +425,8 @@ check-licenses: $(WII_ELF)
 
 build/wii/obj/src/platform/wii/%.o build/wii/obj/tests/%.o: CPPFLAGS += -isystem $(DEVKITPRO)/libogc/include
 build/wii/obj/src/core/zip.o: CPPFLAGS += -isystem $(WII_PORTLIBS)/include
+# main.c: crc32 for --bench's game (#18).
+build/wii/obj/src/platform/wii/main.o: CPPFLAGS += -isystem $(WII_PORTLIBS)/include
 
 $(WII_CORE_A): $(WII_OBJ)
 	rm -f $@ && $(WII_AR) rcs $@ $^
@@ -428,10 +434,27 @@ $(WII_CORE_A): $(WII_OBJ)
 $(WII_LIB) $(WII_COMMON_LIB) &: $(CORE_OVERRIDES) $(CORE_HEAD) $(CORE_CONF)
 	tools/build-core.sh $(CORE) wii
 
+# The commit the program is built from (lw_build_id, platform/wii/wii.h), for
+# --bench's reports. Rewritten only when it changes, so only its object is
+# rebuilt; compiled by the rule of every Wii object (its .d file names it for
+# check-licenses).
+WII_BUILD_ID_C := build/wii/gen/build_id.c
+WII_BUILD_ID_O := build/wii/obj/$(WII_BUILD_ID_C:.c=.o)
+$(WII_BUILD_ID_C): FORCE
+	@mkdir -p $(dir $@)
+	@id=$$(git describe --always --dirty --abbrev=12 2>/dev/null || echo unknown); \
+	printf '%s\n' '/* SPDX-License-Identifier: MIT */' \
+	  '/* Made by the Makefile: the commit of this build (LuWii, LICENSE). */' \
+	  "const char lw_build_id[] = \"$$id\";" > $@.new; \
+	if cmp -s $@.new $@; then rm -f $@.new; else mv $@.new $@; fi
+
+FORCE:
+.PHONY: FORCE
+
 # Linked with the C++ driver: the core is C++.
-$(WII_ELF): $(WII_PLAT_OBJ) $(WII_CORE_A) $(WII_RC_OBJ) $(WII_LIB) $(WII_COMMON_LIB)
-	$(WII_CXX) $(WII_FLAGS) -Wl,-Map,$@.map -o $@ $(WII_PLAT_OBJ) $(WII_CORE_A) $(WII_RC_OBJ) \
-	  $(WII_LIB) $(WII_COMMON_LIB) $(WII_SYSLIBS)
+$(WII_ELF): $(WII_PLAT_OBJ) $(WII_BUILD_ID_O) $(WII_CORE_A) $(WII_RC_OBJ) $(WII_LIB) $(WII_COMMON_LIB)
+	$(WII_CXX) $(WII_FLAGS) -Wl,-Map,$@.map -o $@ $(WII_PLAT_OBJ) $(WII_BUILD_ID_O) $(WII_CORE_A) \
+	  $(WII_RC_OBJ) $(WII_LIB) $(WII_COMMON_LIB) $(WII_SYSLIBS)
 
 $(WII_DOL): $(WII_ELF)
 	$(DEVKITPRO)/tools/bin/elf2dol $< $@

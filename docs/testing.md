@@ -31,6 +31,7 @@ Python scripts use the standard library only. Output goes to `build/test-output/
 |---|---|
 | `test_args` | `luwii/args.txt` parsing on the Wii (`src/platform/wii/args.c`, pure C) |
 | `test_audio_ring` | the audio ring buffer shared with the DSP interrupt |
+| `test_bench` | the benchmark bench (#18): average, median, p99 (nearest rank) and worst whatever the frames' order, the passes over the budget (one on it is not), the report and its file name (characters a FAT card refuses), the button script, the mistakes it refuses and the buttons the core reads from it |
 | `test_battery` | when battery saves are written (2 s quiet, 30 s at most, retries, the first write of a new save) and `save_file`'s recovery, with a fake clock and a fake card whose rename acts like libfat's |
 | `test_cc_resampler` | our replacement for Gambatte's GPL-3.0 resampler |
 | `test_cheevos_account` | the account file's `user=` and `token=` lines |
@@ -212,11 +213,12 @@ Dolphin runs with a profile and a virtual SD card of its own (`~/.var/app/org.Do
 | `slow-set` | `--test-slow-set`: no refresh missed, the exit waits for the loader |
 | `game-list` (#78) | started with no game: the list opens on the game in `last-game.dat`, its screen pixel for pixel as `test_game_list` draws it; an A held at launch is ignored; the game picked runs and is remembered; a second run with 20 games shows up, down, left and right each act; a third with a ROM in `args.txt` skips the list |
 | `zip-game` (#81) | a zip with no game shows the error, closed by HOME without leaving the list; a zipped dmg-acid2 runs with the same picture and is remembered |
+| `bench` (#18) | `--bench` on dmg-acid2 with a button script (which the game ignores): the last frame is the PC's at that frame count, the report on the card names the build's commit, the game's size and CRC32 and the script, its table holds together (the parts inside the pass, median ≤ p99 ≤ worst), and a second run takes the next number; a bad `--bench-keys` is refused, with no report |
 | `home-menu` (#79) | four runs: the menu over the dimmed game and Resume; Reset (the count goes up, the clock kept); Quit game (save written, back to the list, the next game's achievements with one login); a late unlock answer after the game is gone |
 | `home-login` (#80) | three runs: login on the on-screen keyboard (a wrong password, then the right one; the token saved, never the password; screenshots); log out (the account file deleted, nothing sent); achievements turned on from off |
 | `net-retry` (#92) | the first network bring-up fails (`--test-net-fail 1`) and the fake server drops the first request for the set: the Achievements screen says "Login failed: trying again" pixel for pixel as `test_menu` draws it, and after the pause (`--test-retry-ms`) the network, the login and the set come mid-game, each retry logged once, both unlocks sent |
 
-**Automatic negative controls:** one changed framebuffer pixel; the TV picture compared one block off; a changed popup or list reference; the plain game passed as the menu; and the `battery` third run, `big-set-inline` and `null-read` above.
+**Automatic negative controls:** one changed framebuffer pixel; the TV picture compared one block off; a changed popup or list reference; the plain game passed as the menu; and the `battery` third run, `big-set-inline`, `null-read` and the bad script of `bench` above.
 
 ## Not covered
 

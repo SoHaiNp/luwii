@@ -11,6 +11,8 @@ Every release of LuWii, newest first. Version numbers follow [Semantic Versionin
 ### For developers
 
 - A libretro core that follows the conventions in `docs/cores.md` builds with `make CORE=<name>`: what the build needs to know about it is in `cores/<name>.mk`, and `docs/cores.md` is the checklist for a new one (#101). Which files are games, and the "No game found" message, follow the core's extensions.
+- A benchmark bench (#18, `docs/benchmark.md`): `--bench N` times N frames of a game on the Wii without waiting for the TV (the core, the picture, the sound, the whole pass: average, median, p99, worst) and writes a report to `luwii/bench/`; `--bench-keys` presses buttons at fixed frames; `tools/bench-wii.sh` runs several games and builds over the network and `tools/bench-table.py` puts the reports in one table.
+- `tools/send-wii.sh` passes its arguments to the program: the Homebrew Channel took the first one for the program's path (found with `--bench`, #18).
 - rcheevos' MD5 functions are renamed at compile time (`rc_md5_*`), as a core may bring its own with the same names (FCEUmm's `md5_finish`, #101).
 
 ## [0.1.0] - 2026-12-06

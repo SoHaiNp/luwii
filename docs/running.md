@@ -116,12 +116,15 @@ With the Homebrew Channel open (needs Docker: `wiiload` comes from the devkitPPC
 WII_IP=<wii-ip> tools/send-wii.sh build/wii/luwii-gambatte.dol [arguments...]
 ```
 
+The program's log then says it was started from `wiiload:luwii-gambatte.dol` (the script sends that first: the Homebrew Channel takes wiiload's first word for the program's path).
+
 Or copy `build/wii/apps/luwii/` to `apps/luwii/` on the SD card: it shows up in the Homebrew Channel. The player's side (installing, controls, the menus, files on the card) is in the [Wiki](https://github.com/SoHaiNp/luwii/wiki).
 
 **Arguments.** They go in `luwii/args.txt` or come from the loader (`meta.xml`, wiiload).
 - **Syntax of `args.txt`:** words separated by spaces or lines, `"quotes"` for names with spaces, `#` comments.
 - **What it takes:** a ROM path (it starts directly, without the list), `--option KEY=VALUE`, `--log-level`, `--core-debug`, `--no-achievements`, `--ra-host URL`, `--overlay`.
 - **Tests:** the `--test-*` options are for the Dolphin test; see [Testing](testing.md#the-dolphin-test).
+- **Measuring:** `--bench N` and `--bench-keys`, what a core costs per frame; see [Benchmark](benchmark.md).
 
 **Controllers.** The buttons players see are in the Wiki's [Controls](https://github.com/SoHaiNp/luwii/wiki/Controls). For cores: the Classic's x / y / L / R / ZL / ZR and the GameCube's X / Y / L / R are the RetroPad's X / Y / L / R (/ L2 / R2); the GameCube's Z is Select.
 

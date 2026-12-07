@@ -91,6 +91,14 @@ and the acid2 references:
     (tests/osd/account-retrying-dmg-acid2-640x480.ppm), then the network,
     the login and the set come with the retries, mid-game, and the unlocks
     reach the server.
+  - the benchmark bench (#18): --bench runs dmg-acid2 300 frames without
+    waiting for the TV, with a button script (which acid2 ignores), and its
+    last frame is Linux's; the report in luwii/bench/
+    names the build (the commit), the game's size and CRC32, the script,
+    the TV's budget and the memory, and its table holds together (the
+    parts inside the pass, median <= p99 <= worst); a second run takes the
+    next number. Negative control: a bad --bench-keys is refused, with no
+    report.
 
 Every run, any case: Dolphin's log must have no invalid memory access by
 the program ("Invalid read from ...", logged instead of a dialog: see
@@ -125,6 +133,7 @@ import sys
 import threading
 import time
 import zipfile
+import zlib
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(REPO, "tests"))
@@ -1139,6 +1148,111 @@ def run_no_game(dol, outdir):
                         "without the game list)")
 
 
+def read_version():
+    """LW_VERSION from src/core/version.h."""
+    text = open(os.path.join(REPO, "src", "core", "version.h")).read()
+    return re.search(r'#define LW_VERSION "([^"]+)"', text).group(1)
+
+
+BENCH_KEYS = "100:start,200-260:right+a"  # acid2 ignores them: the frame stays Linux's
+
+
+def run_bench(dol, outdir, runner):
+    """--bench (#18): FRAMES frames of dmg-acid2 without waiting for the TV,
+    then the report on the card. The last frame is Linux's at that frame
+    count (acid2 ignores the buttons: a script reaching a game is checked on
+    a real Wii); a second run takes the next number; a bad --bench-keys is
+    refused, with no report."""
+    dmg = next(c for c in CASES if c["name"] == "dmg-acid2")
+    src = os.path.join(acid2.ROMS, "dmg-acid2", "dmg-acid2.gb")
+    expected = headless_hash(runner, src, dmg["options"])
+    base = fresh_card()
+    shutil.copy(src, os.path.join(base, "roms"))
+    args = (f"--bench {FRAMES} --bench-keys {BENCH_KEYS}\n"
+            + " ".join(option_args(dmg["options"])) + "\n")
+    bench_dir = os.path.join(base, "bench")
+    problems = []
+    for n in (1, 2):
+        with open(os.path.join(base, "args.txt"), "w") as f:
+            f.write(args)
+        if os.path.exists(sd_image()):
+            os.remove(sd_image())  # made again from the folder: the first report in it
+        proc, log = run_dolphin(dol)
+        with open(os.path.join(outdir, f"bench-{n}.log"), "w") as f:
+            f.write(log)
+        if proc.returncode != 0 or "timed out" in proc.stderr:
+            return [f"run {n}: run-dolphin.sh failed ({proc.returncode}) or no exit"]
+        name = f"gambatte-dmg-acid2-{n}.txt"
+        for line in ("--bench: achievements off",
+                     f"bench: {FRAMES} frames without waiting for the TV, buttons {BENCH_KEYS}",
+                     f"bench: report written to sd:/luwii/bench/{name}"):
+            if line not in log:
+                problems.append(f"run {n}: no '{line}' line")
+        m = re.search(r"\] I frame (\d+ \S+ \S+ \S+)", log)
+        if not m or "frame " + m.group(1) != expected:
+            problems.append(f"run {n}: last frame '{m and m.group(1)}', Linux '{expected}'")
+        problems += [f"run {n}: " + p for p in exit_problems(log, f"--bench {FRAMES} done")]
+        problems += [f"run {n}: unexpected: " + x for x in ours_noisy(log)]
+        if problems:
+            return problems
+    reports = sorted(os.listdir(bench_dir)) if os.path.isdir(bench_dir) else []
+    if reports != ["gambatte-dmg-acid2-1.txt", "gambatte-dmg-acid2-2.txt"]:
+        return [f"luwii/bench holds {reports}, expected the two reports"]
+    text = open(os.path.join(bench_dir, reports[1])).read()
+    with open(os.path.join(outdir, "bench-report.txt"), "w") as f:
+        f.write(text)
+    fields = dict(line.split(": ", 1) for line in text.splitlines() if ": " in line)
+    build = subprocess.run(["git", "describe", "--always", "--dirty", "--abbrev=12"], cwd=REPO,
+                           capture_output=True, text=True).stdout.strip()
+    rom = open(src, "rb").read()
+    want = {"build": f"{read_version()} ({build})", "platform": "wii",
+            "game": "dmg-acid2.gb", "game bytes": str(len(rom)),
+            "game crc32": f"{zlib.crc32(rom):08x}", "input": BENCH_KEYS, "frames": str(FRAMES),
+            "tv refresh": "59.94 Hz", "budget": "16.683 ms",
+            "last frame": " ".join(expected.split()[2:4])}
+    for key, value in want.items():
+        if fields.get(key) != value:
+            problems.append(f"report '{key}': '{fields.get(key)}', expected '{value}'")
+    if not fields.get("core", "").startswith("Gambatte "):
+        problems.append(f"report 'core': '{fields.get('core')}'")
+    for key in ("mem1 free", "mem2 free", "program code and data", "program bss"):
+        if not re.fullmatch(r"\d+ KB", fields.get(key, "")):
+            problems.append(f"report '{key}': '{fields.get(key)}'")
+    rows = {line.split()[0]: line.split()[1:] for line in text.splitlines()
+            if line.split()[:1] in (["core"], ["picture"], ["sound"], ["pass"])
+            and len(line.split()) == 5}
+    if sorted(rows) != ["core", "pass", "picture", "sound"]:
+        problems.append(f"the table's rows: {sorted(rows)}")
+    else:
+        avg = {k: float(v[0]) for k, v in rows.items()}
+        # The parts are inside the pass; a pass is real work (not 0).
+        if not 0 < avg["core"] + avg["picture"] + avg["sound"] <= avg["pass"] + 0.003:
+            problems.append(f"the parts' averages {avg} do not fit in the pass's")
+        for k, (a, med, p99, worst) in rows.items():
+            if not float(med) <= float(p99) <= float(worst):
+                problems.append(f"{k}: median {med}, p99 {p99}, worst {worst} out of order")
+    if problems:
+        return problems
+
+    # A bad script: refused before the game, no third report.
+    with open(os.path.join(base, "args.txt"), "w") as f:
+        f.write(f"--bench {FRAMES} --bench-keys 100:jump\n")
+    if os.path.exists(sd_image()):
+        os.remove(sd_image())
+    proc, log = run_dolphin(dol)
+    with open(os.path.join(outdir, "bench-bad.log"), "w") as f:
+        f.write(log)
+    if proc.returncode != 0 or "timed out" in proc.stderr:
+        return [f"bad keys: run-dolphin.sh failed ({proc.returncode}) or no exit"]
+    if "Bad --bench-keys" not in log:
+        problems.append("bad keys: no 'Bad --bench-keys' error")
+    if len(os.listdir(bench_dir)) != 2:
+        problems.append(f"bad keys: luwii/bench now holds {sorted(os.listdir(bench_dir))}")
+    return problems or (f"{FRAMES} frames timed, Linux's last frame; reports -1 and -2 with "
+                        f"the build, the game's CRC32, the script and a consistent table "
+                        f"(pass average {rows['pass'][0]} ms); a bad --bench-keys refused")
+
+
 def list_card(last, many=0):
     """A card with three games (as test_game_list's list-640x480.ppm names
     them), or many copies of dmg-acid2 (game-00.gb...), and, if last,
@@ -1944,6 +2058,7 @@ def main():
              ("big-set", run_big_set), ("big-set-inline", run_big_set_inline),
              ("slow-set", run_slow_set), ("game-list", run_game_list),
              ("zip-game", run_zip_game),
+             ("bench", lambda d, o: run_bench(d, o, opts.runner)),
              ("home-menu", run_home_menu),
              ("home-login", run_home_login), ("net-retry", run_net_retry)]
     if opts.only:
