@@ -14,7 +14,8 @@ and the acid2 references:
     the TV framebuffer is in place too;
   - the scalers (#106, --test-scaler): linear and sharp draw the same
     place, the same colours wherever a game pixel's neighbours across are
-    its colour, and blended colours where two meet (nearest has none);
+    its colour, blended colours where two meet (nearest has none), and each
+    game line's screen lines alike (no two lines blended);
   - the log: no warning or error from LuWii, the log file on the SD card
     written, a refresh for every frame;
   - with no game on the card, the program says so and exits;
@@ -558,13 +559,29 @@ def run_scalers(dol, outdir):
             problems.append(f"{name}: {e}")
             continue
         # Each game line a band of whole screen lines: the filter never
-        # blends two lines.
+        # blends two lines. Within MENU_TOLERANCE: the GPU interpolates the
+        # texture coordinate over each quad's two triangles, so a blend can
+        # round one step apart from one screen line to the next; two lines
+        # blended differ by far more.
         rows_per = len(picture) // gh
+
+        def apart(a, b):
+            return any(abs(p - q) > MENU_TOLERANCE for pa, pb in zip(a, b) for p, q in zip(pa, pb))
+
         bands = [gy for gy in range(gh) for dy in range(1, rows_per)
-                 if picture[gy * rows_per + dy] != picture[gy * rows_per]]
+                 if apart(picture[gy * rows_per + dy], picture[gy * rows_per])]
         if bands:
             problems.append(f"{name}: the screen lines of game line {bands[0]} differ "
                             f"({len(bands)} in all): two lines blended")
+        # Negative control: a screen line made the mean of two game lines
+        # is caught.
+        gy = next((g for g in range(1, gh) if apart(picture[g * rows_per], picture[(g - 1) * rows_per])),
+                  None)
+        if gy is not None:
+            mixed = [tuple((p + q) // 2 for p, q in zip(pa, pb))
+                     for pa, pb in zip(picture[gy * rows_per], picture[(gy - 1) * rows_per])]
+            if not apart(mixed, picture[gy * rows_per]):
+                problems.append(f"{name}: negative control: two lines blended were not caught")
         got = acid2.sample_flat(picture, gw, gh)
         off = [(x, y) for x, y in flat if got[y][x] != nearest[y][x]]
         if off:
