@@ -8,7 +8,7 @@ Tests compare against ground truth wherever it exists (upstream reference images
 | `make SANITIZE=1 test` | locally; CI's `sanitizers` job | the same, with AddressSanitizer and UndefinedBehaviorSanitizer |
 | `make check-licenses` | after `make wii`; CI's `wii` job | the licenses of everything linked into the `.dol` |
 | `make check-licenses-linux` | CI's `linux` job | the same for the PC programs, sources only, as warnings |
-| `make test-dolphin` | locally only | the Wii program in Dolphin: 20 cases, several minutes (`CORE=fceumm`: the NES case) |
+| `make test-dolphin` | locally only | the Wii program in Dolphin: 21 cases, several minutes (`CORE=fceumm`: the NES case) |
 
 `main` is protected: a pull request cannot be merged until `wii`, `linux` and `sanitizers` pass. What only a real Wii can show (its network stack, CPU cache, timing, real controllers) is tested by hand; see [Not covered](#not-covered).
 
@@ -201,7 +201,7 @@ A failure names the file, the license and the text found; `-v` lists every file 
 
 ## The Dolphin test
 
-`make test-dolphin` builds the Wii program (through Docker), then runs `tests/dolphin.py` and the HTTP test's Wii variant. It is local only: it needs the Dolphin Flatpak and takes several minutes (20 cases, about 30 Dolphin runs). `--only a,b` runs some cases.
+`make test-dolphin` builds the Wii program (through Docker), then runs `tests/dolphin.py` and the HTTP test's Wii variant. It is local only: it needs the Dolphin Flatpak and takes several minutes (21 cases, about 30 Dolphin runs). `--only a,b` runs some cases.
 
 Dolphin runs with a profile and a virtual SD card of its own (`~/.var/app/org.DolphinEmu.dolphin-emu/data/luwii-test`, emptied for each case), so the development profile is never touched.
 

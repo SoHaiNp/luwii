@@ -135,6 +135,21 @@ Measured on 2026-12-07 (build `c6261cb855d3`, NTSC 480i, 3600 frames each); time
 - **The script:** with it, the run ended on another frame than without it (the buttons reach the game). Two runs with it ended on the same frame.
 - **Reset:** a run cut by Reset stopped at once (`--bench stopped at frame 5253 of 36000`) with no report.
 
+## FCEUmm (NES) on a real Wii
+
+Measured on 2026-12-07 for the choice of the NES core (#102), with the research build of that issue (FCEUmm from libretro-fceumm's master, NTSC 480i, 3600 frames each, no input); times in ms:
+
+| Game | pass avg | median | p99 | worst | core avg | over budget |
+|---|--:|--:|--:|--:|--:|--:|
+| Akumajou Densetsu (Japan) (Konami VRC6: extra sound channels) | 4.640 | 4.607 | 4.826 | 4.871 | 3.012 | 0 |
+| Battletoads | 4.065 | 4.067 | 4.364 | 4.632 | 2.436 | 0 |
+| Castlevania III - Dracula's Curse (MMC5) | 4.445 | 4.447 | 4.503 | 4.529 | 2.818 | 0 |
+| Kirby's Adventure | 4.470 | 4.436 | 5.044 | 5.404 | 2.857 | 0 |
+| Super Mario Bros. 3 | 4.093 | 4.101 | 4.160 | 4.276 | 2.466 | 0 |
+
+- **Headroom:** the worst frame is 5.4 ms of 16.7 ms, about a third, like Gambatte's. Free MEM1 with the game loaded: 11 to 12 MB; the program's code and data, 2.7 MB.
+- **QuickNES**, measured on the same games, ran the core 2.7 times faster (pass 2.6 to 2.7 ms), but FCEUmm was chosen for running more games (#102, where both cores' numbers are).
+
 ## Tests
 
 `make test` runs `test_bench` (the statistics, the report, its name, the button script and the buttons the core reads); the Dolphin test's `bench` case runs `--bench` and checks the report (see [Testing](testing.md)). Its game, dmg-acid2, ignores the buttons: that a script reaches the game is checked on a real Wii, with a game whose last frame changes with it.
