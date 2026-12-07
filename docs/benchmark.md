@@ -115,10 +115,25 @@ For two cores of the same console (M6: FCEUmm and QuickNES, with Gambatte as the
 
 1. the same games, chosen to be demanding (many sprites, a mapper with extra chips) and one easy one;
 2. the same frames and button script for both (`-f`, `-k`);
-3. at least three repeats (`-r 3`), each core in turn;
+3. a repeat of each (`-r 2`), each core in turn: on a real Wii two runs of the same build, game and script came within 1 µs of each other (the same last frame, every statistic equal but one p99, 4.797 against 4.798 ms), so one repeat shows whether a run was disturbed;
 4. compare the median and p99 of `pass` and `core`; a difference smaller than the spread between repeats is no difference.
 
 The report says nothing about accuracy (which games run right): that is a separate check.
+
+## Baseline: Gambatte on a real Wii
+
+Measured on 2026-12-07 (build `c6261cb855d3`, NTSC 480i, 3600 frames each); times in ms:
+
+| Game | Input | pass avg | median | p99 | worst | core avg | picture avg | over budget |
+|---|---|--:|--:|--:|--:|--:|--:|--:|
+| dmg-acid2 (Game Boy test ROM) | none | 2.212 | 2.211 | 2.217 | 2.974 | 1.207 | 1.003 | 0 |
+| Shantae (Game Boy Color, 4 MB) | none (title and intro) | 3.607 | 3.466 | 5.648 | 5.702 | 2.594 | 1.010 | 0 |
+| Shantae | `300:start,450:start,600:start,750:a,900:a,1050:start` (into the game) | 3.780 | 3.492 | 5.815 | 6.108 | 2.765 | 1.012 | 0 |
+
+- **Headroom:** Gambatte's worst frame on a heavy Game Boy Color game is 6.1 ms of a 16.7 ms budget, about a third.
+- **The picture:** it costs about 1 ms whatever the game (the texture and the copy for the TV).
+- **The script:** with it, the run ended on another frame than without it (the buttons reach the game). Two runs with it ended on the same frame.
+- **Reset:** a run cut by Reset stopped at once (`--bench stopped at frame 5253 of 36000`) with no report.
 
 ## Tests
 
