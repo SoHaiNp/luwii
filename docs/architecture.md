@@ -14,7 +14,7 @@ frontend (ours, MIT)  ──  libretro API (libretro.h)  ──  core (e.g. Gamb
         └── rcheevos (rc_client): login, game hash, per-frame checks, unlocks
 ```
 
-- **One `.dol` per core.** Each binary is our frontend plus one core, linked statically, and carries that core's license (`CORE=` in the Makefile). Today there is one: `luwii-gambatte.dol`, with its own game list and HOME menu.
+- **One `.dol` per core.** Each binary is our frontend plus one core, linked statically, and carries that core's license (`CORE=` in the Makefile). Today there is one in the release: `luwii-gambatte.dol`, with its own game list and HOME menu.
 - **One frontend, two platforms.** The same frontend code builds for the Wii (libogc) and for Linux (SDL2), so most logic can be tested on a PC.
 - **Planned:** a launcher `.dol` (coverflow, playlists) that starts the per-core binaries.
 
@@ -27,7 +27,7 @@ frontend (ours, MIT)  ──  libretro API (libretro.h)  ──  core (e.g. Gamb
 | `src/platform/sdl2/` | the PC window program |
 | `src/platform/headless/` | the headless runner, for tests |
 | `src/platform/common/` | the command line (also built into the Wii program); for the PC programs, POSIX sockets, the account file and the `--ra-login` prompt |
-| `cores/` | libretro cores as git submodules, plus `cores/overrides/` (our replacements for core files) |
+| `cores/` | libretro cores as git submodules, each with its `cores/<name>.mk` (what the build needs to know: [cores.md](cores.md)), plus `cores/overrides/` (our replacements for core files) |
 | `third_party/` | other submodules (`rcheevos`) and single copied files (`libretro/libretro.h`) |
 | `tests/` | see [testing.md](testing.md) |
 | `tools/` | build, run and release scripts |

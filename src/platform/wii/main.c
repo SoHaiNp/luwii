@@ -53,6 +53,7 @@
 
 #include "core/battery.h"
 #include "core/cheevos.h"
+#include "core/extensions.h"
 #include "core/frame_hash.h"
 #include "core/frontend.h"
 #include "core/game_list.h"
@@ -482,9 +483,10 @@ static const char *find_base(void)
 	return NULL;
 }
 
-/* The first ROM in base/roms, in alphabetical order (case ignored): the
- * game of a test run (--frames) given none, as before the game list. */
-static bool first_rom(const char *base, char *out, size_t size)
+/* The first ROM in base/roms (one of the core's extensions, or .zip), in
+ * alphabetical order (case ignored): the game of a test run (--frames)
+ * given none, as before the game list. */
+static bool first_rom(const char *base, const char *extensions, char *out, size_t size)
 {
 	char dir[PATH_MAX_LEN], best[256] = "";
 	DIR *d;
@@ -495,7 +497,7 @@ static bool first_rom(const char *base, char *out, size_t size)
 	if (!d)
 		return false;
 	while ((e = readdir(d)) != NULL) {
-		if (!lw_game_list_is_game(e->d_name) || strlen(e->d_name) >= sizeof best)
+		if (!lw_game_list_is_game(e->d_name, extensions) || strlen(e->d_name) >= sizeof best)
 			continue;
 		if (!best[0] || strcasecmp(e->d_name, best) < 0)
 			strcpy(best, e->d_name);
@@ -1160,6 +1162,10 @@ int main(int argc, char **argv)
 	size_t nwords = 0, file_words = 0, i;
 	struct lw_frontend_config config;
 	struct lw_platform platform;
+	struct lw_core_info core;
+	/* "No game found: put a .gb, .gbc, .dmg or .zip file in luwii/roms." */
+	static char no_game[160];
+	char kinds[96];
 	/* The health overlay's text (each second) and the log's (#13). */
 	static struct lw_health health_screen, health_log;
 	static struct session ss;
@@ -1429,6 +1435,13 @@ int main(int argc, char **argv)
 		show_error(wait, "The emulator did not start (see the log).");
 		goto out;
 	}
+	/* The games the list shows and the "no game" message follow the core
+	 * (#101). */
+	lw_frontend_core_info(&core);
+	if (lw_extensions_describe(core.extensions, kinds, sizeof kinds))
+		snprintf(no_game, sizeof no_game, "No game found: put a %s file in luwii/roms.", kinds);
+	else /* too many to name: never one cut in the middle */
+		snprintf(no_game, sizeof no_game, "No game found: put a game in luwii/roms.");
 	if (video_ok)
 		lw_wii_home_prepare();
 
@@ -1456,15 +1469,15 @@ int main(int argc, char **argv)
 	from_list = !rom && (wait || list_keys);
 	for (;;) {
 		if (from_list) {
-			switch (video_ok ? lw_wii_game_list(base, stop_requested, list_keys,
-			                                    games ? NULL : list_shot, rom_path,
+			switch (video_ok ? lw_wii_game_list(base, core.extensions, stop_requested,
+			                                    list_keys, games ? NULL : list_shot, rom_path,
 			                                    sizeof rom_path)
 			                 : LW_WII_LIST_FAILED) {
 			case LW_WII_LIST_PICKED:
 				rom = rom_path;
 				break;
 			case LW_WII_LIST_EMPTY:
-				show_error(wait, "No game found: put a .gb, .gbc, .dmg or .zip file in luwii/roms.");
+				show_error(wait, no_game);
 				goto out;
 			case LW_WII_LIST_QUIT:
 				snprintf(exit_note, sizeof exit_note, "left the game list, by %s",
@@ -1479,8 +1492,8 @@ int main(int argc, char **argv)
 			 * game's health overlay. */
 			(void)lw_wii_input_overlay_toggle();
 		} else if (!rom) {
-			if (!first_rom(base, rom_path, sizeof rom_path)) {
-				show_error(wait, "No game found: put a .gb, .gbc, .dmg or .zip file in luwii/roms.");
+			if (!first_rom(base, core.extensions, rom_path, sizeof rom_path)) {
+				show_error(wait, no_game);
 				goto out;
 			}
 			rom = rom_path;

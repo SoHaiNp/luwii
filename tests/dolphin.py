@@ -1310,7 +1310,7 @@ def run_zip_game(dol, outdir):
     if proc.returncode != 0 or "timed out" in proc.stderr:
         return [f"run-dolphin.sh failed ({proc.returncode}) or the program did not exit"]
     problems = []
-    said = "Broken.zip: There is no Game Boy game in the zip file."
+    said = "Broken.zip: There is no game for this emulator in the zip file."
     for line in ("game list: 3 games, starting on cgb-acid2.gbc", "game list: picked Broken.zip",
                  said, "error screen closed by HOME",
                  "game list: 3 games, starting on cgb-acid2.gbc",

@@ -363,7 +363,7 @@ def zip_errors(runner, tmpdir):
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr("readme.txt", "no game here")
         z.writestr("game.gba", data)
-    cases.append(("no game inside", path, "There is no Game Boy game in the zip file."))
+    cases.append(("no game inside", path, "There is no game for this emulator in the zip file."))
     # 8 MiB + 1 of zeros: deflates to a few KB, refused by its size.
     path = os.path.join(tmpdir, "large.zip")
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:

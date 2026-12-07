@@ -15,8 +15,10 @@
 # A change of flags since the last build of <core> <platform> starts it over
 # from a fresh copy (the core's own Makefile does not track flags).
 #
-# Assumes the core's Makefile.libretro uses TARGET_NAME == <core> and keeps
-# its copy of libretro-common in LIBRETRO_COMM_DIR (the libretro convention).
+# cores/<core>.mk names the core's libretro Makefile (CORE_MAKEFILE) and
+# its TARGET_NAME (CORE_TARGET); the Makefile must follow the libretro
+# convention: platform=wii|unix, STATIC_LINKING, TARGET, and its copy of
+# libretro-common in LIBRETRO_COMM_DIR (docs/cores.md).
 # The core's own Makefile builds in its source tree, so the submodule is
 # copied to build/cores/<core>/<platform>/ and built there; the submodule
 # stays clean. Files under cores/overrides/<core>/ are then copied over the
@@ -47,8 +49,23 @@ WORK=$REPO/build/cores/$CORE/$PLATFORM
 OUT=$REPO/build/lib/$PLATFORM
 IMAGE=${LUWII_IMAGE:-devkitpro/devkitppc:latest}
 
-[ -f "$SRC/Makefile.libretro" ] || {
-	echo "no $SRC/Makefile.libretro (run: git submodule update --init)" >&2
+CONF=$REPO/cores/$CORE.mk
+[ -f "$CONF" ] || {
+	echo "no $CONF: every core needs one (see docs/cores.md)" >&2
+	exit 1
+}
+# "NAME := value" (one word) from the core's .mk, which make includes.
+conf() {
+	sed -n "s/^$1[[:space:]]*:\{0,1\}=[[:space:]]*\([^[:space:]]*\)[[:space:]]*\$/\1/p" "$CONF"
+}
+CORE_MAKEFILE=$(conf CORE_MAKEFILE)
+CORE_TARGET=$(conf CORE_TARGET)
+[ -n "$CORE_MAKEFILE" ] && [ -n "$CORE_TARGET" ] || {
+	echo "$CONF needs CORE_MAKEFILE and CORE_TARGET" >&2
+	exit 1
+}
+[ -f "$SRC/$CORE_MAKEFILE" ] || {
+	echo "no $SRC/$CORE_MAKEFILE (run: git submodule update --init)" >&2
 	exit 1
 }
 
@@ -105,7 +122,7 @@ luwii-common: $$(filter $$(LIBRETRO_COMM_DIR)/%,$$(OBJECTS)) ; rm -f '$COMMON_LI
 
 case "$PLATFORM" in
 wii)
-	MAKE_WII=(make -f Makefile.libretro platform=wii GIT_VERSION="\" $VERSION\"" -j"$(nproc)")
+	MAKE_WII=(make -f "$CORE_MAKEFILE" platform=wii GIT_VERSION="\" $VERSION\"" -j"$(nproc)")
 	if [ -n "${DEVKITPPC:-}" ]; then
 		# Already inside a devkitPPC environment (e.g. the CI container).
 		run_wii() { (cd "$WORK" && "$@"); }
@@ -117,17 +134,17 @@ wii)
 	fi
 	run_wii "${MAKE_WII[@]}"
 	run_wii "${MAKE_WII[@]}" STATIC_LINKING=0 --eval="$COMMON_RULE" luwii-common
-	LIB=$WORK/${CORE}_libretro_wii.a
+	LIB=$WORK/${CORE_TARGET}_libretro_wii.a
 	;;
 linux | linux-san)
 	# Extra flags go through the environment: on the make command line they
 	# would override the Makefile's own "+=" assignments.
-	MAKE_LINUX=(make -C "$WORK" -f Makefile.libretro platform=unix
+	MAKE_LINUX=(make -C "$WORK" -f "$CORE_MAKEFILE" platform=unix
 		GIT_VERSION="\" $VERSION\"" -j"$(nproc)")
 	export CFLAGS="$EXTRA" CXXFLAGS="$EXTRA"
-	"${MAKE_LINUX[@]}" STATIC_LINKING=1 TARGET="${CORE}_libretro_linux.a"
+	"${MAKE_LINUX[@]}" STATIC_LINKING=1 TARGET="${CORE_TARGET}_libretro_linux.a"
 	"${MAKE_LINUX[@]}" STATIC_LINKING=0 --eval="$COMMON_RULE" luwii-common
-	LIB=$WORK/${CORE}_libretro_linux.a
+	LIB=$WORK/${CORE_TARGET}_libretro_linux.a
 	;;
 *)
 	echo "unknown platform: $PLATFORM (wii, linux, linux-san)" >&2
