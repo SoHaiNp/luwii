@@ -1,5 +1,5 @@
 /* Minimal libretro frontend: drives one core that is linked statically into
- * the same binary (one core per .dol, see README).
+ * the same binary (one core per .dol, see docs/architecture.md).
  *
  * Platform independent: no libogc or SDL here. A platform backend fills in
  * struct lw_platform and receives video, audio and input requests through it.

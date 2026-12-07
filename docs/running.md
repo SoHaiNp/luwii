@@ -1,0 +1,174 @@
+# Running
+
+Three places run the same frontend: Linux (SDL2, the fastest to test on), Dolphin, and a real Wii. Players install from a release instead: see the [Wiki](https://github.com/SoHaiNp/luwii/wiki).
+
+## On Linux
+
+With a ROM of your own in the git-ignored `roms/` folder:
+
+```sh
+build/linux/luwii-sdl2-gambatte roms/<game>.gb
+```
+
+`--help` lists every option. The ones used most:
+
+| Option | |
+|---|---|
+| `--scale N` | the window, in whole multiples of the picture (1 to 10, default 4; the window can be resized) |
+| `--fullscreen` | start in full screen (F11 toggles) |
+| `--save-dir DIR` | battery saves there (default: next to the ROM) |
+| `--system-dir DIR` | the BIOS folder (default: none) |
+| `--option KEY=VAL` | a core option; an unknown name or value is an error |
+| `--no-audio`, `--audio-latency MS` | sound off; the audio queue target (16 to 250 ms, default 64) |
+| `--no-achievements`, `--ra-login USER`, `--ra-account FILE`, `--ra-host URL` | see [RetroAchievements](#retroachievements-on-linux) |
+| `--log-level SPEC`, `--core-debug` | see [Log levels](building.md#log-levels) |
+
+| Keys | RetroPad | | Keys | |
+|---|---|---|---|---|
+| arrows | D-pad | | F11 | full screen |
+| X / Z | A / B | | Esc | quit |
+| S / A | X / Y (turbo A / B in Gambatte) | | | |
+| Enter / Right Shift or Backspace | Start / Select | | | |
+| Q / W | L / R | | | |
+
+These are RetroArch's default keys (plus Backspace as a second Select), by physical position: the same on US and ABNT2 keyboards. The first game controller found also works, mapped by button position on every pad, Nintendo layouts included: bottom button = B, right = A.
+
+**Pacing.**
+- The picture is scaled by whole multiples only, so pixels stay square and sharp.
+- The emulation follows the audio clock: it waits whenever more than the latency target of sound is queued. A timer at 105% of the game's frame rate keeps it from running fast when the core makes little sound.
+- If the audio device stops taking sound for 250 ms, playback restarts; after three such stalls the sound is turned off. With `--no-audio`, or without a usable audio device, the timer alone paces the game.
+- There is no vsync for now, so an occasional torn frame is possible.
+
+**Games in a `.zip`** open as they are, on the PC and on the Wii.
+- LuWii reads the first file inside with a Game Boy extension (`.gb`, `.gbc`, `.dmg`); a readme before it does not matter.
+- Its battery save is named after the zip (`<game>.srm`, as RetroArch names it), so a game zipped or not shares the same save. RetroAchievements knows it by the game inside, as the loose ROM.
+- A zip that is damaged, holds no game, or holds a game over 8 MiB is refused with a message saying which. `.7z` is not read.
+
+**The headless runner** (`build/linux/luwii-headless-gambatte`) runs a game without a window, for tests: see [Testing](testing.md#the-headless-runner-by-hand). It talks to RetroAchievements only with `--achievements`, and saves only with `--save-dir DIR`.
+
+## Battery saves
+
+A game whose cartridge has a battery keeps its progress in `<game>.srm`, and a cartridge with a clock (Pokémon Gold and Silver, for example) its time in `<game>.rtc`, named after the ROM as in RetroArch.
+
+- **When they are written:**
+  - loaded at start;
+  - written 2 to 3 s after the game stops changing them, and every 30 s at the latest while it keeps changing them;
+  - written once more on exit.
+
+  The game can be turned off a few seconds after saving in it.
+- **Never half a file:** a write goes to `<game>.srm.tmp`, synced, then takes the old one's place. A write cut short is sorted out at the next start.
+- **A save of the wrong size is never written over:**
+  - it is renamed to `<game>.srm.kept` (or `.rtc.kept`), then `.kept2`, up to `.kept9`; after that it is left where it is and the game is not saved;
+  - the game starts afresh, with a note on screen.
+
+  One that cannot be read is left alone, and that game is not saved that time.
+- **A failed write** is tried again 30 s later, with a note on screen (at most one every 5 minutes). If the card failed in the middle of one, the save left in `<game>.srm.tmp` is put back before the next write.
+- **Moving between machines:** the `.srm` is the same file as RetroArch's and moves between the PC and the Wii. The `.rtc` holds the clock in the machine's own byte order, so it stays on its machine.
+
+On the Wii, saves are written by a thread of their own, so the game never waits for the card.
+
+## RetroAchievements on Linux
+
+This is an **unofficial, unapproved** client. Until RetroAchievements approves it, the server treats it as an unknown client: login and **casual (softcore)** unlocks only, no hardcore. The client identifies itself with its own User-Agent, never with another emulator's: `LuWii/<version> (<platform>) <core>_libretro/<core version> rcheevos/<version>`, for example `LuWii/0.1.0 (Linux) gambatte_libretro/v0.5.0-netlink rcheevos/...`. Development uses test accounts.
+
+Log in once. The password is asked for in the terminal (not shown, never stored), and only the token is kept, in `$XDG_CONFIG_HOME/luwii/retroachievements.cfg` (by default `~/.config/luwii/`; `--ra-account FILE` picks another; mode 0600; delete it to log out):
+
+```sh
+build/linux/luwii-sdl2-gambatte --ra-login YourTestAccount
+build/linux/luwii-sdl2-gambatte roms/game.gb          # achievements on (casual) when logged in
+build/linux/luwii-sdl2-gambatte --no-achievements roms/game.gb
+```
+
+**Use only a test account.** The connection is plain HTTP, as on the Wii (no TLS there). The password (once, at `--ra-login`) and then the token travel unencrypted, readable by anyone on the network path. TLS on Linux is not planned (#44, closed: the Linux build is a development tool).
+
+**Popups.** In the SDL2 window, a popup at the bottom left shows each unlock, the login result and problems (offline, an unknown game) for 4 s each, one after the other; unlocks go first. Unlocks also show in the log (`[ra  ] I Unlocked: ...`).
+
+**Retries:**
+- an unlock that fails to send is retried;
+- a login with the stored token that gets no answer is retried 60 s later, the pause doubling up to 5 min, for the whole session (a token the server refuses is not retried);
+- the game's achievements, when their request gets no answer, are asked for 3 more times, 15, 30 and 60 s later.
+
+On exit the program waits up to 5 s for requests still in flight (an unlock above all). `--log-level ra=debug,http=debug` shows every step, with the token redacted.
+
+## In Dolphin
+
+Flatpak `org.DolphinEmu.dolphin-emu`. Put a game in the virtual SD card's `luwii/roms/` folder, then:
+
+```sh
+mkdir -p ~/.var/app/org.DolphinEmu.dolphin-emu/data/luwii-dev/sd/luwii/roms
+cp roms/<game>.gb ~/.var/app/org.DolphinEmu.dolphin-emu/data/luwii-dev/sd/luwii/roms/
+tools/build.sh . wii
+tools/run-dolphin.sh build/wii/luwii-gambatte.dol 600     # at most 10 minutes (default 60 s)
+tools/run-dolphin.sh spikes/m0-hello/m0-hello.dol 40
+LUWII_GDB_PORT=2345 tools/run-dolphin.sh build/wii/luwii-gambatte.dol 600   # wait for gdb
+```
+
+- **Its own profile.** The script uses a Dolphin profile of its own (`LUWII_DOLPHIN_PROFILE` picks another folder) and a virtual SD card backed by a folder. It prints the program's log (OSREPORT) when Dolphin closes.
+- **What it reads back is what it drew.** Its graphics settings are the console's: native resolution, the TV framebuffer in the console's memory.
+- **GDB.** `LUWII_GDB_PORT` switches Dolphin to the interpreter, because the JIT ignores breakpoints.
+- **Limits.** Dolphin uses the host's network stack, so network bugs specific to the Wii do not reproduce there. It does not emulate the CPU data cache by default.
+
+## On a Wii
+
+With the Homebrew Channel open (needs Docker: `wiiload` comes from the devkitPPC image):
+
+```sh
+WII_IP=<wii-ip> tools/send-wii.sh build/wii/luwii-gambatte.dol [arguments...]
+```
+
+Or copy `build/wii/apps/luwii/` to `apps/luwii/` on the SD card: it shows up in the Homebrew Channel. The player's side (installing, controls, the menus, files on the card) is in the [Wiki](https://github.com/SoHaiNp/luwii/wiki).
+
+**Arguments.** They go in `luwii/args.txt` or come from the loader (`meta.xml`, wiiload).
+- **Syntax of `args.txt`:** words separated by spaces or lines, `"quotes"` for names with spaces, `#` comments.
+- **What it takes:** a ROM path (it starts directly, without the list), `--option KEY=VALUE`, `--log-level`, `--no-achievements`, `--ra-host URL`, `--overlay`.
+- **Tests:** the `--test-*` options are for the Dolphin test; see [Testing](testing.md#the-dolphin-test).
+
+**The health overlay.** It shows, top left:
+- FPS and missed refreshes;
+- how long the game, the picture and the whole pass take;
+- free memory, the network and the controller's link.
+
+It starts on with `--overlay`, and is turned on or off in game by holding L + R (Classic or GameCube controller) or A + B (Wii Remote) for a second. The same numbers go to the log every 5 minutes either way.
+
+**The log.**
+- **Where:** `luwii/luwii.log`. The four runs before it stay as `luwii.1.log` (the last) to `luwii.4.log`, so a test session on the console can be read afterwards.
+- **What it records:**
+  - where the program was started from (which Homebrew Channel app) and with which arguments;
+  - each controller connected or disconnected (any port, the Wii Remote's expansion too), and why Wii Remote 1 disconnected (idle for 5 minutes, its power button, the batteries, the signal lost);
+  - each moment a controller could not be read, even a fraction of a second, each time its Bluetooth link was slow (100 ms or more), and its battery level;
+  - player 1's controllers that were used, with their presses;
+  - the HOME menu opened and what was chosen;
+  - why the program closed (HOME in the list, Reset, Power, an error).
+- **How it is written:**
+  - by a thread of its own, in batches, so the game never waits for the SD card;
+  - an error line is written within 20 ms, and the card is synced at least every 5 s during a game and before each closing step (each is logged before it runs), so a Wii forced off keeps its log up to the last few seconds;
+  - in the game list, lines are synced at the next game or at exit;
+  - the log also goes to the debug output (Dolphin's OSREPORT, a USB Gecko).
+
+**Folders.** `luwii/system/` is the core's BIOS folder; `luwii/saves/` holds the battery saves.
+
+**The picture** is a whole multiple of the game's size (3x on 640x480), centred, in the console's own video mode (480i, 480p or PAL, from the Wii's settings).
+- **Speed:** the game runs one frame per TV refresh (0.35% faster than a real Game Boy on 60 Hz, which nobody notices), with the sound following it. On a 50 Hz TV it keeps its own speed, and some frames are not shown.
+- **Sound:** if it runs dry (a slow moment), it pauses for about 62 ms to refill rather than crackle.
+- **Known limits (#51):**
+  - with the Wii set to 16:9, the TV stretches the picture sideways;
+  - on PAL 50 Hz the console stretches 480 lines to 576, so the rows are not all the same height;
+  - in 480i the deflicker filter softens the edges a little (on purpose, against flicker on a CRT).
+
+## Releases
+
+**`make release`** (in the build container; from the host, `tools/build.sh . release`):
+- builds the Wii program and runs the license check;
+- checks the app: every file there and nothing else, `meta.xml`'s version the program's, the icon a 128x48 PNG, a commit in `SOURCE.txt`;
+- writes `build/release/luwii-<version>-wii.zip`;
+- with `RELEASE=1`, it also requires a clean checkout.
+
+**What the app carries.** `build/wii/apps/luwii/` also holds `licenses/` and `luwii-source.tar.gz` (the exact source, about 2 MB). The program is GPL-2.0 (Gambatte), and whoever passes it on passes on the whole folder.
+
+**CI** uploads the app as the `luwii-wii` artifact and the SD card zip as `luwii-sd-card-zip`, on every pull request and every push to `main`.
+
+**Publishing:**
+1. Date the version's section in `CHANGELOG.md`.
+2. Push a `v<version>` tag that matches `src/core/version.h`.
+3. `.github/workflows/release.yml` builds the zip into a **draft** GitHub Release, with the notes from that CHANGELOG section. It fails if the tag and the version differ, or if the section has no date.
+4. The maintainer tests that zip on a Wii, publishes the Release, and updates the [Wiki](https://github.com/SoHaiNp/luwii/wiki) for the new version.

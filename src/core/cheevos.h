@@ -37,7 +37,7 @@
  * lw_cheevos_poll, as before.
  *
  * Secrets: never logged. The password goes to the server once (plain
- * HTTP: see README) and is not kept by this module, though copies may stay
+ * HTTP: see docs/running.md) and is not kept by this module, though copies may stay
  * in freed memory until the process exits (rc_client's request, the HTTP
  * queue's slot); the login command exits right after. The token is handed
  * to the platform (hooks.save_token).
