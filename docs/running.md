@@ -69,7 +69,7 @@ On the Wii, saves are written by a thread of their own, so the game never waits 
 
 ## RetroAchievements on Linux
 
-This is an **unofficial, unapproved** client. Until RetroAchievements approves it, the server treats it as an unknown client: login and **casual (softcore)** unlocks only, no hardcore. The client identifies itself with its own User-Agent, never with another emulator's: `LuWii/<version> (<platform>) <core>_libretro/<core version> rcheevos/<version>`, for example `LuWii/0.1.0 (Linux) gambatte_libretro/v0.5.0-netlink rcheevos/...`. Development uses test accounts.
+This is an **unofficial, unapproved** client. Until RetroAchievements approves it, the server treats it as an unknown client: login and **casual (softcore)** unlocks only, no hardcore. The client identifies itself with its own User-Agent, never with another emulator's: `LuWii/<version> (<platform>) <core>_libretro/<core version> rcheevos/<version>`, for example `LuWii/0.1.0 (Linux) gambatte_libretro/v0.5.0-netlink-b14881d rcheevos/...`. Development uses test accounts.
 
 Log in once. The password is asked for in the terminal (not shown, never stored), and only the token is kept, in `$XDG_CONFIG_HOME/luwii/retroachievements.cfg` (by default `~/.config/luwii/`; `--ra-account FILE` picks another; mode 0600; delete it to log out):
 
@@ -155,7 +155,7 @@ It starts on with `--overlay`, and is turned on or off in game by holding L + R 
 **Folders.** `luwii/system/` is the core's BIOS folder; `luwii/saves/` holds the battery saves.
 
 **The picture** is a whole multiple of the game's size (3x on 640x480), centred, in the console's own video mode (480i, 480p or PAL, from the Wii's settings).
-- **Speed:** the game runs one frame per TV refresh (0.35% faster than a real Game Boy on 60 Hz, which nobody notices), with the sound following it. On a 50 Hz TV it keeps its own speed, and some frames are not shown.
+- **Speed:** the game runs one frame per TV refresh, with the sound following it: on 60 Hz, a Game Boy game runs 0.35% faster than the real one, a NES game 0.27% slower (60.10 frames a second asked, 59.94 given), which nobody notices. On a 50 Hz TV it keeps its own speed, and some frames are not shown.
 - **Sound:** if it runs dry (a slow moment), it pauses for about 62 ms to refill rather than crackle.
 - **Known limits (#51):**
   - with the Wii set to 16:9, the TV stretches the picture sideways;
@@ -170,7 +170,7 @@ It starts on with `--overlay`, and is turned on or off in game by holding L + R 
 - writes `build/release/luwii-<version>-wii.zip`;
 - with `RELEASE=1`, it also requires a clean checkout.
 
-**What the app carries.** `build/wii/apps/luwii/` also holds `licenses/` and `luwii-source.tar.gz` (the exact source, about 2 MB). The program is GPL-2.0 (Gambatte), and whoever passes it on passes on the whole folder.
+**What the app carries.** `build/wii/apps/luwii/` also holds `licenses/` and `luwii-source.tar.gz` (the exact source, about 3 MB: every core's sources, as one checkout builds them all). The program is GPL-2.0 (Gambatte), and whoever passes it on passes on the whole folder. Another core's app (`make wii CORE=fceumm`: `build/wii/apps/luwii-fceumm/`) carries the same, with its own `licenses/README.txt`.
 
 **CI** uploads the app as the `luwii-wii` artifact and the SD card zip as `luwii-sd-card-zip`, on every pull request and every push to `main`.
 

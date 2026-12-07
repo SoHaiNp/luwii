@@ -11,7 +11,7 @@
  *
  *   lw_frontend_init(platform, config)    declare options, apply overrides,
  *                                         retro_init
- *   lw_frontend_load(path, data, size)    retro_load_game
+ *   lw_frontend_load(path, file, data, n) retro_load_game
  *   lw_frontend_run_frame()               one retro_run, repeatedly
  *   lw_frontend_reset()                   retro_reset (the HOME menu's Reset)
  *   lw_frontend_unload()                  retro_unload_game
@@ -83,9 +83,13 @@ struct lw_core_info {
 bool lw_frontend_init(const struct lw_platform *platform,
                       const struct lw_frontend_config *config);
 void lw_frontend_core_info(struct lw_core_info *out);
-/* path may be NULL if the core does not need it; data is copied by the core
- * or must stay valid until unload, as the core requires. */
-bool lw_frontend_load(const char *path, const void *data, size_t size);
+/* path: the game's file (for a game in a zip, the zip), or NULL if the core
+ * does not need it; archive_file: the game's name inside the zip, NULL for
+ * a loose game. data is copied by the core or must stay valid until
+ * unload, as the core requires. A core that takes its games in memory
+ * through RETRO_ENVIRONMENT_SET_CONTENT_INFO_OVERRIDE (FCEUmm) gets them so,
+ * and their names through GET_GAME_INFO_EXT (#107). */
+bool lw_frontend_load(const char *path, const char *archive_file, const void *data, size_t size);
 /* Valid after a successful load; the core may change it while running. */
 void lw_frontend_av_info(struct lw_av_info *out);
 /* The pixel format the core asked for. Cores set it while loading, so after
@@ -104,6 +108,10 @@ struct retro_memory_map;
 const struct retro_memory_map *lw_frontend_memory_map(void);
 /* true if the core said it supports achievements (SET_SUPPORT_ACHIEVEMENTS). */
 bool lw_frontend_core_supports_achievements(void);
+/* For tests: from now on, answer neither SET_CONTENT_INFO_OVERRIDE nor
+ * GET_GAME_INFO_EXT, as before #107 (the negative control of the zipped
+ * NES game). Call before lw_frontend_init. */
+void lw_frontend_test_no_game_info_ext(void);
 void lw_frontend_unload(void);
 void lw_frontend_deinit(void);
 

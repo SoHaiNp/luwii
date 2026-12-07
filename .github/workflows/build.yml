@@ -36,6 +36,14 @@ jobs:
       # can (the files, the version, the icon).
       - name: Make the SD card zip
         run: make release RELEASE=1
+      # The NES program (#15): FCEUmm, GPL-2.0-or-later, shipped as GPL-2.0
+      # with its own licenses (dist/wii/licenses/fceumm/). Its app,
+      # apps/luwii-fceumm, is for testing; the release zip carries apps/luwii
+      # only.
+      - name: Build the NES program (FCEUmm) and check its licenses
+        run: |
+          make wii CORE=fceumm
+          make check-licenses CORE=fceumm
       - uses: actions/upload-artifact@v4
         with:
           name: luwii-wii
@@ -69,6 +77,12 @@ jobs:
         run: make check-licenses-linux
       - name: Test against the acid2 reference images
         run: make test
+      # The NES core (#15): its programs, then make test with tests/nes.py.
+      - name: Build and test the NES programs (FCEUmm)
+        run: |
+          make CORE=fceumm
+          make CORE=fceumm check-licenses-linux
+          make CORE=fceumm test
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -91,6 +105,8 @@ jobs:
         run: make SANITIZE=1
       - name: Test with the sanitizers on
         run: make SANITIZE=1 test
+      - name: Test the NES core (FCEUmm) with the sanitizers on
+        run: make SANITIZE=1 CORE=fceumm test
       - uses: actions/upload-artifact@v4
         if: failure()
         with:

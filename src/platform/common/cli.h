@@ -51,6 +51,9 @@ struct lw_cli_rom {
 	 * with ".zip" it takes the game for an arcade one and hashes its
 	 * name, so the game's own extension must come last. */
 	char hash_path[512];
+	/* For a zip, the game's name inside it (in hash_path, after the '#':
+	 * valid while this struct is); NULL for a loose ROM. */
+	const char *archive_file;
 };
 
 /* Reads a game: a loose ROM whole (lw_cli_read_file), or, for a name

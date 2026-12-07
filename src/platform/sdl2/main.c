@@ -373,7 +373,7 @@ int main(int argc, char **argv)
 	static char rom_dir[LW_SAVE_PATH_MAX];
 	const char *save_dir = NULL;
 	char title[256];
-	struct lw_cli_rom game = { NULL, 0, "" };
+	struct lw_cli_rom game = { NULL, 0, "", NULL };
 	char load_error[160];
 	Uint64 next_frame = 0, start;
 	int status = 1;
@@ -504,7 +504,7 @@ int main(int argc, char **argv)
 		goto out_sdl;
 	lw_frontend_core_info(&info);
 	if (!lw_cli_read_rom(rom, info.extensions, &game, load_error, sizeof load_error) ||
-	    !lw_frontend_load(rom, game.data, game.size))
+	    !lw_frontend_load(rom, game.archive_file, game.data, game.size))
 		goto out;
 	{
 		size_t ram_size, clock_size;

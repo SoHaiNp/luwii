@@ -803,18 +803,33 @@ bool lw_cheevos_init(const char *host, const struct lw_cheevos_hooks *hooks)
 	return true;
 }
 
-/* A User-Agent product token: at most n characters of s, anything but
- * letters, digits, '.', '-' and '_' replaced by '_'. */
-static void ua_token(char *out, size_t cap, const char *s, size_t n, bool lower)
+/* A User-Agent product token from s: letters, digits, '.', '-' and '_'
+ * kept; parentheses dropped; a run of spaces becomes one sep (none at the
+ * ends, none left dangling where the token is cut); anything else becomes
+ * '_'. */
+static void ua_token(char *out, size_t cap, const char *s, char sep, bool lower)
 {
-	size_t i;
+	size_t i = 0;
+	bool gap = false;
 
-	for (i = 0; i + 1 < cap && i < n && s[i]; i++) {
-		char c = s[i];
+	for (; *s && i + 1 < cap; s++) {
+		char c = *s;
 
+		if (c == '(' || c == ')')
+			continue;
+		if (isspace((unsigned char)c)) {
+			gap = i > 0;
+			continue;
+		}
+		if (gap) {
+			if (i + 2 >= cap)
+				break;
+			out[i++] = sep;
+			gap = false;
+		}
 		if (!isalnum((unsigned char)c) && c != '.' && c != '-' && c != '_')
 			c = '_';
-		out[i] = lower ? (char)tolower((unsigned char)c) : c;
+		out[i++] = lower ? (char)tolower((unsigned char)c) : c;
 	}
 	out[i] = '\0';
 }
@@ -823,15 +838,17 @@ size_t lw_cheevos_user_agent(char *buf, size_t cap, const char *platform)
 {
 	struct lw_core_info core;
 	char name[48], version[48], clause[48];
-	const char *v, *space;
 	int n;
 
 	lw_frontend_core_info(&core);
-	/* "Gambatte", "v0.5.0-netlink b14881d" -> "gambatte_libretro/v0.5.0-netlink" */
-	ua_token(name, sizeof name, core.name ? core.name : "core", (size_t)-1, true);
-	v = core.version ? core.version : "0";
-	space = strchr(v, ' ');
-	ua_token(version, sizeof version, v, space ? (size_t)(space - v) : strlen(v), false);
+	/* "Gambatte", "v0.5.0-netlink b14881d" -> "gambatte_libretro/v0.5.0-netlink-b14881d";
+	 * "FCEUmm", "(SVN) fb919fb" -> "fceumm_libretro/SVN-fb919fb" */
+	ua_token(name, sizeof name, core.name ? core.name : "", '_', true);
+	if (!name[0])
+		strcpy(name, "core");
+	ua_token(version, sizeof version, core.version ? core.version : "", '-', false);
+	if (!version[0])
+		strcpy(version, "0");
 	clause[0] = '\0';
 	rc_client_get_user_agent_clause(ra.client, clause, sizeof clause);
 	n = snprintf(buf, cap, "LuWii/%s (%s) %s_libretro/%s %s", LW_VERSION, platform, name, version,

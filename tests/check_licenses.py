@@ -268,6 +268,36 @@ def tree_tests(res, root):
            "cores/fake/src/core.cpp: GPL-2.0-only", "[system] libogc/lib/wii/libsys.a",
            args=("-v",))
 
+    # `file` lines (#15): one core file's class decided by hand.
+    unreadable = "/* this program is licensed under the GPL. */\nint x;\n"
+    expect(res, root, "a core file with a bare \"the GPL\" fails without a `file` line",
+           both("src/" + LONG, unreadable), 1, f"cores/fake/src/{LONG}: license notice not recognised")
+
+    def decided(r):
+        both("src/" + LONG, unreadable)(r)
+        with open(os.path.join(r, "dist/wii/licenses/fake.allow"), "a") as f:
+            f.write(f"file cores/fake/src/{LONG} GPL-2.0-or-later   # the GPL, any version\n")
+    expect(res, root, "a `file` line gives that file its class", decided, 0,
+           f"cores/fake/src/{LONG}: GPL-2.0-or-later", args=("-v",))
+
+    def decided_gpl3(r):
+        decided(r)
+        both("src/" + LONG, unreadable + "/* Portions: GNU General Public License version 3 */\n")(r)
+    expect(res, root, "a red flag in a file a `file` line covers still fails", decided_gpl3, 1,
+           f"cores/fake/src/{LONG}: GPL-3.0-only is not allowed")
+
+    def decided_apache(r):
+        decided(r)
+        both("src/" + LONG, "/* Licensed under the Apache License, Version 2.0 */\n" + unreadable)(r)
+    expect(res, root, "another license read in a file a `file` line covers still fails",
+           decided_apache, 1, f"cores/fake/src/{LONG}: Apache-2.0 is not allowed")
+
+    def stale(r):
+        with open(os.path.join(r, "dist/wii/licenses/fake.allow"), "a") as f:
+            f.write("file cores/fake/src/gone.c MIT\n")
+    expect(res, root, "a `file` line for a file not linked fails", stale, 1,
+           "cores/fake/src/gone.c: a `file` line", "does not link")
+
     # Licenses.
     expect(res, root, "planted GPL-3.0 header in a linked core file fails",
            plant(COPY + "core.cpp"), 1,
@@ -446,6 +476,30 @@ CLASSES = [
      ["GPL-2.0-only"]),
     ("// SPDX-License-Identifier: GPL-2.0-only This file is part of gambatte\n",
      ["GPL-2.0-only"]),
+    # The FSF's whole notice (FCEUmm's files, #15): its later mentions with
+    # no version are the same license.
+    ("/* This program is free software; you can redistribute it and/or modify it under the "
+     "terms of the GNU General Public License as published by the Free Software Foundation; "
+     "either version 2 of the License, or (at your option) any later version.\n * This program "
+     "is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even "
+     "the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the\n"
+     " * GNU General Public License for more details.\n * You should have received a copy of "
+     "the GNU General Public License\n * along with this program; if not, write to the Free "
+     "Software Foundation, Inc. */", ["GPL-2.0-or-later"]),
+    ("/* under the terms of the GNU Lesser General Public License as published by the Free "
+     "Software Foundation; either version 2.1 of the License, or (at your option) any later "
+     "version. See the GNU Lesser General Public License for more details. */",
+     ["LGPL-2.1-or-later"]),
+    # With no version anywhere, the family alone stays (never allowed).
+    ("/* Distributed under the GNU General Public License. See the GNU General Public License "
+     "for more details. */", ["GPL"]),
+    # MAME's tag (FCEUmm's pic16c5x, #15).
+    ("/* license:BSD-3-Clause\n   copyright-holders:Tony La Porta */", ["BSD-3-Clause"]),
+    ("// license:BSD-3-Clause\n// copyright-holders:Someone\n", ["BSD-3-Clause"]),
+    ("/* The license: see COPYING */", []),
+    # MAME's tag does not hide the header's phrases (an SPDX tag does).
+    ("/* license:BSD-3-Clause\n   Licensed under the Apache License, Version 2.0 */",
+     ["Apache-2.0", "BSD-3-Clause"]),
     ("/* Zope Public License (ZPL) Version 2.1 */", ["ZPL-2.1"]),
     ("/* Zope Public License (ZPL) Version 1.1 */", ["ZPL"]),
     ("#include <stdio.h>\nint x;\n", []),
@@ -486,6 +540,9 @@ VERDICTS = [
     ("/* Licensed under the EUPL v1.2 */\n", "fail"),
     ("/* Licensed under Apache-2.0. */\n", "fail"),
     ("/* GNU General Public Li-\n * cense version 3 */\n", "fail"),
+    # A versioned LGPL does not excuse a bare GPL (another family).
+    ("/* GNU Lesser General Public License version 2.1. Parts: GNU General Public License. */\n",
+     "fail"),
     ("/* GNU General Public License version 2 or version 3 */\n", "pass"),
     ("/* This is free and unencumbered software released into the public domain. */\n", "pass"),
     ("// SPDX-License-Identifier: GPL-2.0-only\n// This file is part of gambatte\n", "pass"),

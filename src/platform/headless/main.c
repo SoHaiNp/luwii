@@ -288,6 +288,9 @@ static void usage(FILE *out)
 	        "  --test-slow-set MS  with --achievements: building the game's set takes MS\n"
 	        "                      ms longer, and the first frame does not wait for it\n"
 	        "  --test-reset-frame N  the console's Reset (as the HOME menu's) after frame N\n"
+	        "  --test-no-game-info-ext  answer neither SET_CONTENT_INFO_OVERRIDE nor\n"
+	        "                      GET_GAME_INFO_EXT (as before #107: a core that takes\n"
+	        "                      its games in memory only that way gets a path)\n"
 	        "  --test-retry-ms MS  with --achievements: a login or game's set that got no\n"
 	        "                      answer is tried again after MS ms (not 60 or 15 s),\n"
 	        "                      and the first frame waits through the retries\n"
@@ -313,7 +316,7 @@ int main(int argc, char **argv)
 	static struct lw_battery battery;
 	const char *save_dir = NULL;
 	struct lw_core_info core;
-	struct lw_cli_rom game = { NULL, 0, "" };
+	struct lw_cli_rom game = { NULL, 0, "", NULL };
 	char load_error[160];
 	int status = 1;
 	int a;
@@ -336,6 +339,9 @@ int main(int argc, char **argv)
 			continue;
 		} else if (strcmp(arg, "--achievements") == 0) {
 			ra.enabled = true;
+			continue;
+		} else if (strcmp(arg, "--test-no-game-info-ext") == 0) {
+			lw_frontend_test_no_game_info_ext();
 			continue;
 		} else if (arg[0] != '-') {
 			if (rom) {
@@ -425,7 +431,7 @@ int main(int argc, char **argv)
 	}
 	lw_frontend_core_info(&core);
 	if (!lw_cli_read_rom(rom, core.extensions, &game, load_error, sizeof load_error) ||
-	    !lw_frontend_load(rom, game.data, game.size))
+	    !lw_frontend_load(rom, game.archive_file, game.data, game.size))
 		goto out;
 	{
 		size_t ram_size, clock_size;

@@ -905,7 +905,7 @@ static enum played play_game(struct session *ss, const char *rom)
 	}
 	data = game.data;
 	size = game.size;
-	if (!lw_frontend_load(rom, data, size)) {
+	if (!lw_frontend_load(rom, game.archive_file, data, size)) {
 		show_error(ss->wait, "The game could not be loaded (see the log).");
 		free(data);
 		return PLAYED_FAILED;
@@ -1296,7 +1296,7 @@ static enum played bench_game(struct session *ss, const char *rom, unsigned long
 	name = name ? name + 1 : ss->hash_path; /* "Game.zip#Game.gb" for a zip */
 	/* Before the core has the game: the file's bytes as read. */
 	about.game_crc32 = (uint32_t)crc32(0L, (const Bytef *)game.data, (uInt)game.size);
-	if (!lw_frontend_load(rom, game.data, game.size)) {
+	if (!lw_frontend_load(rom, game.archive_file, game.data, game.size)) {
 		show_error(ss->wait, "The game could not be loaded (see the log).");
 		return PLAYED_FAILED;
 	}

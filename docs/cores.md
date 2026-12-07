@@ -1,6 +1,6 @@
 # Adding a core
 
-LuWii builds one program per core (`CORE=<name>`, default `gambatte`): our frontend and one libretro core, linked statically (see [architecture.md](architecture.md)). This page is the checklist for a new one. FCEUmm (NES) was built this way to test it (#101); it is not in the repository yet.
+LuWii builds one program per core (`CORE=<name>`, default `gambatte`): our frontend and one libretro core, linked statically (see [architecture.md](architecture.md)). This page is the checklist for a new one. FCEUmm (NES, #15) is the second core built this way; its app, `apps/luwii-fceumm`, is for testing until the launcher (M7).
 
 ## What the core must be
 
@@ -22,6 +22,7 @@ LuWii builds one program per core (`CORE=<name>`, default `gambatte`): our front
    | `CORE_LICENSE_AS` | the name it is shipped under in `licenses/`, e.g. `Gambatte-GPL-2.0.txt` |
    | `CORE_APP` | the Homebrew Channel folder, `apps/<CORE_APP>`; `luwii-<name>` for a new core (below) |
    | `CORE_TESTS` | the tests of `make test` that run with this core (`tests/<name>.py`); may be empty |
+   | `CORE_DOLPHIN_TESTS` | the tests of `make test-dolphin` (`tests/<name>.py --dol`): Gambatte's `dolphin`, FCEUmm's `nes`; may be empty |
 
    `tools/build-core.sh` reads `CORE_MAKEFILE` and `CORE_TARGET` with `sed`: keep those two as `NAME := value`, one word.
 
@@ -35,9 +36,9 @@ LuWii builds one program per core (`CORE=<name>`, default `gambatte`): our front
 
 4. **Build it for the Wii:** `tools/build.sh . wii CORE=<name>` makes `build/wii/luwii-<name>.dol` and `build/wii/apps/<CORE_APP>/`, whose `meta.xml` says `LuWii (<name>)` in the Homebrew Channel. Run it in Dolphin (`tools/run-dolphin.sh build/wii/luwii-<name>.dol`; `LUWII_DOLPHIN_PROFILE` keeps it apart from the development profile), then on a real Wii (see [running.md](running.md)).
 
-5. **Licenses:** write `dist/wii/licenses/<name>.allow` (start from `gambatte.allow`: which license classes the core's files may carry, and the archives the `.dol` links) and record the core's other parts (a resampler, a copy of a library) in `THIRD_PARTY.md`. `make check-licenses CORE=<name>` (after the Wii build) must pass. Each `.allow` line is a license decision: say so in the pull request. Their texts cannot go in `dist/wii/licenses/` yet: see below.
+5. **Licenses:** write `dist/wii/licenses/<name>.allow` (start from `gambatte.allow`: which license classes the core's files may carry, and the archives the `.dol` links) and record the core's other parts (a resampler, a copy of a library) in `THIRD_PARTY.md`. `make check-licenses CORE=<name>` (after the Wii build) must pass. Each `.allow` line is a license decision: say so in the pull request. A file whose notice the check cannot read (a bare "licensed under the GPL", a "copyright" that is a parameter's name) gets a `file` line with its class, once you have read the file; any other license the check reads in it, and a red flag, still fail. The license texts: the ones every program carries (ours, the system libraries') are `dist/wii/licenses/*.txt`; the core's own go in `dist/wii/licenses/<name>/`: a `README.txt` saying what the program is made of and under which license it is shipped, and the texts of the core's parts (see `fceumm/`). `make wii` copies both into the app's `licenses/`, with the core's license file (`CORE_LICENSE`).
 
-6. **Tests:** list in `CORE_TESTS` the core tests that apply, and add the core's own (a free test ROM, never a commercial game; see [testing.md](testing.md)). With `make test CORE=<name>`, the unit tests run as always and the core tests run with this core's programs.
+6. **Tests:** list in `CORE_TESTS` the core tests that apply, and add the core's own (a free test ROM, never a commercial game; see [testing.md](testing.md)). With `make test CORE=<name>`, the unit tests run as always and the core tests run with this core's programs. `CORE_DOLPHIN_TESTS` names the ones `make test-dolphin CORE=<name>` runs on the Wii program. Add the core to CI (`.github/workflows/build.yml`: its Wii program and license check, `make CORE=<name> test`, the same with `SANITIZE=1`).
 
 ## Before it ships
 
@@ -61,12 +62,15 @@ The build working is the start. For a core that goes to players:
 ## What does not (yet)
 
 - **The release zip carries only `apps/luwii`** (the Gambatte program): `make release` refuses another `CORE_APP`. Another core's app is for testing until the launcher (M7) starts the per-core programs.
-- **The license texts are shared:** `make wii` copies every `dist/wii/licenses/*.txt` into every app's `licenses/`. Some speak of Gambatte (`README.txt`, `blipper-MIT.txt`, `libretro-common.txt`), so another core's app ships them, and a new core's texts put there would go into Gambatte's app too. Per-core license texts come with the first core that ships (#15). `dist/wii/meta.xml`'s description also speaks of the Game Boy.
-- **A core that opens zips itself** cannot get one: LuWii opens every `.zip` and hands the core the game inside. A core that needs a file path (`need_fullpath`) gets the zip's path for a zipped game.
+- **The Homebrew Channel description** (`dist/wii/meta.xml`) is the release's, the Game Boy's: another core's app gets its name and one line saying which core it runs (the Makefile, `$(WII_APP)/meta.xml`).
+- **A core that opens zips itself** cannot get one: LuWii opens every `.zip` and hands the core the game inside. A core that needs a file path (`need_fullpath`) cannot be given a zipped game ("a game in a zip cannot be given"), unless it asks for that extension's games in memory with `RETRO_ENVIRONMENT_SET_CONTENT_INFO_OVERRIDE` and reads them with `RETRO_ENVIRONMENT_GET_GAME_INFO_EXT`, as FCEUmm does (#107). That gives it the game's bytes, its folder, the zip's name (as RetroArch) and the game's own extension. At most 8 rules, each list under 64 characters: a longer set is refused whole, and the core loads as its `need_fullpath` says.
+- **Saves are named after the game only** (`luwii/saves/<name>.srm`): a Game Boy and a NES game of the same name share one (#109).
 - **Games in a zip are at most 8 MB** (`LW_ZIP_GAME_MAX`, the largest Game Boy cartridge); a core with larger games needs it raised.
-- **The controls were laid out for the Game Boy:** each controller is mapped once to libretro's joypad (`src/platform/wii/input.c`: the sideways Wii Remote's 2 and 1 are A and B; the Classic's and GameCube's X, Y, L and R pass on as they are), with no mapping per core. The health overlay is toggled with L + R (A + B on the Wii Remote), which a core that uses those buttons would also see. The player's guide in the Wiki describes the Game Boy's.
+- **The controls were laid out for the Game Boy** (the NES has the same buttons): each controller is mapped once to libretro's joypad (`src/platform/wii/input.c`: the sideways Wii Remote's 2 and 1 are A and B; the Classic's and GameCube's X, Y, L and R pass on as they are), with no mapping per core. The health overlay is toggled with L + R (A + B on the Wii Remote), which a core that uses those buttons would also see. The player's guide in the Wiki describes the Game Boy's.
 
 ## Problems met
+
+- **A frame rate a little off the TV's.** The pacing (`src/core/pace.h`) runs one core frame per refresh when the two are within 2%, the sound following. FCEUmm asks for 60.10 Hz, the Wii's 60 Hz modes give 59.94: the game and its sound run 0.27% slow, and no frame is skipped or shown twice. On a real Wii (Akumajou Densetsu, 2:19): 8360 frames in 139.47 s, 0 missed refreshes, 0 frames not shown, no sound dropped or refilled.
 
 - **Duplicate symbols.** Everything is one static program, so a core's global names meet ours and the libraries'. FCEUmm's MD5 has a `md5_finish` (with `md5_starts` and `md5_update`), as rcheevos' (with `md5_init` and `md5_append`): the link stopped at "multiple definition of md5_finish". The Makefile renames rcheevos' three at compile time (`RC_DEFS`), so no core can meet them. Fix a clash on our side, or with a file in `cores/overrides/<name>/` (copied over the core's own before its build), never in the submodule.
 - **Core files replaced.** `cores/overrides/<name>/` also holds our replacements for files whose license cannot ship, as Gambatte's GPL-3.0 `cc_resampler` (see `THIRD_PARTY.md`).

@@ -8,7 +8,7 @@ Tests compare against ground truth wherever it exists (upstream reference images
 | `make SANITIZE=1 test` | locally; CI's `sanitizers` job | the same, with AddressSanitizer and UndefinedBehaviorSanitizer |
 | `make check-licenses` | after `make wii`; CI's `wii` job | the licenses of everything linked into the `.dol` |
 | `make check-licenses-linux` | CI's `linux` job | the same for the PC programs, sources only, as warnings |
-| `make test-dolphin` | locally only | the Wii program in Dolphin: 20 cases, several minutes |
+| `make test-dolphin` | locally only | the Wii program in Dolphin: 21 cases, several minutes (`CORE=fceumm`: the NES case) |
 
 `main` is protected: a pull request cannot be merged until `wii`, `linux` and `sanitizers` pass. What only a real Wii can show (its network stack, CPU cache, timing, real controllers) is tested by hand; see [Not covered](#not-covered).
 
@@ -19,7 +19,7 @@ It runs, in this order (Makefile, target `test`):
 1. the unit tests (`tests/unit/`);
 2. the screen drawings: `test_osd`, `test_game_list` and `test_menu` against `tests/osd/`;
 3. the HTTP test (`tests/http_live.py`);
-4. the core's tests (`CORE_TESTS` in `cores/<core>.mk`; Gambatte's: the achievements test, `tests/cheevos_live.py`, the picture tests, `tests/acid2.py`, and the battery save test, `tests/battery.py`);
+4. the core's tests (`CORE_TESTS` in `cores/<core>.mk`; Gambatte's: the achievements test, `tests/cheevos_live.py`, the picture tests, `tests/acid2.py`, and the battery save test, `tests/battery.py`; FCEUmm's, with `make CORE=fceumm test`: [the NES test](#the-nes-test), `tests/nes.py`);
 5. the license script's test (`tests/check_licenses.py`);
 6. the release test (`tests/release.py`).
 
@@ -129,9 +129,22 @@ Every request must carry our User-Agent. **Negative controls:** the secret scan 
 
 The SDL2 program is checked for where it saves: next to the ROM, or in `--save-dir`.
 
+### The NES test
+
+`tests/nes.py` (`make CORE=fceumm test`) runs a small NES program of our own (`tests/nes_rom.py`, assembled by the script: an NROM cartridge with battery-backed work RAM that draws a fixed screen of tiles in four palettes and counts its starts at $6000). No free test ROM gives a known picture through FCEUmm's palette, so the picture is checked by colour *classes*: each of the program's colour numbers must come out as one colour, and different numbers as different colours.
+
+- **picture:** the headless runner's last frame (256x224: FCEUmm drops 8 lines at the top and bottom) against the screen the script expects; **in the SDL2 program**, its screenshot through the dummy video driver, scaled back;
+- **battery:** the count 1, 2, 3 in `--save-dir`'s `.srm`; nothing written without `--save-dir`; the SDL2 program saves next to the ROM;
+- **achievements:** against the fake server of the achievements test, with a set for console 7 made up for this ROM: one reads work RAM ($0010), one the battery RAM ($6000-$6002, through the core's memory map), and two that never hold must not be sent; the game is identified by rcheevos' NES hash (the ROM without its 16-byte header) and the User-Agent names `fceumm_libretro/SVN-<commit>`;
+- **zip (#107):** the ROM in a zip, after a readme, gives the same frame hash and picture as loose, shares its save, and is identified by the same hash; the zip's name reaches the core (`GET_GAME_INFO_EXT`): FCEUmm runs `nestest (Europe).zip` at PAL's 50.007 fps, `nestest.zip` at 60.0998.
+
+**Negative controls:** the reference shifted by one tile, and one cell changed, must not match; with `--test-no-game-info-ext` (the frontend refuses `SET_CONTENT_INFO_OVERRIDE` and `GET_GAME_INFO_EXT`), the zipped game must fail to load.
+
+**In Dolphin** (`tests/nes.py --dol`, `make test-dolphin CORE=fceumm`): the Wii program runs the ROM twice from the virtual SD card, then the same ROM in a zip. The framebuffer's picture against the reference, the count 1, 2, 3 in `luwii/saves/` (the zip shares the loose game's save), the same last frame each time, and every run ending by itself.
+
 ### The license script's test
 
-`tests/check_licenses.py` checks `tools/check-licenses.py` (below) on a made-up map and tree: 80 checks (79 as root, where the unreadable-file case is skipped). Among the cases that must fail:
+`tests/check_licenses.py` checks `tools/check-licenses.py` (below) on a made-up map and tree: 91 checks (90 as root, where the unreadable-file case is skipped). Among the cases that must fail:
 
 - GPL-3.0 notices planted in a linked file of the core, in one of ours, after a byte order mark, after the code, and in headers included by `"..."` and `<...>`; an SPDX GPL-3.0 tag; an SPDX MIT tag next to a GPL-3.0 notice;
 - the upstream file left where an override belongs, or an override changed to carry GPL-3.0 code;
@@ -180,15 +193,15 @@ It prints `frame <n> <hash> <w>x<h> <format>` for the hashed frames. The hash is
   - the core's libraries, traced to its copy in `build/cores/gambatte/wii/`, overrides included.
 
   Any other object or archive fails, and so does a member line it cannot read. The headers the core's files include are followed by name.
-- **Classifying:** each file is classified by its SPDX tag or, without one, by known phrases in its leading comments (GPL and LGPL with their versions, MIT, BSD, zlib, ISC, ZPL, MPL, Apache, non-commercial, public domain). Red flags (GPL version 3, non-commercial terms) are looked for in the whole file, whatever its header says.
-- **Allowing:** every class must be in the core's allow-list, `dist/wii/licenses/gambatte.allow`. A file with no notice takes its project's license from that list, but only if it has no license-like word at all: a notice the check does not know fails as "not recognised".
+- **Classifying:** each file is classified by its SPDX tag or, without one (a MAME `license:` tag counts, but its header's phrases are still read), by known phrases in its leading comments (GPL and LGPL with their versions, MIT, BSD, zlib, ISC, ZPL, MPL, Apache, non-commercial, public domain). A bare "GPL" next to a versioned GPL notice in the same header is the notice's own wording (the FSF's text says "the GNU General Public License" again), not a second license; alone, it is the class `GPL`, which no allow-list has. Red flags (GPL version 3, non-commercial terms) are looked for in the whole file, whatever its header says.
+- **Allowing:** every class must be in the core's allow-list, `dist/wii/licenses/gambatte.allow`. A file with no notice takes its project's license from that list, but only if it has no license-like word at all: a notice the check does not know fails as "not recognised". A `file` line gives one file its class, after reading it (FCEUmm's `md5.c` says only "licensed under the GPL"). It stands only for what the check cannot read (no notice it knows, or a bare "GPL"): any license the check does read in that file, and the red flags, still count, and a `file` line for a file not linked fails.
 - **System libraries:** libraries without sources here (libogc, libfat, newlib, zlib, GCC's runtime) must come from `$DEVKITPRO`. Each needs an `archive` line in the allow-list, by its path under `$DEVKITPRO`, naming its text in `dist/wii/licenses/` (`none` for GCC's runtime). A new one fails until it is added.
 
 A failure names the file, the license and the text found; `-v` lists every file with its class. `make check-licenses-linux` does the same for the PC programs, sources only and as warnings, as they are not distributed.
 
 ## The Dolphin test
 
-`make test-dolphin` builds the Wii program (through Docker), then runs `tests/dolphin.py` and the HTTP test's Wii variant. It is local only: it needs the Dolphin Flatpak and takes several minutes (20 cases, about 30 Dolphin runs). `--only a,b` runs some cases.
+`make test-dolphin` builds the Wii program (through Docker), then runs `tests/dolphin.py` and the HTTP test's Wii variant. It is local only: it needs the Dolphin Flatpak and takes several minutes (21 cases, about 30 Dolphin runs). `--only a,b` runs some cases.
 
 Dolphin runs with a profile and a virtual SD card of its own (`~/.var/app/org.DolphinEmu.dolphin-emu/data/luwii-test`, emptied for each case), so the development profile is never touched.
 

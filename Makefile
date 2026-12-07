@@ -53,7 +53,8 @@
 
 CORE ?= gambatte
 # What the build needs to know about the core (#101): CORE_MAKEFILE,
-# CORE_TARGET, CORE_LICENSE, CORE_LICENSE_AS, CORE_APP, CORE_TESTS.
+# CORE_TARGET, CORE_LICENSE, CORE_LICENSE_AS, CORE_APP, CORE_TESTS,
+# CORE_DOLPHIN_TESTS.
 CORE_CONF := cores/$(CORE).mk
 ifeq ($(wildcard $(CORE_CONF)),)
 $(error no $(CORE_CONF): every core needs one (see docs/cores.md))
@@ -376,14 +377,16 @@ wii: $(WII_DOL) $(WII_APP)/boot.dol $(WII_APP)/meta.xml $(WII_APP)/icon.png wii-
      $(WII_HTTP_TEST)
 
 # Everything shipped with the .dol must carry these (see licenses/README.txt
-# and THIRD_PARTY.md, #50). SOURCE.txt names the commit, the submodules and
+# and THIRD_PARTY.md, #50): the texts shared by every core's program
+# (dist/wii/licenses/*.txt: ours, the system libraries') and the core's own
+# (dist/wii/licenses/<core>/: its README.txt and its parts', #15). SOURCE.txt names the commit, the submodules and
 # the toolchain it was built from; it also goes into the source archive,
 # where tools/build-core.sh reads the core's version without git.
 # (Our own .git, not that of a folder this one was unpacked into.)
 IN_GIT := $(if $(wildcard .git),yes)
 wii-licenses:
 	rm -rf $(WII_APP)/licenses && mkdir -p $(WII_APP)/licenses
-	cp dist/wii/licenses/*.txt $(WII_APP)/licenses/
+	cp dist/wii/licenses/*.txt dist/wii/licenses/$(CORE)/*.txt $(WII_APP)/licenses/
 	cp LICENSE $(WII_APP)/licenses/LuWii-MIT.txt
 	cp cores/$(CORE)/$(CORE_LICENSE) $(WII_APP)/licenses/$(CORE_LICENSE_AS)
 	cp $(RC_DIR)/LICENSE $(WII_APP)/licenses/rcheevos-MIT.txt
@@ -470,13 +473,16 @@ $(WII_APP)/boot.dol: $(WII_DOL)
 	cp $< $@
 
 # Another core's app (for testing) says which core it is in the Homebrew
-# Channel.
-$(WII_APP)/meta.xml: dist/wii/meta.xml $(CORE_CONF)
+# Channel, and its description no longer speaks of the Game Boy.
+$(WII_APP)/meta.xml: dist/wii/meta.xml $(CORE_CONF) Makefile
 	@mkdir -p $(dir $@)
 ifeq ($(CORE_APP),luwii)
 	cp $< $@
 else
-	sed 's|<name>LuWii</name>|<name>LuWii ($(CORE))</name>|' $< > $@
+	sed -e 's|<name>LuWii</name>|<name>LuWii ($(CORE))</name>|' \
+	    -e 's|^This version plays .*|This test build runs the $(CORE) core: its games go in luwii/roms on the SD card or a USB drive, loose or inside a .zip, with battery saves.|' \
+	    $< > $@
+	@grep -q 'This test build runs the $(CORE) core' $@ || { echo "meta.xml: the description was not replaced" >&2; exit 1; }
 endif
 
 # The Homebrew Channel's icon (128x48, drawn in the Spleen font and the HOME
@@ -505,7 +511,8 @@ release: wii check-licenses
 # Docker (tools/build.sh), so it is not part of `make test`.
 test-dolphin: $(LINUX_BIN)
 	tools/build.sh . wii CORE=$(CORE)
-	python3 tests/dolphin.py --dol $(WII_DOL) --runner $(LINUX_BIN) --out $(TEST_OUT)/dolphin
+	$(foreach t,$(CORE_DOLPHIN_TESTS),python3 tests/$(t).py --dol $(WII_DOL) --runner $(LINUX_BIN) \
+	  --out $(TEST_OUT)/$(if $(filter dolphin,$(t)),dolphin,dolphin-$(t)) && )true
 	python3 tests/http_live.py --wii $(WII_HTTP_TEST) --out $(TEST_OUT)/http-wii
 
 build/wii/obj/$(RC_DIR)/%.o: $(RC_DIR)/%.c $(WII_FLAGS_STAMP)

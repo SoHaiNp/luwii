@@ -202,6 +202,9 @@ SPDX_IDS = {
     "apache-2.0": "Apache-2.0",
 }
 SPDX_TOKEN = re.compile(r"\(|\)|[A-Za-z0-9.+-]+")
+# MAME's per-file tag: "license:" then an SPDX id, no space between, at the
+# start of a comment line.
+MAME_TAG = re.compile(r"^\s*(?:/[/*]+|\*)?\s*license:([A-Za-z0-9.+-]+)(?=\s|\*/|$)")
 
 
 def spdx_requirements(expr, snippet):
@@ -339,20 +342,42 @@ def file_requirements(text):
     lines = header_lines(text)
     spdx = [m.group(1) for m in (re.search(r"SPDX-License-Identifier:\s*(.*)", x) for x in lines)
             if m]
-    if spdx:
-        for expr in spdx:
-            for choices, snip in spdx_requirements(expr, f"SPDX-License-Identifier: {expr.strip()}"):
-                add(choices, snip)
-    else:
+    # MAME's tag, "license:BSD-3-Clause" (FCEUmm's pic16c5x, #15), read as
+    # SPDX; a looser marker than SPDX's, so the header's phrases still count.
+    mame = [m.group(1) for m in (MAME_TAG.search(x) for x in lines) if m]
+    for expr in spdx + mame:
+        for choices, snip in spdx_requirements(expr, f"SPDX-License-Identifier: {expr.strip()}"):
+            add(choices, snip)
+    if not spdx:
         head = _strip_comment_markers(lines)
+        found = []
         for regex, cls in PHRASES:
             for m in regex.finditer(head):
-                add([cls(m, head) if callable(cls) else cls], _snippet(head, m))
-    whole = whole_text(text)
-    for regex, cls in RED_FLAGS:
-        for m in regex.finditer(whole):
-            add([cls(m, whole) if callable(cls) else cls], _snippet(whole, m))
+                found.append((cls(m, head) if callable(cls) else cls, _snippet(head, m)))
+        # The FSF's notice names its license again with no version ("See the
+        # GNU General Public License for more details", "You should have
+        # received a copy of the GNU ..."): a bare family is that reference
+        # when the same header gives the family's version (#15, FCEUmm), and
+        # a requirement of its own (never allowed) only when it does not.
+        versioned = {c.split("-", 1)[0] for c, _ in found if c.startswith(("GPL-", "LGPL-", "AGPL-"))}
+        for cls, snippet in found:
+            if cls not in versioned:
+                add([cls], snippet)
+    for choices, snippet in red_flags(text):
+        add(choices, snippet)
     return reqs
+
+
+# A license family named with no version: never allowed, and what a `file`
+# line may decide.
+BARE_FAMILIES = frozenset({"GPL", "LGPL", "AGPL"})
+
+
+def red_flags(text):
+    """The red flags anywhere in the file, as requirements."""
+    whole = whole_text(text)
+    return [(frozenset([cls(m, whole) if callable(cls) else cls]), _snippet(whole, m))
+            for regex, cls in RED_FLAGS for m in regex.finditer(whole)]
 
 
 def _snippet(text, m):
@@ -371,6 +396,8 @@ class AllowList:
         self.classes = set()
         self.defaults = []  # (path prefix, class), longest first
         self.archives = []  # (regex of the path under $DEVKITPRO, text or None)
+        self.files = {}     # source path -> class, decided one by one
+        self.files_used = set()
         for n, raw in enumerate(read_text(path).splitlines(), 1):
             line = raw.split("#", 1)[0].split()
             if not line:
@@ -378,7 +405,8 @@ class AllowList:
             kind, args = line[0], line[1:]
             ok = ((kind == "allow" and args) or
                   (kind == "default" and len(args) == 2 and args[0].endswith("/")) or
-                  (kind == "archive" and len(args) == 2))
+                  (kind == "archive" and len(args) == 2) or
+                  (kind == "file" and len(args) == 2 and not args[0].endswith("/")))
             if not ok:
                 raise UsageError(f"check-licenses: {path}:{n}: cannot read (see the format at "
                                  f"the top of gambatte.allow): {raw.strip()}")
@@ -386,11 +414,20 @@ class AllowList:
                 self.classes.update(args)
             elif kind == "default":
                 self.defaults.append((args[0], args[1]))
+            elif kind == "file":
+                self.files[args[0]] = args[1]
             else:
                 # "*" stands for one folder name (a GCC version), never a "/".
                 rx = re.compile("^" + "[^/]*".join(re.escape(p) for p in args[0].split("*")) + "$")
                 self.archives.append((rx, None if args[1] == "none" else args[1]))
         self.defaults.sort(key=lambda d: -len(d[0]))
+
+    def file_for(self, name):
+        """The class a `file` line gives this source file, or None."""
+        cls = self.files.get(name)
+        if cls:
+            self.files_used.add(name)
+        return cls
 
     def default_for(self, name):
         for prefix, cls in self.defaults:
@@ -586,7 +623,15 @@ class Checker:
             return
         name = self.name_of(path)
         text = read_text(path)
+        decided = self.allow.file_for(name)
         reqs = file_requirements(text)
+        if decided:
+            # Its notice decided by hand (the reason is in the allow-list): it
+            # stands for what the check cannot read (no class, or a bare "GPL"
+            # with no version). Any license it does read, and the red flags,
+            # still count.
+            reqs = [(frozenset([decided]), "`file` line in the allow-list")] + [
+                (c, s) for c, s in reqs if not c <= BARE_FAMILIES]
         if not reqs:
             words = LICENSE_WORDS.search(text)
             cls = self.allow.default_for(name)
@@ -636,6 +681,10 @@ class Checker:
 
     def run(self):
         self.link_units()
+        for name in sorted(set(self.allow.files) - self.allow.files_used):
+            self.problems.append(Problem(
+                name, f"a `file` line in {self.rel(self.allow.path)} names a file this program "
+                "does not link: remove it"))
         if self.verbose:
             for path, (name, reqs) in sorted(self.checked.items(), key=lambda x: x[1][0]):
                 classes = "; ".join(" or ".join(sorted(c)) for c, _ in reqs) or "none"

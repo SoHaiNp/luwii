@@ -167,6 +167,7 @@ bool lw_cli_read_rom(const char *path, const char *extensions, struct lw_cli_rom
 		free(game.data);
 		return false;
 	}
+	out->archive_file = out->hash_path + strlen(base) + 1;
 	LW_LOGI(MOD, "%s: %s, %lu bytes", path, game.name, (unsigned long)game.size);
 	out->data = game.data;
 	out->size = game.size;

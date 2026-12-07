@@ -63,4 +63,4 @@ This repository contains no game ROMs, BIOS files or copyrighted game data, and 
 
 ## License
 
-Our code is released under the [MIT License](LICENSE). Third-party components keep their own licenses; see [THIRD_PARTY.md](THIRD_PARTY.md). A distributed `.dol` is covered by the license of the core linked into it (for example, GPL-2.0 for Gambatte).
+Our code is released under the [MIT License](LICENSE). Third-party components keep their own licenses; see [THIRD_PARTY.md](THIRD_PARTY.md). A distributed `.dol` is covered by the license of the core linked into it (GPL-2.0 for Gambatte and for FCEUmm).
