@@ -26,7 +26,7 @@ frontend (ours, MIT)  ──  libretro API (libretro.h)  ──  core (e.g. Gamb
 | `src/platform/wii/` | the Wii backend (libogc): video (GX), audio (AESND), input, network, the game list and HOME menu screens, the save writer thread, the log on the card |
 | `src/platform/sdl2/` | the PC window program |
 | `src/platform/headless/` | the headless runner, for tests |
-| `src/platform/common/` | shared by the PC programs: the command line, POSIX sockets, the account file and the `--ra-login` prompt |
+| `src/platform/common/` | the command line (also built into the Wii program); for the PC programs, POSIX sockets, the account file and the `--ra-login` prompt |
 | `cores/` | libretro cores as git submodules, plus `cores/overrides/` (our replacements for core files) |
 | `third_party/` | other submodules (`rcheevos`) and single copied files (`libretro/libretro.h`) |
 | `tests/` | see [testing.md](testing.md) |

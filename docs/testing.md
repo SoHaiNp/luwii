@@ -1,6 +1,6 @@
 # Testing
 
-Tests compare against ground truth (upstream reference images, a byte-exact server log) wherever it exists, and every comparison has a **negative control**: a deliberate change that the check must catch, so a check that passes cannot be blind.
+Tests compare against ground truth wherever it exists (upstream reference images, response bodies byte for byte). The picture, popup and HTTP comparisons, and the secret scans, each have a **negative control**: a deliberate change that the check must catch, so a check that passes cannot be blind.
 
 | Command | Where it runs | What |
 |---|---|---|
@@ -40,7 +40,7 @@ Python scripts use the standard library only. Output goes to `build/test-output/
 | `test_game_list` | the game list (below) |
 | `test_http`, `test_http_client` | URLs, request text, the response parser fed in pieces of every size, redaction; the client and queue over a scripted fake socket layer: no read above 48 KB, "try again" retried, the idle timeout, answers in order, secrets kept out of the log |
 | `test_log`, `test_log_rotate` | log levels and module rules, the recent-lines buffer; the Wii's log rotation |
-| `test_menu` | the HOME menu: presses and repeats, buttons held from before ignored, the tests' button scripts, choosing and going back, the drawn menu against `tests/osd/menu-*.ppm` |
+| `test_menu` | the HOME menu, the Achievements screen and the on-screen keyboard: presses and repeats, buttons held from before ignored, the tests' button scripts, choosing and going back, typing, and the drawn screens against `tests/osd/menu-*.ppm`, `account-*.ppm` and `keyboard-*.ppm` |
 | `test_net_resolve` | IP addresses without DNS, failed lookups retried 500 ms apart, at most 10 times and never past the connect timeout, several addresses |
 | `test_osd` | on-screen notes (below) |
 | `test_pace` | frame pacing and the audio rate |
@@ -65,6 +65,8 @@ Reference images in `tests/osd/` were checked by eye when they were made; regene
 - **Negative controls:** one changed byte in a body, and a password logged in the clear, must each be caught.
 
 The same requests run on the Wii in `make test-dolphin` (`--wii build/wii/test_http_live.dol`): the program reads them from the virtual SD card and writes the answers and its log back there; Dolphin passes the console's sockets to the PC's, so the console reaches the server on 127.0.0.1. On top of the Linux checks, the Wii log must show the network coming up, the name lookup, a connection by address and one by name, the refused connection, and one connection that took the non-blocking path (more than one connect call).
+
+When the network code changes, these were also checked by hand, by changing the code for one run (no option repeats them): "try again" treated as an error, a receive that blocks for seconds, a lookup that always fails, a blocking socket and a non-zero exit status must each fail the test.
 
 **On a real Wii** (#55), the server listens on the laptop's address on the local network and the SD card carries the requests, the program and the answers:
 
@@ -215,7 +217,7 @@ Dolphin runs with a profile and a virtual SD card of its own (`~/.var/app/org.Do
 | `home-login` (#80) | three runs: login on the on-screen keyboard (a wrong password, then the right one; the token saved, never the password; screenshots); log out (the account file deleted, nothing sent); achievements turned on from off |
 | `net-retry` (#92) | the first network bring-up fails (`--test-net-fail 1`) and the fake server drops the first request for the set: the Achievements screen says "Login failed: trying again" pixel for pixel as `test_menu` draws it, and after the pause (`--test-retry-ms`) the network, the login and the set come mid-game, each retry logged once, both unlocks sent |
 
-**Automatic negative controls:** one changed framebuffer pixel; the TV picture compared one block off; a changed popup, list or menu reference; the plain game passed as the menu; and the `battery` third run, `big-set-inline` and `null-read` above.
+**Automatic negative controls:** one changed framebuffer pixel; the TV picture compared one block off; a changed popup or list reference; the plain game passed as the menu; and the `battery` third run, `big-set-inline` and `null-read` above.
 
 ## Not covered
 

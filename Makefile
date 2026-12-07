@@ -44,7 +44,8 @@
 # (a stamp file in build/<platform>/ records them).
 #
 # The core library comes from tools/build-core.sh, which this Makefile runs
-# when the library is missing. After updating a core, run it again by hand.
+# when the library is missing or out of date (the flags, cores/overrides/ or
+# the submodule's commit changed).
 #
 # Needs GNU make 4.3 or newer (grouped targets, "&:").
 
@@ -323,8 +324,7 @@ WII_PLAT_OBJ := $(patsubst %.c,build/wii/obj/%.o,$(WII_PLAT_SRC))
 WII_NET_OBJ  := $(patsubst %.c,build/wii/obj/%.o,$(WII_NET_SRC))
 # tests/http_live.c for the Wii, run in Dolphin by tests/http_live.py --wii.
 WII_HTTP_TEST := build/wii/test_http_live.dol
-# src/core as a library: only the modules the program uses are linked (no
-# achievements or network yet: #12).
+# src/core as a library: only the modules the program uses are linked.
 WII_CORE_A := build/wii/libluwii_core.a
 WII_LIB    := build/lib/wii/lib$(CORE)_libretro.a
 WII_COMMON_LIB := build/lib/wii/lib$(CORE)_libretro_common.a

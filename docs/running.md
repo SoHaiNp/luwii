@@ -120,8 +120,12 @@ Or copy `build/wii/apps/luwii/` to `apps/luwii/` on the SD card: it shows up in 
 
 **Arguments.** They go in `luwii/args.txt` or come from the loader (`meta.xml`, wiiload).
 - **Syntax of `args.txt`:** words separated by spaces or lines, `"quotes"` for names with spaces, `#` comments.
-- **What it takes:** a ROM path (it starts directly, without the list), `--option KEY=VALUE`, `--log-level`, `--no-achievements`, `--ra-host URL`, `--overlay`.
+- **What it takes:** a ROM path (it starts directly, without the list), `--option KEY=VALUE`, `--log-level`, `--core-debug`, `--no-achievements`, `--ra-host URL`, `--overlay`.
 - **Tests:** the `--test-*` options are for the Dolphin test; see [Testing](testing.md#the-dolphin-test).
+
+**Controllers.** The buttons players see are in the Wiki's [Controls](https://github.com/SoHaiNp/luwii/wiki/Controls). For cores: the Classic's x / y / L / R / ZL / ZR and the GameCube's X / Y / L / R are the RetroPad's X / Y / L / R (/ L2 / R2); the GameCube's Z is Select.
+
+**Exit and the network.** On exit the Wii waits up to 5 s for requests in flight (only with the network up) and 3 s for the network to stop (15 s more if it is still aborting the bring-up), then leaves a stuck network behind and goes on closing. `--log-level ra=debug,net=debug,http=debug` shows the login, each name lookup and connection, and every request, redacted.
 
 **The health overlay.** It shows, top left:
 - FPS and missed refreshes;

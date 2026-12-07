@@ -47,8 +47,8 @@ LUWII_LOG=warn,http=debug build/linux/luwii-sdl2-gambatte game.gb  # quiet, but 
 
 | Where | Modules |
 |---|---|
-| everywhere | `core` (the emulator core; `--core-debug` = `core=debug`), `http`, `ra` (achievements), `save` (battery saves), `zip` |
-| PC | `fe` (frontend), `run` (the headless runner), `sdl` (the window, and SDL's own messages), `inp` (input), `aud` (audio), `cli` |
+| everywhere | `fe` (frontend), `core` (the emulator core; `--core-debug` = `core=debug`), `cli` (the command line), `http`, `ra` (achievements), `save` (battery saves), `zip` |
+| PC | `run` (the headless runner), `sdl` (the window, and SDL's own messages), `inp` (input), `aud` (audio) |
 | Wii | `wii` (the program), `gx` (video), `aud`, `pad` (controllers), `net` (the network: coming up, name lookups, connections), `pace` (each missed refresh, with what took the time), `list` (the game list), `home` (the HOME menu) |
 
 - Names are matched in any case; a name with spaces or punctuation other than `_` is refused.
