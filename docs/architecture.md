@@ -22,7 +22,7 @@ frontend (ours, MIT)  ──  libretro API (libretro.h)  ──  core (e.g. Gamb
 
 | Folder | |
 |---|---|
-| `src/core/` | platform-independent code: the libretro frontend, the HTTP client and queue, achievements (`cheevos`), battery saves, zip, on-screen notes, the game list, menu and keyboard logic, pacing, logging. No libogc or SDL headers. |
+| `src/core/` | platform-independent code: the libretro frontend, the HTTP client and queue, achievements (`cheevos`), battery saves, zip, on-screen notes, the game list, menu and keyboard logic, pacing, logging, the benchmark's statistics and report. No libogc or SDL headers. |
 | `src/platform/wii/` | the Wii backend (libogc): video (GX), audio (AESND), input, network, the game list and HOME menu screens, the save writer thread, the log on the card |
 | `src/platform/sdl2/` | the PC window program |
 | `src/platform/headless/` | the headless runner, for tests |

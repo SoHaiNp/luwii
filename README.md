@@ -43,6 +43,7 @@ The [Wiki](https://github.com/SoHaiNp/luwii/wiki/Installing) has the full guide,
 - [Testing](docs/testing.md): what each test checks, and what is not covered
 - [Architecture](docs/architecture.md): goals, shape, source layout, milestones
 - [Adding a core](docs/cores.md): what a core needs, and the checklist
+- [Benchmark](docs/benchmark.md): what a core costs per frame on a real Wii, and how to compare cores
 - [AGENTS.md](AGENTS.md): the rules for every change, by a person or an AI agent
 
 ## Use of AI

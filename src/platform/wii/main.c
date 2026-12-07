@@ -49,9 +49,13 @@
 #include <fat.h>
 #include <gccore.h>
 #include <ogc/lwp_watchdog.h>
+#include <ogc/machine/processor.h> /* _CPU_ISR_Disable, for --bench's sound */
 #include <wiiuse/wpad.h>
+#include <zlib.h> /* crc32, for --bench */
 
+#include "core/audio_ring.h"
 #include "core/battery.h"
+#include "core/bench.h"
 #include "core/cheevos.h"
 #include "core/extensions.h"
 #include "core/frame_hash.h"
@@ -62,6 +66,7 @@
 #include "core/missed.h"
 #include "core/settings.h"
 #include "core/test_keys.h"
+#include "core/version.h"
 #include "platform/common/cli.h"
 #include "platform/wii/args.h"
 #include "platform/wii/log_rotate.h"
@@ -578,10 +583,21 @@ static void show_error(bool wait, const char *what)
 	show_error_then(wait, what, false);
 }
 
+/* --bench (#18): the time the core's callbacks spend in our picture and
+ * sound, taken out of its retro_run; the buttons from the script. */
+static bool bench_on;
+static u64 bench_video_ticks, bench_audio_ticks;
+static unsigned long bench_frame;
+static struct lw_bench_keys bench_keys;
+
 static void on_video(void *user, const void *pixels, unsigned width, unsigned height,
                      size_t pitch, enum lw_pixel_format format)
 {
+	u64 from = bench_on ? gettime() : 0;
+
 	lw_wii_video_frame(user, pixels, width, height, pitch, format);
+	if (bench_on)
+		bench_video_ticks += gettime() - from;
 	if (pixels) {
 		last.pixels = pixels;
 		last.width = width;
@@ -685,6 +701,18 @@ static bool battery_close(void)
 	}
 	return true;
 }
+
+/* Apart from usage_text, which is near the 4095 characters C99 promises
+ * for a string: logged after it. */
+static const char usage_bench[] =
+	"for measuring:\n"
+	"  --bench N           time N frames without waiting for the TV (at most 36000)\n"
+	"                      and write the report to luwii/bench/ (#18, docs/benchmark.md);\n"
+	"                      no achievements, no battery save read or written\n"
+	"  --bench-keys KEYS   with --bench: buttons at fixed frames, e.g.\n"
+	"                      120:start,300-420:right+b (up down left right a b x y\n"
+	"                      l r l2 r2 start select; one frame number: held 6 frames)\n"
+	;
 
 static const char usage_text[] =
 	"arguments (luwii/args.txt, meta.xml or wiiload):\n"
@@ -1153,6 +1181,227 @@ out:
 	return result;
 }
 
+/* --bench's sound: not played (at the bench's speed the ring of audio.c
+ * would overflow, and the copy of the samples, dropped, would cost
+ * nothing). Copied instead into a ring as audio.c's, in the same way
+ * (interrupts off, as lw_wii_audio_push), emptied after each frame: the
+ * copy a game makes at the TV's pace. */
+#define BENCH_RING_FRAMES 4096 /* audio.c's RING_FRAMES */
+static struct lw_audio_ring bench_ring;
+static int16_t bench_ring_storage[BENCH_RING_FRAMES * 2];
+static unsigned long bench_dropped;
+
+static size_t bench_audio(void *user, const int16_t *frames, size_t count)
+{
+	u64 from = gettime();
+	u32 level;
+	size_t stored;
+
+	(void)user;
+	_CPU_ISR_Disable(level);
+	stored = lw_audio_ring_push(&bench_ring, frames, count);
+	_CPU_ISR_Restore(level);
+	bench_audio_ticks += gettime() - from;
+	bench_dropped += count - stored; /* more than a ring in one frame: none known */
+	return count;
+}
+
+/* --bench: the controllers are not read; the script's buttons (none
+ * without --bench-keys), so that runs repeat exactly. */
+static void bench_poll(void *user)
+{
+	(void)user;
+}
+
+static int16_t bench_input(void *user, unsigned port, unsigned device, unsigned index, unsigned id)
+{
+	(void)user, (void)index;
+	return lw_bench_keys_state(&bench_keys, bench_frame, port, device, id);
+}
+
+static uint32_t ticks_us(u64 ticks)
+{
+	u64 us = ticks_to_microsecs(ticks);
+
+	return us > 0xffffffffull ? 0xffffffffu : (uint32_t)us;
+}
+
+/* The program's own size in MEM1, from the linker script's symbols (the
+ * .dol holds the code and data; the bss is zeroed at start). */
+extern char __sbss_start[], __bss_end[];
+#define PROGRAM_BASE 0x80003f00u /* rvl.ld's .init */
+
+/* The report in base/bench/, under the first free number. */
+static bool bench_write(const char *base, const char *core, const char *game, const char *text,
+                        char *path, size_t size)
+{
+	char dir[PATH_MAX_LEN], file[256];
+	struct stat st;
+	unsigned n;
+	FILE *f;
+	size_t len = strlen(text);
+	bool ok;
+
+	if ((size_t)snprintf(dir, sizeof dir, "%s/bench", base) >= sizeof dir)
+		return false;
+	mkdir(dir, 0777); /* there already: fine */
+	for (n = 1; n < 10000; n++) {
+		if (!lw_bench_file_name(core, game, n, file, sizeof file) ||
+		    (size_t)snprintf(path, size, "%s/%s", dir, file) >= size)
+			return false;
+		if (stat(path, &st) != 0)
+			break;
+	}
+	if (n == 10000)
+		return false;
+	f = fopen(path, "wb");
+	if (!f)
+		return false;
+	ok = fwrite(text, 1, len, f) == len;
+	return fclose(f) == 0 && ok;
+}
+
+/* --bench FRAMES (#18): the game without waiting for the TV, each frame
+ * timed in parts, the report written to the card. No achievements, and no
+ * battery save read or written (the player's saves stay as they are); the
+ * picture goes out as on the TV, the sound into the ring as in a game. */
+static enum played bench_game(struct session *ss, const char *rom, unsigned long frames,
+                              const char *keys)
+{
+	static char text[4096];
+	struct lw_core_info info;
+	struct lw_av_info av;
+	struct lw_bench bench;
+	struct lw_bench_summary sum;
+	struct lw_bench_info about;
+	struct lw_cli_rom game;
+	char why[160], error[PATH_MAX_LEN + 2 + 160], build[64], core[128], path[PATH_MAX_LEN];
+	const char *name, *inner;
+	unsigned long f;
+	uint32_t budget_us;
+
+	memset(&last, 0, sizeof last);
+	memset(&about, 0, sizeof about);
+	lw_frontend_core_info(&info);
+	if (!lw_cli_read_rom(rom, info.extensions, &game, why, sizeof why)) {
+		snprintf(error, sizeof error, "%s: %s", strrchr(rom, '/') ? strrchr(rom, '/') + 1 : rom,
+		         why);
+		show_error(ss->wait, error);
+		return PLAYED_FAILED;
+	}
+	ss->data = game.data;
+	ss->size = game.size;
+	memcpy(ss->hash_path, game.hash_path, sizeof ss->hash_path);
+	name = strrchr(ss->hash_path, '/');
+	name = name ? name + 1 : ss->hash_path; /* "Game.zip#Game.gb" for a zip */
+	/* Before the core has the game: the file's bytes as read. */
+	about.game_crc32 = (uint32_t)crc32(0L, (const Bytef *)game.data, (uInt)game.size);
+	if (!lw_frontend_load(rom, game.data, game.size)) {
+		show_error(ss->wait, "The game could not be loaded (see the log).");
+		return PLAYED_FAILED;
+	}
+	lw_frontend_av_info(&av);
+	lw_frontend_core_info(&info);
+	LW_LOGI(MOD, "%s %s: %s, %ux%u, %.4f fps, %.0f Hz", info.name, info.version, rom,
+	        av.base_width, av.base_height, av.fps, av.sample_rate);
+	if (!video_ok || !lw_wii_video_start(&av, lw_frontend_pixel_format())) {
+		show_error(ss->wait, "The video could not start (see the log).");
+		return PLAYED_FAILED;
+	}
+	lw_audio_ring_init(&bench_ring, bench_ring_storage, BENCH_RING_FRAMES);
+	bench_dropped = 0;
+	log_memory("with the game loaded");
+	about.mem1_free_kb = (long)(((u32)SYS_GetArena1Hi() - (u32)SYS_GetArena1Lo()) / 1024);
+	about.mem2_free_kb = (long)(((u32)SYS_GetArena2Hi() - (u32)SYS_GetArena2Lo()) / 1024);
+	/* After the memory is read: as a game, without the bench's times. */
+	if (!lw_bench_init(&bench, frames)) {
+		show_error(ss->wait, "Not enough memory for --bench's times.");
+		return PLAYED_FAILED;
+	}
+	LW_LOGI(MOD, "bench: %lu frames without waiting for the TV%s%s; the sound copied, not played",
+	        frames, keys ? ", buttons " : ", no buttons", keys ? keys : "");
+	log_sync(false);
+
+	lw_wii_video_wait(); /* from a refresh, as a game */
+	bench_on = true;
+	for (f = 0; f < frames && !reset_pressed && !power_pressed; f++) {
+		uint32_t us[LW_BENCH_PARTS], video_us, audio_us, run_us;
+		u64 t_run, t_ran, t_shown;
+
+		bench_frame = f;
+		bench_video_ticks = bench_audio_ticks = 0;
+		t_run = gettime();
+		lw_frontend_run_frame();
+		t_ran = gettime();
+		lw_wii_video_draw();
+		lw_wii_video_copy(); /* no wait for the blank: the next frame at once */
+		t_shown = gettime();
+		video_us = ticks_us(bench_video_ticks);
+		audio_us = ticks_us(bench_audio_ticks);
+		run_us = ticks_us(t_ran - t_run);
+		us[LW_BENCH_CORE] = run_us > video_us + audio_us ? run_us - video_us - audio_us : 0;
+		us[LW_BENCH_PICTURE] = video_us + ticks_us(t_shown - t_ran);
+		us[LW_BENCH_SOUND] = audio_us;
+		us[LW_BENCH_PASS] = ticks_us(t_shown - t_run);
+		lw_bench_add(&bench, us);
+		lw_audio_ring_clear(&bench_ring); /* outside the times: the TV's pace */
+	}
+	bench_on = false;
+	if (bench_dropped)
+		LW_LOGW(MOD, "bench: %lu sound frames did not fit in one frame's ring: the sound's "
+		             "time is short of a game's", bench_dropped);
+
+	budget_us = (uint32_t)(1e6 / lw_wii_video_refresh_hz() + 0.5);
+	lw_bench_summarize(&bench, budget_us, &sum);
+	if (last.pixels) {
+		about.frame_hash = lw_frame_hash(last.pixels, last.width, last.height, last.pitch,
+		                                 last.format);
+		about.frame_hashed = true;
+		about.frame_width = last.width;
+		about.frame_height = last.height;
+		LW_LOGI(MOD, "frame %lu %016llx %ux%u %s", f, (unsigned long long)about.frame_hash,
+		        last.width, last.height, lw_pixel_format_name(last.format));
+	}
+	snprintf(build, sizeof build, "%s (%s)", LW_VERSION, lw_build_id);
+	snprintf(core, sizeof core, "%s %s", info.name ? info.name : "?",
+	         info.version ? info.version : "?");
+	about.build = build;
+	about.platform = "wii";
+	about.core = core;
+	about.game = name;
+	about.game_bytes = game.size;
+	about.keys = keys;
+	about.core_fps = av.fps;
+	about.refresh_hz = lw_wii_video_refresh_hz();
+	about.code_data_kb = (long)(((u32)__sbss_start - PROGRAM_BASE) / 1024);
+	about.bss_kb = (long)(((u32)__bss_end - (u32)__sbss_start) / 1024);
+	if (!lw_bench_report(&sum, &about, text, sizeof text))
+		LW_LOGW(MOD, "bench: the report was cut short");
+	lw_bench_free(&bench);
+	LW_LOGI(MOD, "bench: %lu frames; pass average %lu us, median %lu, p99 %lu, worst %lu; "
+	             "core average %lu us; %lu passes over %lu us",
+	        (unsigned long)sum.frames, (unsigned long)sum.part[LW_BENCH_PASS].average,
+	        (unsigned long)sum.part[LW_BENCH_PASS].median,
+	        (unsigned long)sum.part[LW_BENCH_PASS].p99,
+	        (unsigned long)sum.part[LW_BENCH_PASS].worst,
+	        (unsigned long)sum.part[LW_BENCH_CORE].average, (unsigned long)sum.over_budget,
+	        (unsigned long)budget_us);
+	if (sum.frames < frames) {
+		snprintf(exit_note, sizeof exit_note, "--bench stopped at frame %lu of %lu",
+		         (unsigned long)sum.frames, frames);
+		return PLAYED_DONE; /* stopped by Reset or Power: no report */
+	}
+	inner = strchr(name, '#'); /* a zip's game: named by the one inside */
+	if (!bench_write(ss->base, info.name, inner ? inner + 1 : name, text, path, sizeof path)) {
+		LW_LOGE(MOD, "bench: the report could not be written in %s/bench", ss->base);
+		snprintf(exit_note, sizeof exit_note, "--bench %lu done, the report not written", frames);
+		return PLAYED_FAILED;
+	}
+	LW_LOGI(MOD, "bench: report written to %s", path);
+	snprintf(exit_note, sizeof exit_note, "--bench %lu done", frames);
+	return PLAYED_DONE;
+}
+
 int main(int argc, char **argv)
 {
 	static struct lw_cli_options options;
@@ -1172,7 +1421,8 @@ int main(int argc, char **argv)
 	bool overlay = false;
 	const char *base, *rom = NULL, *shot = NULL, *log_spec = NULL, *ra_host = NULL;
 	const char *list_keys = NULL, *list_shot = NULL, *menu_keys = NULL, *menu_shot = NULL;
-	unsigned long max_frames = 0, games = 0, menu_frame = MENU_TEST_FRAME;
+	unsigned long max_frames = 0, games = 0, menu_frame = MENU_TEST_FRAME, bench_frames = 0;
+	const char *bench_keys_spec = NULL;
 	bool core_debug = false, wait = true, use_ra = true, from_list;
 	bool power_cut = false, stall = false, needs_frames = false, null_read = false;
 	unsigned long slow_ms = 0, net_fails = 0, retry_ms = 0;
@@ -1235,7 +1485,7 @@ int main(int argc, char **argv)
 
 	/* The test arguments first: they decide whether errors wait. */
 	for (i = 0; i < nwords; i++)
-		if (strcmp(words[i], "--frames") == 0)
+		if (strcmp(words[i], "--frames") == 0 || strcmp(words[i], "--bench") == 0)
 			wait = false;
 	for (i = 0; i < nwords; i++) {
 		const char *arg = words[i], *val = i + 1 < nwords ? words[i + 1] : NULL;
@@ -1291,6 +1541,19 @@ int main(int argc, char **argv)
 				show_error(wait, "Bad --frames.");
 				goto out_log;
 			}
+		} else if (strcmp(arg, "--bench") == 0) {
+			if (!lw_cli_parse_count(val, LW_BENCH_MAX_FRAMES, &bench_frames) ||
+			    bench_frames == 0) {
+				show_error(wait, "Bad --bench (1 to 36000 frames).");
+				goto out_log;
+			}
+		} else if (strcmp(arg, "--bench-keys") == 0) {
+			if (!lw_bench_keys_parse(val, &bench_keys)) {
+				show_error(wait, "Bad --bench-keys (see the usage in the log).");
+				LW_LOGI(MOD, "%s", usage_bench);
+				goto out_log;
+			}
+			bench_keys_spec = val;
 		} else if (strcmp(arg, "--option") == 0) {
 			if (!lw_cli_add_option(&options, val)) {
 				show_error(wait, "Bad --option (see the log).");
@@ -1391,6 +1654,7 @@ int main(int argc, char **argv)
 		} else {
 			LW_LOGE(MOD, "unknown argument %s", arg);
 			LW_LOGI(MOD, "%s", usage_text);
+			LW_LOGI(MOD, "%s", usage_bench);
 			show_error(wait, "Unknown argument (see the log).");
 			goto out_log;
 		}
@@ -1404,6 +1668,18 @@ int main(int argc, char **argv)
 	if (shot && !max_frames) {
 		show_error(wait, "--screenshot needs --frames.");
 		goto out_log;
+	}
+	if (bench_frames && (max_frames || list_keys || menu_keys || overlay)) {
+		show_error(wait, "--bench runs alone: no --frames, --test-list, --test-menu or --overlay.");
+		goto out_log;
+	}
+	if (bench_keys_spec && !bench_frames) {
+		show_error(wait, "--bench-keys needs --bench.");
+		goto out_log;
+	}
+	if (bench_frames && use_ra) {
+		LW_LOGI(MOD, "--bench: achievements off (the core's cost alone)");
+		use_ra = false;
 	}
 	if ((list_keys && rom) || (list_shot && !list_keys) || (menu_shot && !menu_keys)) {
 		show_error(wait, "--test-list needs no ROM; --test-list-shot needs --test-list; "
@@ -1428,9 +1704,9 @@ int main(int argc, char **argv)
 	config.option_count = options.count;
 	memset(&platform, 0, sizeof platform);
 	platform.video = on_video;
-	platform.audio = lw_wii_audio_push;
-	platform.input_poll = lw_wii_input_poll;
-	platform.input_state = lw_wii_input_state;
+	platform.audio = bench_frames ? bench_audio : lw_wii_audio_push;
+	platform.input_poll = bench_frames ? bench_poll : lw_wii_input_poll;
+	platform.input_state = bench_frames ? bench_input : lw_wii_input_state;
 	if (!lw_frontend_init(&platform, &config)) {
 		show_error(wait, "The emulator did not start (see the log).");
 		goto out;
@@ -1500,6 +1776,10 @@ int main(int argc, char **argv)
 		}
 		games++;
 		ss.from_list = from_list;
+		if (bench_frames) {
+			status = bench_game(&ss, rom, bench_frames, bench_keys_spec) == PLAYED_DONE ? 0 : 1;
+			goto out;
+		}
 		switch (play_game(&ss, rom)) {
 		case PLAYED_DONE:
 			status = 0;

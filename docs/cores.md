@@ -49,7 +49,7 @@ The build working is the start. For a core that goes to players:
 - **The User-Agent** names the core from `retro_system_info` (`LuWii/<v> (<platform>) <core>_libretro/<core version> rcheevos/<v>`, `src/core/cheevos.c`): check that the core's name and version come out readable.
 - **Battery saves** use `RETRO_MEMORY_SAVE_RAM` (`.srm`) and `RETRO_MEMORY_RTC` (`.rtc`) when the core gives them (`src/core/battery.h`). Check with a game that saves: save, quit, start again; and a game of the same name zipped and loose shares the save.
 - **Reference tests with a negative control:** a free test ROM whose expected picture or hash is known, run in `make test` (`CORE_TESTS`), and a changed reference that the test must catch (see [testing.md](testing.md)).
-- **Benchmark numbers** on a real Wii, once the benchmark exists (#18), so a core is chosen on measurements.
+- **Benchmark numbers** on a real Wii ([benchmark.md](benchmark.md)), so a core is chosen on measurements.
 
 ## What follows the core by itself
 
