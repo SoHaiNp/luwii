@@ -107,8 +107,8 @@ popup reference.
 Dolphin runs with a profile of its own, inside the Flatpak's folder
 (~/.var/app/org.DolphinEmu.dolphin-emu/data/luwii-test): its virtual SD card
 is emptied for each case, so nothing of the development profile (or of
-yours) is touched. Not part of `make test` (it needs Dolphin and takes about
-half a minute): run it with `make test-dolphin`, or
+yours) is touched. Not part of `make test` (it needs Dolphin and takes several
+minutes): run it with `make test-dolphin`, or
 
     python3 tests/dolphin.py --dol build/wii/luwii-gambatte.dol \\
         --runner build/linux/luwii-headless-gambatte --out build/test-output/dolphin

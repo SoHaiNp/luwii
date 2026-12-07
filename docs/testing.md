@@ -1,0 +1,228 @@
+# Testing
+
+Tests compare against ground truth wherever it exists (upstream reference images, response bodies byte for byte). The picture, popup and HTTP comparisons, and the secret scans, each have a **negative control**: a deliberate change that the check must catch, so a check that passes cannot be blind.
+
+| Command | Where it runs | What |
+|---|---|---|
+| `make test` | locally; CI's `linux` job | unit tests, screen drawings, HTTP, achievements, pictures, battery saves, the license script, the release script |
+| `make SANITIZE=1 test` | locally; CI's `sanitizers` job | the same, with AddressSanitizer and UndefinedBehaviorSanitizer |
+| `make check-licenses` | after `make wii`; CI's `wii` job | the licenses of everything linked into the `.dol` |
+| `make check-licenses-linux` | CI's `linux` job | the same for the PC programs, sources only, as warnings |
+| `make test-dolphin` | locally only | the Wii program in Dolphin: 20 cases, several minutes |
+
+`main` is protected: a pull request cannot be merged until `wii`, `linux` and `sanitizers` pass. What only a real Wii can show (its network stack, CPU cache, timing, real controllers) is tested by hand; see [Not covered](#not-covered).
+
+## `make test`
+
+It runs, in this order (Makefile, target `test`):
+
+1. the unit tests (`tests/unit/`);
+2. the screen drawings: `test_osd`, `test_game_list` and `test_menu` against `tests/osd/`;
+3. the HTTP test (`tests/http_live.py`);
+4. the achievements test (`tests/cheevos_live.py`);
+5. the picture tests (`tests/acid2.py`);
+6. the battery save test (`tests/battery.py`);
+7. the license script's test (`tests/check_licenses.py`);
+8. the release test (`tests/release.py`).
+
+Python scripts use the standard library only. Output goes to `build/test-output/` (the emulator frames as PNG files); CI uploads it as the `test-output` artifact.
+
+### Unit tests
+
+| Test | Covers |
+|---|---|
+| `test_args` | `luwii/args.txt` parsing on the Wii (`src/platform/wii/args.c`, pure C) |
+| `test_audio_ring` | the audio ring buffer shared with the DSP interrupt |
+| `test_battery` | when battery saves are written (2 s quiet, 30 s at most, retries, the first write of a new save) and `save_file`'s recovery, with a fake clock and a fake card whose rename acts like libfat's |
+| `test_cc_resampler` | our replacement for Gambatte's GPL-3.0 resampler |
+| `test_cheevos_account` | the account file's `user=` and `token=` lines |
+| `test_dropout`, `test_missed`, `test_health` | controller dropouts, missed refreshes and the health numbers |
+| `test_game_list` | the game list (below) |
+| `test_http`, `test_http_client` | URLs, request text, the response parser fed in pieces of every size, redaction; the client and queue over a scripted fake socket layer: no read above 48 KB, "try again" retried, the idle timeout, answers in order, secrets kept out of the log |
+| `test_log`, `test_log_rotate` | log levels and module rules, the recent-lines buffer; the Wii's log rotation |
+| `test_menu` | the HOME menu, the Achievements screen and the on-screen keyboard: presses and repeats, buttons held from before ignored, the tests' button scripts, choosing and going back, typing, and the drawn screens against `tests/osd/menu-*.ppm`, `account-*.ppm` and `keyboard-*.ppm` |
+| `test_net_resolve` | IP addresses without DNS, failed lookups retried 500 ms apart, at most 10 times and never past the connect timeout, several addresses |
+| `test_osd` | on-screen notes (below) |
+| `test_pace` | frame pacing and the audio rate |
+| `test_settings` | `luwii/settings.cfg` |
+| `test_tile` | the Wii's 4x4 texture tiles, against positions worked out by hand from the GX layout |
+| `test_zip` | the first game in a `.zip`, from archives made byte by byte so each case damages exactly one field |
+
+**The game list** (`test_game_list`): which files are games, the order by name, the last game selected, moving with repeat, pages and wrapping, buttons held from before the list doing nothing, scrolling, the gold selection bar, an empty list, the `LW_GAME_LIST_MAX` cap, and the drawn screen against `tests/osd/list-*.ppm` (a long name cut with "...", accented letters). Negative control: one changed pixel must be caught.
+
+**On-screen notes** (`test_osd`): the popup's queue (order, unlocks first, a full queue) and timing, notes paused under a menu, its place on several screen sizes (one line on narrow ones), long titles cut with "..." while the points stay, accented, typographic and malformed UTF-8 text, the red "problem" note, and the health overlay panel against `tests/osd/health-640x480.ppm`. Negative control: a changed reference must not match.
+
+Reference images in `tests/osd/` were checked by eye when they were made; regenerate them with the test's `--update` (for example `test_osd tests/osd OUT --update`).
+
+### The HTTP test
+
+`tests/http_live.py` starts a small HTTP server on 127.0.0.1 and has the client (`tests/http_live.c`: real sockets, the worker thread and the request queue) fetch from it. Nothing leaves the machine.
+
+- Bodies with Content-Length, chunked, delimited by the end of the connection and sent slowly, a 404, and a POST the server echoes back: each body compared byte for byte.
+- The server checks it received our User-Agent and `Connection: close` on every request.
+- Errors: a response cut short, a refused connection and an `https://` URL each fail with the right error; a request the server never answers is cancelled when the queue stops, in under a second.
+- The client runs at `debug` level: its log must show every request with the password and token redacted (`[redacted]`), a token in a URL included. A request to `localhost` checks the name lookup.
+- **Negative controls:** one changed byte in a body, and a password logged in the clear, must each be caught.
+
+The same requests run on the Wii in `make test-dolphin` (`--wii build/wii/test_http_live.dol`): the program reads them from the virtual SD card and writes the answers and its log back there; Dolphin passes the console's sockets to the PC's, so the console reaches the server on 127.0.0.1. On top of the Linux checks, the Wii log must show the network coming up, the name lookup, a connection by address and one by name, the refused connection, and one connection that took the non-blocking path (more than one connect call).
+
+When the network code changes, these were also checked by hand, by changing the code for one run (no option repeats them): "try again" treated as an error, a receive that blocks for seconds, a lookup that always fails, a blocking socket and a non-zero exit status must each fail the test.
+
+**On a real Wii** (#55), the server listens on the laptop's address on the local network and the SD card carries the requests, the program and the answers:
+
+```sh
+python3 tests/http_live.py --wii build/wii/test_http_live.dol --host 192.168.x.y \
+    --card /media/$USER/WII --out build/test-output/http-real-wii
+```
+
+It installs the Homebrew Channel app "LuWii - teste rede" (`apps/luwii-teste-rede/`) and `luwii-http/requests.txt` on the card, then serves on port 8765 (`--port`) until the card comes back with the answers. `--name` gives a name for the laptop that the Wii's DNS resolves, for the request by name. The script's docstring has the details.
+
+### The achievements test
+
+`tests/cheevos_live.py` runs both PC programs against a stand-in for the RetroAchievements server on 127.0.0.1. It speaks the same API, with achievements made up for dmg-acid2 (no real achievement data), and `HOME` points at the output folder, so a real stored account is never used. It checks:
+
+- **login:** a password login (the token saved with mode 0600, neither secret in any output) and a wrong password;
+- **a session with the token:** the game found by its hash, casual unlocks sent; the same game in a `.zip`, identified by the loose ROM's hash;
+- **unlocks under stress:**
+  - unlocks whose first attempts fail (retried and sent before exit);
+  - twenty achievements earned in one frame (more requests than the HTTP queue holds);
+  - unlocks that never get through (a clean exit; under `make SANITIZE=1 test`, without a leak);
+- **refusals and outages:** an unknown game, a refused token (not retried), an unreachable server (the game still runs);
+- **retries (#92):**
+  - the fake server closes the connection (login and set), answers 503 with an HTML page (login and set), or resets the set's connection mid-answer: each is tried again and the unlocks still sent;
+  - a password login with no answer is not retried, and there is no retry while achievements are off or the keyboard is open;
+  - a password typed while the token's retry is under way is refused, and the retry still logs in;
+  - the pause doubles, a token refused on its retry ends them, and a set is given up after 3 retries;
+  - a game unloaded while its set waits for a retry;
+- **a big set (#87):** 300 achievements, 30 leaderboards and a long rich presence, built on the loader thread with no warning; leaving while the loader still builds the set waits for it (no leak under SANITIZE);
+- **the SDL2 program, with and without `--no-achievements`:**
+  - in its screenshot, the unlock popup must be in its place, pixel for pixel as in `tests/osd`;
+  - without achievements there is no popup and no request at all;
+- **memory reads:** achievements whose memory condition is false must never be sent:
+  - one compares a byte with the wrong letter;
+  - one reads the title as 16- and 32-bit values and must fire, while its twin reads the 16 bits byte-swapped and must not.
+
+  That shows the game's memory is really read, in the right byte order.
+
+Every request must carry our User-Agent. **Negative controls:** the secret scan must catch a planted token, and a changed popup reference must not match.
+
+### The picture tests
+
+`tests/acid2.py` runs [dmg-acid2 and cgb-acid2](../tests/roms/README.md) for 300 frames each through the headless runner, and compares the last frame with the upstream reference images pixel by pixel (5 bits per channel for CGB, the shade index for DMG). The ROMs and references are checked against `tests/roms/SHA256SUMS` first.
+
+- **In the SDL2 program**, with SDL's dummy video and audio drivers (no window opens; the picture goes through SDL's software renderer), in a 3x window and in full screen (1024x768 under the dummy driver, so a 5x picture with black bars). The test reads back the whole window: the bars must be black, every Game Boy pixel a uniform square, and the result equal to the references. A wrong texture format, scaling or centring fails.
+- **Zipped (#81):** the same games in a `.zip` (with a readme placed before the game) give the same pictures in all three. Damaged zips (a CRC mismatch, a zip cut in half, no game inside, a game over 8 MiB) are each refused with a plain-words error.
+- **Negative controls:** for each passing case, one pixel of the emulator frame is changed to another valid shade or colour and must be reported; two runs change the colours on purpose and must not match; the uniform-square check has its own.
+- **Not covered:** the XRGB8888 and 0RGB1555 texture formats (Gambatte uses RGB565) and GPU renderers such as OpenGL.
+
+### The battery save test
+
+`tests/battery.py` runs a small Game Boy program of our own (`tests/battery_rom.py`, written byte by byte: an MBC3 cartridge with save RAM, a battery and a clock, that counts its starts in the save RAM). The headless runner runs these cases:
+
+- each run adds one to the count;
+- a clock set back by hand is loaded and kept, also across a Reset (`--test-reset-frame`);
+- without `--save-dir` the runner writes nothing;
+- a save of the wrong size is kept aside untouched;
+- a write cut short is sorted out both ways (a cut `.tmp` dropped, a whole one used);
+- an unreadable save is never written over;
+- a zipped game's saves are named after the zip and shared with the loose game, both ways.
+
+The SDL2 program is checked for where it saves: next to the ROM, or in `--save-dir`.
+
+### The license script's test
+
+`tests/check_licenses.py` checks `tools/check-licenses.py` (below) on a made-up map and tree: 80 checks (79 as root, where the unreadable-file case is skipped). Among the cases that must fail:
+
+- GPL-3.0 notices planted in a linked file of the core, in one of ours, after a byte order mark, after the code, and in headers included by `"..."` and `<...>`; an SPDX GPL-3.0 tag; an SPDX MIT tag next to a GPL-3.0 notice;
+- the upstream file left where an override belongs, or an override changed to carry GPL-3.0 code;
+- a non-commercial notice, an unrecognised notice, a file with no notice and no `default`;
+- an unknown or misplaced archive, an archive without its text, a library from outside `$DEVKITPRO`, an object it cannot trace.
+
+Among those that must pass: a GPL-3.0 file in the core that is not linked, a map with translated section titles, SPDX `MIT OR Apache-2.0`, a new archive with its line and its text, `--sources-only` and `--warn-only`.
+
+### The release test
+
+`tests/release.py` checks `tools/make-release.py` on a made-up app folder:
+
+- the zip holds `apps/luwii/` and an empty `luwii/roms/`, nothing else, and reads back without a CRC error;
+- the same folder gives the same bytes;
+- each of these stops it:
+  - a missing file, or a file left from an older build;
+  - an icon that is not a 128x48 PNG;
+  - a `meta.xml` whose version is not the program's;
+  - a `SOURCE.txt` that names no commit;
+  - with `--release`, uncommitted changes (without it, such a build is still zipped).
+
+It also checks `tools/release-notes.py`: only its version's section, never one still marked unreleased or missing, trailing link definitions dropped, the install line printed. And the real `meta.xml` and `CHANGELOG.md` must carry the program's version, and `icon.png` must be a 128x48 PNG.
+
+## `make SANITIZE=1 test`
+
+The same tests with AddressSanitizer and UndefinedBehaviorSanitizer compiled into everything, Gambatte included. The full-screen SDL2 cases keep the sound on (SDL's dummy audio driver), so the audio path runs too. In the code the tests reach, any read or write outside allocated memory, use after free, undefined behaviour (signed overflow, bad shift, misaligned access...) or leak stops the program with a report and fails the test.
+
+The build goes to `build/linux-san/` and `build/lib/linux-san/`, and the images to `build/test-output-san/`. Leaks inside system libraries we do not control can be listed in `tests/lsan.supp` (empty for now). CI runs it as the `sanitizers` job and uploads `test-output-san` when it fails.
+
+## The headless runner by hand
+
+```sh
+build/linux/luwii-headless-gambatte --frames 300 --hash-every 60 \
+    --option gambatte_gb_hwmode=GB --dump frame.ppm tests/roms/dmg-acid2/dmg-acid2.gb
+```
+
+It prints `frame <n> <hash> <w>x<h> <format>` for the hashed frames. The hash is computed from pixel values with the unused bits masked, not from memory bytes, so it does not depend on byte order: the Wii program in Dolphin gives the same hash as the PC. A core option with an unknown name or value is an error, never a silent fallback to the default.
+
+## The license check
+
+`make check-licenses` (`tools/check-licenses.py`; CI runs it after the Wii build) reads the `.dol`'s link map (`build/wii/luwii-gambatte.elf.map`).
+
+- **Tracing:** every object and archive member that went in is traced back to the file it was compiled from, only through places the build makes:
+  - our objects in `build/wii/obj/`, with their `.d` files, which also name every header used;
+  - `libluwii_core.a`;
+  - the core's libraries, traced to its copy in `build/cores/gambatte/wii/`, overrides included.
+
+  Any other object or archive fails, and so does a member line it cannot read. The headers the core's files include are followed by name.
+- **Classifying:** each file is classified by its SPDX tag or, without one, by known phrases in its leading comments (GPL and LGPL with their versions, MIT, BSD, zlib, ISC, ZPL, MPL, Apache, non-commercial, public domain). Red flags (GPL version 3, non-commercial terms) are looked for in the whole file, whatever its header says.
+- **Allowing:** every class must be in the core's allow-list, `dist/wii/licenses/gambatte.allow`. A file with no notice takes its project's license from that list, but only if it has no license-like word at all: a notice the check does not know fails as "not recognised".
+- **System libraries:** libraries without sources here (libogc, libfat, newlib, zlib, GCC's runtime) must come from `$DEVKITPRO`. Each needs an `archive` line in the allow-list, by its path under `$DEVKITPRO`, naming its text in `dist/wii/licenses/` (`none` for GCC's runtime). A new one fails until it is added.
+
+A failure names the file, the license and the text found; `-v` lists every file with its class. `make check-licenses-linux` does the same for the PC programs, sources only and as warnings, as they are not distributed.
+
+## The Dolphin test
+
+`make test-dolphin` builds the Wii program (through Docker), then runs `tests/dolphin.py` and the HTTP test's Wii variant. It is local only: it needs the Dolphin Flatpak and takes several minutes (20 cases, about 30 Dolphin runs). `--only a,b` runs some cases.
+
+Dolphin runs with a profile and a virtual SD card of its own (`~/.var/app/org.DolphinEmu.dolphin-emu/data/luwii-test`, emptied for each case), so the development profile is never touched.
+
+**In every run**, Dolphin's log is checked for invalid memory accesses (`tools/run-dolphin.sh` turns the panic dialogs off and logs in English). One known fault is only noted, not failed: a read in libogc's last reset pass after the program's last log line, a Dolphin JIT defect (#84).
+
+| Case | What it checks |
+|---|---|
+| `dmg-acid2` | 300 frames: the frame hash equals the PC's; the GPU framebuffer, read back by the program, holds the game at the largest whole scale (3x on 640x480), centred on black, equal to the reference pixel for pixel; the TV picture (XFB) has the same colours in place; the DSP played the game's sound at the game's speed (none dropped, next to none missing); the log on the card was written with no warning, says where the program started from, its arguments, the controllers connected and why it closed; of five earlier logs, the four latest moved up one and the oldest is gone; without an account file the network never starts |
+| `cgb-acid2` | the same without the TV check; a log rotation that fails keeps the last log and adds this run after a warning |
+| `no-game` | without a game the program says so and exits, directly and through the list |
+| `achievements` | an account file on the card and the fake server of the achievements test: the Wii logs in, identifies the game, earns the two achievements whose conditions hold (one reads 16- and 32-bit values, so a byte-order bug on the big-endian Wii would lose it) and sends them in casual mode with the Wii User-Agent; the unlock popup in the framebuffer pixel for pixel as `test_osd` draws it, the rest of the screen as without achievements; no secret in the logs |
+| `power-cut` | `--test-power-cut` turns the Wii off mid-game without closing the log: the lines from after the game started are on the card |
+| `net-stall` | `--test-net-stall`: the login's DNS lookup never comes back; the exit still happens, the worker left behind after 3 s with a warning saying what it was doing |
+| `slow-frame` (#67) | `--test-slow-frame`: exactly one missed refresh logged, its parts adding up to the pass |
+| `slow-card` (#73) | `--test-slow-card`: a slow card misses no refresh; the closing steps wait for their syncs |
+| `battery` (#30) | the battery test's counter program three times on one card: cut off by a power cut with a slow card (the save written while the game ran is there, written by the save thread, no refresh missed, the clock in the Wii's byte order); normally (the count goes up, a clock set by hand is kept); then with the save written by the game's thread (`--test-save-no-thread`), which must miss refreshes |
+| `pad-dropout` (#75) | a controller dropout and a disconnect with its reason, logged; no dropouts in the normal runs |
+| `overlay` (#13) | `--overlay`: the health panel at the top left, and the health lines in the log |
+| `null-read` | positive control of the memory-access check: `--test-null-read` must be caught |
+| `big-set` (#87) | a big achievement set built on the loader thread: no refresh missed, both unlocks sent |
+| `big-set-inline` | negative control: the same set built on the game's thread (`--test-set-inline`) must miss refreshes |
+| `slow-set` | `--test-slow-set`: no refresh missed, the exit waits for the loader |
+| `game-list` (#78) | started with no game: the list opens on the game in `last-game.dat`, its screen pixel for pixel as `test_game_list` draws it; an A held at launch is ignored; the game picked runs and is remembered; a second run with 20 games shows up, down, left and right each act; a third with a ROM in `args.txt` skips the list |
+| `zip-game` (#81) | a zip with no game shows the error, closed by HOME without leaving the list; a zipped dmg-acid2 runs with the same picture and is remembered |
+| `home-menu` (#79) | four runs: the menu over the dimmed game and Resume; Reset (the count goes up, the clock kept); Quit game (save written, back to the list, the next game's achievements with one login); a late unlock answer after the game is gone |
+| `home-login` (#80) | three runs: login on the on-screen keyboard (a wrong password, then the right one; the token saved, never the password; screenshots); log out (the account file deleted, nothing sent); achievements turned on from off |
+| `net-retry` (#92) | the first network bring-up fails (`--test-net-fail 1`) and the fake server drops the first request for the set: the Achievements screen says "Login failed: trying again" pixel for pixel as `test_menu` draws it, and after the pause (`--test-retry-ms`) the network, the login and the set come mid-game, each retry logged once, both unlocks sent |
+
+**Automatic negative controls:** one changed framebuffer pixel; the TV picture compared one block off; a changed popup or list reference; the plain game passed as the menu; and the `battery` third run, `big-set-inline` and `null-read` above.
+
+## Not covered
+
+- Real button presses on real controllers: the tests inject presses (`--test-list`, `--test-menu`), and the dropout case fakes the link.
+- The Wii's own network stack: Dolphin uses the PC's DNS and sockets. The real-Wii mode of the HTTP test covers part of it.
+- The CPU data cache (Dolphin does not emulate it by default) and a real Wii's timing.
+
+Changes that touch these are run on a real Wii before they are considered done; if that has not happened, a follow-up issue "Validate <change> on a real Wii" tracks it (see [AGENTS.md](../AGENTS.md)).

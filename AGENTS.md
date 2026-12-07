@@ -17,13 +17,14 @@ A Wii homebrew emulation frontend: our code (MIT) + libretro cores linked static
   - merge only after CI passes (enforced: `main` is protected and requires the `wii`, `linux` and `sanitizers` checks; no direct pushes);
   - never claim something was tested if it was not; say what is untested, including whether it ran on a real Wii.
 - **English** for code, comments, commit messages, docs and pull requests in this repository.
+- **Documentation.** Keep the README short: what LuWii is, its status, a short install, links. The developer's guide is in `docs/` (`building.md`, `running.md`, `testing.md`, `architecture.md`): a pull request that changes what those pages describe updates them in the same pull request. The player's guide is in the [GitHub Wiki](https://github.com/SoHaiNp/luwii/wiki) and documents the latest release: a change players will notice goes in `CHANGELOG.md`, and the Wiki is updated when the release is published. Check every statement against the code before writing it.
 - **AI disclosure.** Commits made with an agent carry a `Co-Authored-By` trailer for that agent.
 - **Upstream etiquette.** Before proposing a change to any third-party project, read its CONTRIBUTING and AI policy. Do not send AI-assisted code to projects that forbid it (as of 2026: mGBA, libogc2, Dolphin, SDL, QEMU).
 - **Third-party code stays third-party.** Cores and libraries come in as git submodules pinned to a commit or tag, or as a single copied file with its license header (`libretro.h`). Patches go to a fork, never as silent edits of vendored code. Record every component in `THIRD_PARTY.md`.
 - **Licenses.** Our code is MIT. Never link a non-commercial core (Snes9x, Genesis Plus GX) into a binary with GPL code.
 - **No commercial ROMs, BIOS files or game data** in the repository, tests, commit messages or logs. The only ROMs in the repository are redistributable test ROMs listed in `tests/roms/README.md`, each with its license, source release and SHA-256. Personal ROMs go in the git-ignored `roms/` folder.
 - **Secrets.** Never commit or log RetroAchievements passwords or tokens. Redact `password`/`token` fields in any log or HTTP trace.
-- **RetroAchievements.** Always identify with this project's own User-Agent (`LuWii/<version> (<platform>) <core>/<version>`), never with another emulator's. Development uses test accounts.
+- **RetroAchievements.** Always identify with this project's own User-Agent (`LuWii/<version> (<platform>) <core>_libretro/<core version> rcheevos/<version>`), never with another emulator's. Development uses test accounts.
 
 ## Code
 

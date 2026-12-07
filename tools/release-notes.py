@@ -18,8 +18,8 @@ INSTALL = ("**Install:** copy the two folders in `luwii-{v}-wii.zip`, `apps/` an
            "the root of the SD card (or a USB drive), merging with the card's own `apps/` (on a "
            "Mac, Option + drag, then Merge: Replace would delete your other apps). Put your Game "
            "Boy games in `luwii/roms/` and start LuWii from the Homebrew Channel. **To update,** "
-           "copy only `apps/luwii/`. The full guide is in the "
-           "[README](https://github.com/SoHaiNp/luwii#install-on-a-wii).\n\n")
+           "copy only `apps/luwii/`. The full guide, with the controls and the RetroAchievements "
+           "login, is in the [Wiki](https://github.com/SoHaiNp/luwii/wiki/Installing).\n\n")
 
 
 def section(text, version):
