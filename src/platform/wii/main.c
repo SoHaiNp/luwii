@@ -699,9 +699,13 @@ static void make_folders(char *path, size_t skip)
 static struct lw_battery battery;
 static bool save_thread = true; /* false: --test-save-no-thread */
 
+/* The writer was started (or tried) for this game. */
+static bool writer_tried;
+
 /* After the game is loaded, before its first frame: fills its save RAM and
- * clock from the card, and starts the writer (for every game: save states
- * are written by it too, #103). false: out of memory. */
+ * clock from the card, and starts the writer if it has either (else at the
+ * game's first save state, #103: no idle thread for a game that never needs
+ * one). false: out of memory. */
 static bool battery_open(const char *save_dir, const char *rom)
 {
 	static const struct lw_battery_io io = { NULL, lw_wii_save_write, lw_wii_save_failures };
@@ -709,7 +713,9 @@ static bool battery_open(const char *save_dir, const char *rom)
 	void *ram = lw_frontend_memory(RETRO_MEMORY_SAVE_RAM, &sizes[LW_BATTERY_SAVE_RAM]);
 	void *rtc = lw_frontend_memory(RETRO_MEMORY_RTC, &sizes[LW_BATTERY_CLOCK]);
 
-	lw_wii_save_writer_start(sizes, save_thread); /* else the writes happen here: logged */
+	writer_tried = sizes[LW_BATTERY_SAVE_RAM] || sizes[LW_BATTERY_CLOCK];
+	if (writer_tried)
+		lw_wii_save_writer_start(sizes, save_thread); /* else the writes happen here: logged */
 	return lw_battery_open(&battery, &io, save_dir, rom, ram, sizes[LW_BATTERY_SAVE_RAM], rtc,
 	                       sizes[LW_BATTERY_CLOCK], clock_ms());
 }
@@ -910,6 +916,12 @@ static bool home_set_achievements(bool on)
 static bool state_write(void *user, unsigned which, const char *path, const void *data,
                         size_t size)
 {
+	if (!writer_tried) { /* a game without a battery: its first save state */
+		static const size_t none[LW_BATTERY_KINDS];
+
+		writer_tried = true;
+		lw_wii_save_writer_start(none, save_thread);
+	}
 	return lw_wii_save_write(user, which == LW_SAVESTATE_WRITE_STATE ? LW_WII_SAVE_STATE
 	                                                                 : LW_WII_SAVE_PICTURE,
 	                         path, data, size);
