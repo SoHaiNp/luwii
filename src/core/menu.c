@@ -24,8 +24,16 @@
 #define BOX_LINE_H 24
 #define HEADING_Y 96
 #define MESSAGE_Y 360
+#define HOME_MESSAGE_Y 392 /* below the slot's date */
+#define DOTS_Y 346         /* the slots' dots: their centres */
+#define DOT_R 4
+#define DOT_STEP 16
+#define DATE_Y 360
+#define PICTURE_MARGIN 6   /* between the box's edge and the picture */
+#define DOT_OFF 0xFF666666u
 
-static const char *const names[LW_MENU_ITEMS] = { "Resume", "Achievements", "Reset", "Quit game" };
+static const char *const names[LW_MENU_ITEMS] = { "Resume",       "Save state", "Load state",
+	                                           "Achievements", "Reset",      "Quit game" };
 
 const char *lw_menu_item_name(enum lw_menu_item item)
 {
@@ -51,6 +59,26 @@ void lw_menu_open(struct lw_menu *m, const char *game, const struct lw_menu_stat
 		m->status = *status;
 	if (m->status.count > LW_MENU_STATUS_LINES)
 		m->status.count = LW_MENU_STATUS_LINES;
+}
+
+void lw_menu_set_slots(struct lw_menu *m, unsigned count, unsigned current)
+{
+	m->slots = count > LW_MENU_SLOTS_MAX ? LW_MENU_SLOTS_MAX : count;
+	m->slot = m->slots && current < m->slots ? current : 0;
+	memset(&m->shown, 0, sizeof m->shown);
+}
+
+void lw_menu_slot_shown(struct lw_menu *m, const struct lw_menu_slot *slot)
+{
+	m->shown = *slot;
+	m->shown.date[sizeof m->shown.date - 1] = '\0';
+}
+
+/* Save state or Load state is selected (the slot box shows). */
+static bool on_slots(const struct lw_menu *m)
+{
+	return !m->account && m->slots &&
+	       (m->selected == LW_MENU_SAVE_STATE || m->selected == LW_MENU_LOAD_STATE);
 }
 
 /* The Achievements screen's items for on and logged_in. */
@@ -104,7 +132,9 @@ void lw_menu_set_message(struct lw_menu *m, const char *text, uint32_t color)
 
 enum lw_menu_action lw_menu_input(struct lw_menu *m, unsigned buttons, uint32_t now_ms)
 {
-	switch (lw_nav_poll(&m->nav, buttons, now_ms)) {
+	unsigned move = lw_nav_poll(&m->nav, buttons, now_ms);
+
+	switch (move) {
 	case LW_NAV_PICK:
 		return LW_MENU_CHOSEN;
 	case LW_NAV_BACK:
@@ -120,6 +150,13 @@ enum lw_menu_action lw_menu_input(struct lw_menu *m, unsigned buttons, uint32_t 
 			return LW_MENU_NONE;
 		m->selected++;
 		return LW_MENU_MOVED;
+	case LW_NAV_LEFT:
+	case LW_NAV_RIGHT:
+		if (!on_slots(m) || m->slots < 2)
+			return LW_MENU_NONE;
+		/* Round, as the prototype's. */
+		m->slot = (m->slot + (move == LW_NAV_RIGHT ? 1 : m->slots - 1)) % m->slots;
+		return LW_MENU_SLOT;
 	default:
 		return LW_MENU_NONE;
 	}
@@ -152,11 +189,65 @@ static void status_box(const struct lw_menu *m, uint32_t *px, size_t pitch, int 
 	}
 }
 
+/* The current save state slot (#103): "< Slot N >", the box with the
+ * moment's picture in its shape (or "Empty"), the dots, the date. */
+static void slot_box(const struct lw_menu *m, uint32_t *px, size_t pitch, int w, int h, int s)
+{
+	const struct lw_menu_slot *v = &m->shown;
+	int bx = w - (MARGIN_X + BOX_W) * s, cx = bx + BOX_W * s / 2, max = BOX_W / LW_FONT_W;
+	char heading[32];
+	unsigned i;
+
+	snprintf(heading, sizeof heading, "< Slot %u >", m->slot + 1);
+	lw_ui_text_centred(px, pitch, w, h, cx, HEADING_Y * s, s, heading, max, LW_OSD_COLOR_TEXT);
+	lw_ui_rounded(px, pitch, w, h, bx, BOX_Y * s, BOX_W * s, BOX_H * s, BOX_RADIUS * s,
+	              BOX_BORDER * s, LW_UI_BOX_BG, LW_OSD_COLOR_TEXT);
+	if (v->used && v->picture && v->width && v->height) {
+		/* As large as fits inside the border, in the picture's shape;
+		 * nearest pixel (the game's own look). */
+		double aspect = v->aspect > 0 ? v->aspect : (double)v->width / v->height;
+		int room_w = (BOX_W - 2 * PICTURE_MARGIN) * s, room_h = (BOX_H - 2 * PICTURE_MARGIN) * s;
+		int pw = room_w, ph = (int)(room_w / aspect + 0.5), x, y, x0, y0;
+
+		if (ph > room_h) {
+			ph = room_h;
+			pw = (int)(room_h * aspect + 0.5);
+		}
+		x0 = cx - pw / 2;
+		y0 = BOX_Y * s + (BOX_H * s - ph) / 2;
+		for (y = 0; y < ph; y++) {
+			const uint32_t *row = v->picture + (size_t)((unsigned)y * v->height / (unsigned)ph) *
+			                                       v->width;
+
+			if (y0 + y < 0 || y0 + y >= h)
+				continue;
+			for (x = 0; x < pw; x++)
+				if (x0 + x >= 0 && x0 + x < w)
+					px[(size_t)(y0 + y) * pitch + (size_t)(x0 + x)] =
+					        row[(unsigned)x * v->width / (unsigned)pw] | 0xFF000000u;
+		}
+	} else {
+		lw_ui_text_centred(px, pitch, w, h, cx, (BOX_Y + (BOX_H - LW_FONT_H) / 2) * s, s,
+		                   v->used ? "No picture" : "Empty", max, LW_UI_SOFT);
+	}
+	/* The dots, centred under the box. */
+	for (i = 0; i < m->slots; i++) {
+		int dx = cx + ((int)(2 * i) - (int)(m->slots - 1)) * DOT_STEP * s / 2;
+
+		lw_ui_rounded(px, pitch, w, h, dx - DOT_R * s, DOTS_Y * s - DOT_R * s, 2 * DOT_R * s,
+		              2 * DOT_R * s, DOT_R * s, 0, i == m->slot ? LW_UI_ACCENT : DOT_OFF,
+		              i == m->slot ? LW_UI_ACCENT : DOT_OFF);
+	}
+	if (v->used && v->date[0])
+		lw_ui_text_centred(px, pitch, w, h, cx, DATE_Y * s, s, v->date, max, LW_UI_SOFT);
+}
+
 void lw_menu_draw(const struct lw_menu *m, uint32_t *pixels, size_t pitch, int w, int h,
                   const char *clock)
 {
 	static const struct lw_ui_legend home_legend[] = { { { "A", NULL }, "Select" },
-		                                           { { "B", "HOME" }, "Resume" } };
+		                                           { { "B", "HOME" }, "Resume" },
+		                                           { { "<", ">" }, "Slot" } };
 	static const struct lw_ui_legend account_legend[] = { { { "A", NULL }, "Select" },
 		                                              { { "B", "HOME" }, "Back" } };
 	int s = lw_osd_scale(w, h), cw = LW_FONT_W * s, room;
@@ -183,10 +274,16 @@ void lw_menu_draw(const struct lw_menu *m, uint32_t *pixels, size_t pitch, int w
 		            y + (ITEM_H - LW_FONT_H) * s / 2, s, m->items[i],
 		            (ITEM_W - 2 * ITEM_PAD) / LW_FONT_W, sel ? LW_UI_BLACK : LW_OSD_COLOR_TEXT);
 	}
-	if (m->account || m->selected == LW_MENU_ACHIEVEMENTS)
+	if (on_slots(m))
+		slot_box(m, pixels, pitch, w, h, s);
+	else if (m->account || m->selected == LW_MENU_ACHIEVEMENTS)
 		status_box(m, pixels, pitch, w, h, s);
 	if (m->message[0])
-		lw_ui_text_centred(pixels, pitch, w, h, w / 2, MESSAGE_Y * s, s, m->message,
+		lw_ui_text_centred(pixels, pitch, w, h, w / 2,
+		                   (m->account ? MESSAGE_Y : HOME_MESSAGE_Y) * s, s, m->message,
 		                   (w / s - 2 * MARGIN_X) / LW_FONT_W, m->message_color);
-	lw_ui_legend(pixels, pitch, w, h, s, m->account ? account_legend : home_legend, 2);
+	if (m->account)
+		lw_ui_legend(pixels, pitch, w, h, s, account_legend, 2);
+	else
+		lw_ui_legend(pixels, pitch, w, h, s, home_legend, on_slots(m) && m->slots > 1 ? 3 : 2);
 }

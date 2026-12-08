@@ -16,6 +16,10 @@
  *                 after the game saves, and at exit. A folder per console
  *                 and core (lw_core_saves, #109); Gambatte's own saves of
  *                 v0.1.0, all in saves/, move there as each game starts
+ *   states/<console>/<core>/
+ *                 save states (#103, core/savestate.h): <game>.state1 to
+ *                 .state10 and each one's picture, <game>.stateN.png, as
+ *                 RetroArch names them; made from the HOME menu
  *   luwii.log     this run's log (also sent to the debug UART: OSREPORT in
  *                 Dolphin, a USB Gecko on the console); the 4 before it are
  *                 luwii.1.log (the last) to luwii.4.log. Each log says
@@ -30,8 +34,9 @@
  * wiiload), then from args.txt; a ROM given twice is an error.
  *
  * In a game, HOME (Wii Remote or Classic, or Start + Z held on a GameCube
- * controller) opens the HOME menu (home.c): Resume, Achievements, Reset,
- * Quit game (back to the list; the core and the achievements' login stay).
+ * controller) opens the HOME menu (home.c): Resume, Save state, Load
+ * state, Achievements, Reset, Quit game (back to the list; the core and
+ * the achievements' login stay).
  * In the list, HOME goes back to the loader. The console's Reset button
  * quits at once; its Power button (or a Wii Remote's) turns the Wii off.
  */
@@ -102,6 +107,7 @@
 #define MAX_SLOW_MS 1000ul
 #define MAX_SLOW_SET_MS 60000ul
 #define MENU_TEST_FRAME 30 /* --test-menu: HOME pressed after this frame (--test-menu-frame) */
+#define MENU_TEST_GAP 60   /* --test-menu: each further script's HOME this many frames later */
 #define MENU_TEST_START_POLLS 10 /* --test-menu: HOME held this long at the start: no menu */
 
 static u64 t0;
@@ -814,18 +820,22 @@ static const char usage_text[] =
 	"  --test-menu KEYS    with --frames: HOME held at the first game's start\n"
 	"                      (no menu), then pressed after its frame 30: the HOME\n"
 	"                      menu, with these buttons pressed in turn (as\n"
-	"                      --test-list, and b and home)\n"
+	"                      --test-list, and b and home); scripts separated by\n"
+	"                      '|' open the menu again, each 60 frames later\n"
 	"  --test-menu-frame N with --test-menu: after frame N instead of 30\n"
-	"  --test-menu-shot FILE  with --test-menu: the menu over the game (PPM)\n"
+	"  --test-menu-shot FILE  with --test-menu: the menu over the game (PPM), the\n"
+	"                      first time; FILE-slot-N.ppm after each Save state\n"
 	"  (--frames counts each game's frames; the run ends when a game reaches it)\n";
 
 /* What main hands play_game: the arguments, and what lasts from game to
  * game. */
 struct session {
-	const char *base, *save_dir, *shot, *ra_host;
+	const char *base, *save_dir, *states_dir, *shot, *ra_host;
 	const char *old_save_dir; /* luwii/saves: v0.1.0's, all cores' (#109) */
 	const char *menu_keys, *menu_shot; /* --test-menu: the first game only */
+	unsigned menu_scripts, menu_opens; /* its scripts ('|'), the menus opened so far */
 	unsigned long max_frames, slow_ms, menu_frame;
+	float aspect; /* the game's picture's shape on screen (the slot box's picture) */
 	const char *rom; /* the game being played */
 	void *data; /* the last game's ROM: freed after the core (rc_client hashed it) */
 	size_t size;
@@ -897,17 +907,77 @@ static bool home_set_achievements(bool on)
 	return saved;
 }
 
-/* The HOME menu over the paused game. test: the --test-menu run (once). */
+/* Save states (#103): written by the save writer (save_writer.c). */
+static bool state_write(void *user, unsigned which, const char *path, const void *data,
+                        size_t size)
+{
+	return lw_wii_save_write(user, which == LW_SAVESTATE_WRITE_STATE ? LW_WII_SAVE_STATE
+	                                                                 : LW_WII_SAVE_PICTURE,
+	                         path, data, size);
+}
+
+static bool state_done(void *user, unsigned which)
+{
+	(void)user;
+	return lw_wii_save_slot_idle(which == LW_SAVESTATE_WRITE_STATE ? LW_WII_SAVE_STATE
+	                                                                : LW_WII_SAVE_PICTURE);
+}
+
+static unsigned state_failures(void *user, unsigned which)
+{
+	(void)user;
+	return lw_wii_save_slot_failures(which == LW_SAVESTATE_WRITE_STATE ? LW_WII_SAVE_STATE
+	                                                                    : LW_WII_SAVE_PICTURE);
+}
+
+/* Save states (#103): the slot box's view of a slot. */
+static void home_slot(unsigned slot, struct lw_menu_slot *out)
+{
+	struct lw_savestate_slot info;
+	struct tm tm;
+
+	lw_savestate_slot_info(slot, &info);
+	memset(out, 0, sizeof *out);
+	out->used = info.used;
+	out->picture = info.picture;
+	out->width = info.width;
+	out->height = info.height;
+	out->aspect = home_ss->aspect;
+	/* The Wii's clock is local time, kept as if it were UTC (no time
+	 * zone): its digits as they are. A month's name: no day/month order
+	 * to guess. */
+	if (info.used && gmtime_r(&info.saved, &tm))
+		strftime(out->date, sizeof out->date, "Saved %d %b %Y %H:%M", &tm);
+}
+
+/* The game's last frame (the paused picture) is the state's picture. */
+static enum lw_savestate_result home_save_state(unsigned slot)
+{
+	struct lw_savestate_frame frame = { last.pixels, last.width, last.height, last.pitch,
+		                            last.format };
+
+	return lw_savestate_save(slot, &frame);
+}
+
+static enum lw_savestate_result home_load_state(unsigned slot)
+{
+	return lw_savestate_load(slot, home_ss->ra_on && lw_cheevos_hardcore());
+}
+
+/* The HOME menu over the paused game. test: a --test-menu run (one script
+ * per opening, while they last). */
 static enum lw_wii_home open_menu(struct session *ss, const char *game, bool test)
 {
-	static const struct lw_wii_home_hooks hooks = { stop_requested, home_tick, home_account,
-		                                        home_set_achievements };
+	static const struct lw_wii_home_hooks hooks = { stop_requested,  home_tick,
+		                                        home_account,    home_set_achievements,
+		                                        home_slot,       home_save_state,
+		                                        home_load_state };
 	enum lw_wii_home chosen;
 
 	home_ss = ss;
-	chosen = lw_wii_home_menu(game, &hooks, test ? ss->menu_keys : NULL,
-	                          test ? ss->menu_shot : NULL);
-	if (test)
+	chosen = lw_wii_home_menu(game, &hooks, test ? ss->menu_keys : NULL, ss->menu_opens,
+	                          test && ss->menu_opens == 0 ? ss->menu_shot : NULL);
+	if (test && ++ss->menu_opens >= ss->menu_scripts)
 		ss->menu_keys = NULL;
 	return chosen;
 }
@@ -931,7 +1001,7 @@ static enum played play_game(struct session *ss, const char *rom)
 	void *data = NULL;
 	size_t size = 0;
 	u64 start, end = 0, pass_start, paused = 0;
-	bool tested_home = false;
+	unsigned tested_homes = 0;
 	enum played result = PLAYED_FAILED;
 
 	memset(&last, 0, sizeof last);
@@ -969,6 +1039,14 @@ static enum played play_game(struct session *ss, const char *rom)
 	                  rom)) {
 		show_error(ss->wait, "Out of memory for the battery save (see the log).");
 		goto out;
+	}
+	/* Save states (#103): the folder is made at the first save. */
+	ss->aspect = av.aspect_ratio;
+	{
+		static const struct lw_savestate_io io = { NULL, state_write, state_done,
+			                                   state_failures };
+
+		(void)lw_savestate_open(ss->states_dir, strlen(ss->base), rom, &io);
 	}
 	/* Logging in (with the first game, once: it lasts from game to game)
 	 * and identifying the game happen on the network thread while the game
@@ -1048,6 +1126,8 @@ static enum played play_game(struct session *ss, const char *rom)
 				}
 				if (chosen == LW_WII_HOME_STOP)
 					break;
+				if (chosen == LW_WII_HOME_LOADED)
+					LW_LOGI(MOD, "state loaded at frame %lu", frame);
 				if (chosen == LW_WII_HOME_RESET) {
 					lw_frontend_reset();
 					if (ra_on)
@@ -1060,10 +1140,13 @@ static enum played play_game(struct session *ss, const char *rom)
 			} else {
 				home_held = home;
 			}
-			/* --test-menu: HOME pressed, as a player would, once. */
-			if (ss->menu_keys && !tested_home && frame >= ss->menu_frame) {
+			/* --test-menu: HOME pressed, as a player would, once per
+			 * script, MENU_TEST_GAP frames apart. */
+			if (ss->menu_keys && tested_homes < ss->menu_scripts &&
+			    tested_homes == ss->menu_opens &&
+			    frame >= ss->menu_frame + (unsigned long)tested_homes * MENU_TEST_GAP) {
 				lw_wii_input_test_home(LW_TEST_KEYS_HOLD);
-				tested_home = true;
+				tested_homes++;
 			}
 		}
 		if (audio_ok)
@@ -1200,6 +1283,7 @@ static enum played play_game(struct session *ss, const char *rom)
 	}
 out:
 	lw_missed_finish(&missed); /* if a --frames failure skipped it above */
+	lw_savestate_close();
 	/* Each step on the card before it runs: if one hangs, the log says
 	 * which. The battery save first: the player's progress (written before
 	 * a "Quit game" goes back to the list, too). */
@@ -1452,7 +1536,7 @@ int main(int argc, char **argv)
 {
 	static struct lw_cli_options options;
 	static char rom_path[PATH_MAX_LEN], system_dir[PATH_MAX_LEN], save_dir[PATH_MAX_LEN];
-	static char old_save_dir[PATH_MAX_LEN];
+	static char old_save_dir[PATH_MAX_LEN], states_dir[PATH_MAX_LEN];
 	static char log_path[PATH_MAX_LEN];
 	char *words[MAX_WORDS];
 	size_t nwords = 0, file_words = 0, i;
@@ -1469,6 +1553,7 @@ int main(int argc, char **argv)
 	const char *base, *rom = NULL, *shot = NULL, *log_spec = NULL, *ra_host = NULL;
 	const char *list_keys = NULL, *list_shot = NULL, *menu_keys = NULL, *menu_shot = NULL;
 	unsigned long max_frames = 0, games = 0, menu_frame = MENU_TEST_FRAME, bench_frames = 0;
+	unsigned menu_scripts = 0;
 	const char *bench_keys_spec = NULL;
 	bool core_debug = false, wait = true, use_ra = true, from_list;
 	bool power_cut = false, stall = false, needs_frames = false, null_read = false;
@@ -1627,11 +1712,15 @@ int main(int argc, char **argv)
 				goto out_log;
 			}
 		} else if (strcmp(arg, "--test-menu") == 0) {
-			if (!lw_test_keys_valid(val) || strchr(val, '|')) {
+			const char *bar;
+
+			if (!lw_test_keys_valid(val)) {
 				show_error(wait, "Bad --test-menu.");
 				goto out_log;
 			}
 			menu_keys = val;
+			for (menu_scripts = 1, bar = val; (bar = strchr(bar, '|')) != NULL; bar++)
+				menu_scripts++;
 			needs_frames = true;
 		} else if (strcmp(arg, "--test-menu-shot") == 0) {
 			menu_shot = val;
@@ -1748,6 +1837,7 @@ int main(int argc, char **argv)
 	snprintf(system_dir, sizeof system_dir, "%s/system", base);
 	snprintf(old_save_dir, sizeof old_save_dir, "%s/saves", base);
 	snprintf(save_dir, sizeof save_dir, "%s/saves/%s", base, lw_core_saves);
+	snprintf(states_dir, sizeof states_dir, "%s/states/%s", base, lw_core_saves);
 	mkdir(system_dir, 0777);
 	make_folders(save_dir, strlen(base));
 	memset(&config, 0, sizeof config);
@@ -1777,10 +1867,12 @@ int main(int argc, char **argv)
 	memset(&ss, 0, sizeof ss);
 	ss.base = base;
 	ss.save_dir = save_dir;
+	ss.states_dir = states_dir;
 	ss.old_save_dir = old_save_dir;
 	ss.shot = shot;
 	ss.ra_host = ra_host;
 	ss.menu_keys = menu_keys;
+	ss.menu_scripts = menu_scripts;
 	ss.menu_shot = menu_shot;
 	ss.max_frames = max_frames;
 	ss.menu_frame = menu_frame;

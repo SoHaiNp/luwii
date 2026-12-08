@@ -86,6 +86,12 @@ and the acid2 references:
     boot). Quit game writes the battery save, goes back to the list, and
     the next game picked runs, its achievements loaded with the same login
     (the fake server).
+  - save states (#103), through the HOME menu, three times: Save state
+    (slot 1) after frame 30, Reset after frame 90, Load state after frame
+    150. The counter ROM's battery save at exit counts one boot (the
+    state's), not the Reset's second; the state is RetroArch's format and
+    its picture a PNG of the game's size, in luwii/states/gb/gambatte/;
+    the slot box's screenshot after the save is kept.
   - games in .zip files (#81), through the game list: a zip with no game
     in it, picked, says so on the error screen (waiting as for a player,
     --test-error-home: closed by a HOME still held when the list comes
@@ -1789,8 +1795,8 @@ def run_home_login(dol, outdir):
     user, at = keyboard_keys(cheevos_live.USER)
     wrong, at = keyboard_keys("q", at)
     right, at = keyboard_keys(WII_PASSWORD, at)
-    keys = (["down", "a", "down", "a"] + user + ["plus"] + wrong + ["plus"] + right +
-            ["plus", "home", "up", "a"])  # (after the login, the cursor on Log out)
+    keys = (["down", "down", "down", "a", "down", "a"] + user + ["plus"] + wrong + ["plus"] +
+            right + ["plus", "home", "up", "up", "up", "a"])  # (after the login, the cursor on Log out)
     proc, log, state, base = ra_session(
         dol, "--test-menu " + ",".join(keys) + " --test-menu-shot sd:/luwii/menu.ppm "
         "--ra-host {host} --log-level info,ra=debug", account=False)
@@ -1857,7 +1863,8 @@ def run_home_login(dol, outdir):
     # off (up, A); back, Resume. The file is deleted, the setting saved, and
     # nothing goes to the server after the log out.
     proc, log, state, base = ra_session(
-        dol, "--test-menu down,a,down,a,up,a,home,home --test-menu-frame 120 --ra-host {host}",
+        dol, "--test-menu down,down,down,a,down,a,up,a,home,home --test-menu-frame 120 "
+        "--ra-host {host}",
         account=True)
     with open(os.path.join(outdir, "home-logout.log"), "w") as f:
         f.write(log)
@@ -1886,7 +1893,7 @@ def run_home_login(dol, outdir):
     # server; turned on in the menu (Achievements, A), the game's
     # achievements load with the account's token and unlock.
     proc, log, state, base = ra_session(
-        dol, "--test-menu down,a,a,home,home --ra-host {host}", account=True,
+        dol, "--test-menu down,down,down,a,a,home,home --ra-host {host}", account=True,
         settings="# LuWii settings\nachievements=off\n")
     with open(os.path.join(outdir, "home-turn-on.log"), "w") as f:
         f.write(log)
@@ -1934,7 +1941,7 @@ def run_net_retry(dol, outdir):
         return ["no dmg-acid2 framebuffer to compare with (the dmg-acid2 case runs first)"]
     problems = []
     proc, log, state, base = ra_session(
-        dol, f"--test-net-fail 1 --test-retry-ms {NET_RETRY_MS} --test-menu down,a,home,home "
+        dol, f"--test-net-fail 1 --test-retry-ms {NET_RETRY_MS} --test-menu down,down,down,a,home,home "
         "--test-menu-shot sd:/luwii/menu.ppm --ra-host {host} --log-level info,net=debug",
         account=True, frames=NET_RETRY_FRAMES, drop={"achievementsets": 1})
     with open(os.path.join(outdir, "net-retry.log"), "w") as f:
@@ -2047,7 +2054,7 @@ def run_home_menu(dol, outdir):
     if problems:
         return problems
 
-    # 2. Reset (down, down, A) in the counter ROM: it boots a second time,
+    # 2. Reset (down x4, A) in the counter ROM: it boots a second time,
     # counting it in its save, written at exit; its clock (a .rtc set 1000
     # days back, big-endian as the Wii writes it) is kept, not started over
     # (Gambatte's own reset zeroes it: found on a real Wii, #80).
@@ -2061,7 +2068,7 @@ def run_home_menu(dol, outdir):
     with open(rtc, "wb") as f:
         f.write(struct.pack(">Q", old_clock))
     with open(os.path.join(base, "args.txt"), "w") as f:
-        f.write(f"--frames {MENU_FRAMES} --test-menu down,down,a\n")
+        f.write(f"--frames {MENU_FRAMES} --test-menu down,down,down,down,a\n")
     proc, log = run_dolphin(dol)
     with open(os.path.join(outdir, "home-menu-reset.log"), "w") as f:
         f.write(log)
@@ -2083,7 +2090,7 @@ def run_home_menu(dol, outdir):
         return problems
 
     # 3. Quit game, with achievements (the fake server): the counter ROM
-    # (unknown to the server) picked, quit from the menu (down x3, A), its
+    # (unknown to the server) picked, quit from the menu (down x5, A), its
     # save written; the list again, on it; down, A: dmg-acid2, identified
     # and its achievements earned with the same login.
     state = cheevos_live.FakeRA(cheevos_live.rom_hash(cheevos_live.ROM))
@@ -2100,7 +2107,7 @@ def run_home_menu(dol, outdir):
         f.write("# LuWii: RetroAchievements login.\nuser=%s\ntoken=%s\n"
                 % (cheevos_live.USER, cheevos_live.TOKEN))
     with open(os.path.join(base, "args.txt"), "w") as f:
-        f.write(f"--frames {ACH_FRAMES} --test-list \"a|down,a\" --test-menu down,down,down,a "
+        f.write(f"--frames {ACH_FRAMES} --test-list \"a|down,a\" --test-menu down,down,down,down,down,a "
                 f"--ra-host {host} --screenshot sd:/luwii/shot.ppm\n"
                 + " ".join(option_args(dmg["options"])) + "\n")
     try:
@@ -2171,7 +2178,7 @@ def run_home_menu(dol, outdir):
         f.write("# LuWii: RetroAchievements login.\nuser=%s\ntoken=%s\n"
                 % (cheevos_live.USER, cheevos_live.TOKEN))
     with open(os.path.join(base, "args.txt"), "w") as f:
-        f.write(f"--frames {ACH_FRAMES} --test-list \"down,a|home\" --test-menu down,down,down,a "
+        f.write(f"--frames {ACH_FRAMES} --test-list \"down,a|home\" --test-menu down,down,down,down,down,a "
                 f"--test-menu-frame 120 --ra-host {host}\n")
     try:
         proc, log = run_dolphin(dol)
@@ -2206,6 +2213,74 @@ def run_home_menu(dol, outdir):
                         "Quit game writes the save, goes back to the list, and the next game runs "
                         "with its achievements, logged in once; an unlock answered after its game "
                         "is gone does no harm")
+
+
+STATES = os.path.join("states", "gb", "gambatte")
+STATE_FRAMES = 240
+
+
+def run_save_states(dol, outdir):
+    """Save state, Reset, Load state (#103), each from the HOME menu."""
+    base = fresh_card()
+    with open(os.path.join(base, "roms", "counter.gb"), "wb") as f:
+        f.write(battery_rom.make_rom())
+    # Opened after frames 30, 90 and 150 (main.c's MENU_TEST_GAP: 60):
+    # Save state (down, A, then B: resume); Reset (down x4, A); Load state
+    # (down, down, A: the game goes on from the state).
+    with open(os.path.join(base, "args.txt"), "w") as f:
+        f.write(f"--frames {STATE_FRAMES} --no-achievements "
+                "--test-menu \"down,a,b|down,down,down,down,a|down,down,a\" "
+                "--test-menu-shot sd:/luwii/menu.ppm\n")
+    proc, log = run_dolphin(dol)
+    with open(os.path.join(outdir, "save-states.log"), "w") as f:
+        f.write(log)
+    if proc.returncode != 0 or "timed out" in proc.stderr:
+        return [f"run-dolphin.sh failed ({proc.returncode}) or the program did not exit"]
+    problems = in_order(log, ["[home] I chosen: Save state", "[state] I saved slot 1: ",
+                              "[home] I chosen: Reset", "] I game reset at frame",
+                              "[home] I chosen: Load state", "[state] I loaded slot 1: ",
+                              "] I state loaded at frame"], "save states")
+    opened = re.findall(r"\] I HOME menu at frame (\d+)", log)
+    if len(opened) != 3:
+        problems.append(f"the menu opened {len(opened)} times, expected 3")
+    srm = os.path.join(base, SAVES, "counter.srm")
+    count = battery_rom.counter(open(srm, "rb").read()) if os.path.isfile(srm) else None
+    if count != 1:
+        problems.append(f"counter.srm holds {count} at exit, expected 1: the state saved before "
+                        "the Reset (a Reset without the load counts 2, see home-menu)")
+    state_path = os.path.join(base, STATES, "counter.state1")
+    if not os.path.isfile(state_path):
+        problems.append(f"no {STATES}/counter.state1 on the card")
+    else:
+        data = open(state_path, "rb").read()
+        size = int.from_bytes(data[12:16], "little") if len(data) >= 16 else 0
+        if data[:8] != b"RASTATE\x01" or data[8:12] != b"MEM " or not size or \
+                data[16 + ((size + 7) & ~7):][:4] != b"END ":
+            problems.append("counter.state1 is not RetroArch's format (RASTATE, MEM, END: no "
+                            "achievements here)")
+    png = os.path.join(base, STATES, "counter.state1.png")
+    if not os.path.isfile(png):
+        problems.append("no counter.state1.png: the state has no picture")
+    else:
+        head = open(png, "rb").read(24)
+        w, h = struct.unpack(">II", head[16:24]) if len(head) == 24 else (0, 0)
+        if head[:8] != b"\x89PNG\r\n\x1a\n" or (w, h) != (160, 144):
+            problems.append(f"counter.state1.png is not a 160x144 PNG ({w}x{h})")
+    shot = os.path.join(base, "menu-slot-1.ppm")
+    if not os.path.isfile(shot):
+        problems.append("the slot box's screenshot (menu-slot-1.ppm) was not written")
+    else:
+        acid2.write_png(os.path.join(outdir, "save-states-slot.png"), acid2.read_ppm(shot))
+        # The box's middle row holds the game's picture (the counter ROM's
+        # white screen), not the empty box's dark fill.
+        rows = acid2.read_ppm(shot)
+        row = rows[120 + 105]
+        box = [row[x] for x in range(380, 580)]
+        if sum(1 for p in box if p == (0x11, 0x11, 0x11)) > len(box) // 2:
+            problems.append("the slot box shows no picture after Save state")
+    problems += ["unexpected: " + n for n in ours_noisy(log)]
+    problems += exit_problems(log, f"--frames {STATE_FRAMES} done")
+    return problems or "Save state, Reset, Load state: the save at exit is the state's"
 
 
 def run_null_read(dol, outdir):
@@ -2263,7 +2338,7 @@ def main():
              ("slow-set", run_slow_set), ("game-list", run_game_list),
              ("zip-game", run_zip_game),
              ("bench", lambda d, o: run_bench(d, o, opts.runner)),
-             ("home-menu", run_home_menu),
+             ("home-menu", run_home_menu), ("save-states", run_save_states),
              ("home-login", run_home_login), ("net-retry", run_net_retry)]
     if opts.only:
         only = opts.only.split(",")

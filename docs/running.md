@@ -45,7 +45,7 @@ These are RetroArch's default keys (plus Backspace as a second Select), by physi
 - A zip that is damaged, holds no game, or holds a game over 8 MiB is refused with a message saying which. `.7z` is not read.
 - On the Wii, the game list shows a zip only if it holds a game for that program's core (#114): a NES game's zip is not in the Game Boy list, nor the reverse. Only the zip's directory is read (no game is decompressed), and only once: `luwii/cache/zips.txt` keeps the extensions of the files in each zip, with the zip's size and time, and a zip the same size and time is not opened again. Both programs share it. The file is rebuilt if it is deleted or damaged. The log says how long reading `luwii/roms` took, how many zips were known and how many read, and names the zips left out (the first 10). A zip that cannot be read stays in the list, so that opening it says why, and so does one whose files have names too long to read. The size and time come with the folder's listing, so a list of known zips opens no file. The SD card is mounted with a 2 MB cache (libfat's own is 128 KB), so that opening many zips the first time does not read the folder again for each: on a USB drive, which keeps libfat's cache, building the file is slower. Measured on a Wii with 706 zips on the SD card: 3.0 s the first time, 0.33 s after (11.9 s before the index and the larger cache).
 
-**The headless runner** (`build/linux/luwii-headless-gambatte`) runs a game without a window, for tests: see [Testing](testing.md#the-headless-runner-by-hand). It talks to RetroAchievements only with `--achievements`, and saves only with `--save-dir DIR`.
+**The headless runner** (`build/linux/luwii-headless-gambatte`) runs a game without a window, for tests: see [Testing](testing.md#the-headless-runner-by-hand). It talks to RetroAchievements only with `--achievements`, saves only with `--save-dir DIR`, and writes save states only with `--state-dir DIR` (`--test-state`, see [Save states](#save-states)).
 
 ## Battery saves
 
@@ -67,6 +67,18 @@ A game whose cartridge has a battery keeps its progress in `<game>.srm`, and a c
 - **Moving between machines:** the `.srm` is the same file as RetroArch's and moves between the PC and the Wii. The `.rtc` holds the clock in the machine's own byte order, so it stays on its machine.
 
 On the Wii, saves are written by a thread of their own, so the game never waits for the card.
+
+## Save states
+
+On the Wii, the HOME menu's **Save state** and **Load state** (#103) keep the game's whole moment, in **10 slots per game**: left and right on either item change the slot, and the box beside them shows the slot's picture of that moment and when it was saved ("Empty" if none). The menu opens on the slot used last (when a game starts, the one saved last).
+
+- **Save state** overwrites the slot without asking, as RetroArch does. The game stays paused while the save writer's thread writes it, and the menu says "Saving...", then "Saved to slot N" (it keeps reading the controllers meanwhile: a Wii Remote's reports would pile up and be dropped otherwise). **Load state** goes back to the game from the state, with a note on screen; an empty slot says so and stays in the menu.
+- **Files:** `luwii/states/<console>/<core>/<game>.state1` to `.state10` and each one's picture, `<game>.stateN.png` (the game's frame, at its own size), as RetroArch names them; written as battery saves are (never half a file), in this order: the slot's old picture deleted, the state, the new picture. Whenever the writes stop, a slot's picture is its state's moment, or it has none.
+- **RetroArch's format** (`RASTATE`): the core's state and the achievements' progress (hit counts...) in one file, uncompressed, so a state moves between LuWii and RetroArch with the same core and version. RetroArch's older states (the core's bytes alone) load too, with the achievements' progress started over; its compressed ones (`savestate_file_compression`) are refused with a message. A state another core or core version refuses leaves the game as it was.
+- **The achievements' progress** (hit counts, measured values) comes back with the state. An achievement already earned stays earned: loading an older state does not take it back.
+- **A loaded state brings back the save RAM of its moment too:** the battery save then writes it, as if the game had saved (as in RetroArch). An in-game save made after the state is lost when the state is loaded.
+- **Hardcore** (not yet in LuWii): Load state will be refused there, Save state allowed (RetroAchievements' rule); the code already checks it.
+- The PC programs have no menu: the headless runner's `--state-dir DIR --test-state S,L` saves slot 1 after frame S and loads it after frame L, for the tests.
 
 ## RetroAchievements on Linux
 

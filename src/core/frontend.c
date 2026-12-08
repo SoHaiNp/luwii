@@ -694,6 +694,30 @@ void lw_frontend_reset(void)
 	}
 }
 
+size_t lw_frontend_state_size(void)
+{
+	return fe.loaded ? retro_serialize_size() : 0;
+}
+
+bool lw_frontend_state_save(void *data, size_t size)
+{
+	if (!fe.loaded || !size || !retro_serialize(data, size)) {
+		LW_LOGE(MOD, "the core could not save its state (%lu bytes)", (unsigned long)size);
+		return false;
+	}
+	return true;
+}
+
+bool lw_frontend_state_load(const void *data, size_t size)
+{
+	if (!fe.loaded || !size || !retro_unserialize(data, size)) {
+		LW_LOGE(MOD, "the core refused the state (%lu bytes; it asks for %lu)",
+		        (unsigned long)size, (unsigned long)(fe.loaded ? retro_serialize_size() : 0));
+		return false;
+	}
+	return true;
+}
+
 void lw_frontend_test_no_game_info_ext(void)
 {
 	test_no_game_info_ext = true;

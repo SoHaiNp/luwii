@@ -158,7 +158,7 @@ UNIT_TESTS := $(OUT)/test_audio_ring $(OUT)/test_log $(OUT)/test_http $(OUT)/tes
               $(OUT)/test_missed $(OUT)/test_dropout $(OUT)/test_health $(OUT)/test_battery \
               $(OUT)/test_settings $(OUT)/test_zip $(OUT)/test_extensions \
               $(OUT)/test_bench $(OUT)/test_picture $(OUT)/test_game_file \
-              $(OUT)/test_zip_index
+              $(OUT)/test_zip_index $(OUT)/test_state_file
 
 # Files of ours that tools/build-core.sh copies over the core's own (see
 # cores/overrides/), and the submodule's checked-out commit: the core is
@@ -247,6 +247,10 @@ $(OUT)/test_settings: $(OUT)/obj/tests/unit/test_settings.o $(OUT)/obj/src/core/
 # zlib: the system's on Linux (zlib1g-dev), devkitPro's ppc-zlib on the Wii.
 $(OUT)/test_zip: $(OUT)/obj/tests/unit/test_zip.o $(OUT)/obj/src/core/zip.o \
   $(OUT)/obj/src/core/extensions.o $(OUT)/obj/src/core/log.o
+	$(CC) $(LINK_FLAGS) -o $@ $^ -lz
+
+$(OUT)/test_state_file: $(OUT)/obj/tests/unit/test_state_file.o \
+  $(OUT)/obj/src/core/state_file.o $(OUT)/obj/src/core/png.o
 	$(CC) $(LINK_FLAGS) -o $@ $^ -lz
 
 $(OUT)/test_zip_index: $(OUT)/obj/tests/unit/test_zip_index.o $(OUT)/obj/src/core/zip_index.o
@@ -447,6 +451,7 @@ check-licenses: $(WII_ELF)
 
 build/wii/obj/src/platform/wii/%.o build/wii/obj/tests/%.o: CPPFLAGS += -isystem $(DEVKITPRO)/libogc/include
 build/wii/obj/src/core/zip.o: CPPFLAGS += -isystem $(WII_PORTLIBS)/include
+build/wii/obj/src/core/png.o: CPPFLAGS += -isystem $(WII_PORTLIBS)/include
 # main.c: crc32 for --bench's game (#18).
 build/wii/obj/src/platform/wii/main.o: CPPFLAGS += -isystem $(WII_PORTLIBS)/include
 

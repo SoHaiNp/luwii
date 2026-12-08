@@ -7,11 +7,14 @@
  *     switch (lw_menu_input(&m, buttons, now_ms)) ...   (core/nav.h buttons)
  *     if it changed, lw_menu_draw(&m, pixels, pitch, w, h, clock)
  *
- * Items (v0.1): Resume, Achievements, Reset, Quit game. While Achievements
- * is selected, its status shows on the right, where the prototype shows a
- * save state's slot. Later items go in the prototype's places: Save state
- * and Load state after Resume (v0.2, casual only: a load state must be
- * refused in hardcore), Settings before Quit game (#36).
+ * Items: Resume, Save state, Load state (#103), Achievements, Reset, Quit
+ * game; Settings will go before Quit game (#36). While Save state or Load
+ * state is selected, the box on the right shows the current slot (the
+ * prototype's, chosen 2026-12-08 from an HTML preview): "< Slot N >"
+ * above it, the picture of the saved moment in it (or "Empty"), a row of
+ * dots (the slots, the current one lit) and the date saved below; left and
+ * right change the slot, and the legend says so. While Achievements is
+ * selected, the box shows its status instead.
  *
  * The Achievements screen (#80, chosen from the Achievements item): the
  * items "Achievements: On/Off" and, while on, "Log in" or "Log out"; the
@@ -35,10 +38,13 @@
 #define LW_MENU_GAME_MAX 256    /* bytes of the game's name (a file name) */
 #define LW_MENU_TEXT_MAX 64     /* bytes of each status line */
 #define LW_MENU_STATUS_LINES 4
-#define LW_MENU_ITEMS_MAX 4
+#define LW_MENU_ITEMS_MAX 6
+#define LW_MENU_SLOTS_MAX 10   /* dots that fit under the box */
 
 enum lw_menu_item {
 	LW_MENU_RESUME,
+	LW_MENU_SAVE_STATE,
+	LW_MENU_LOAD_STATE,
 	LW_MENU_ACHIEVEMENTS,
 	LW_MENU_RESET,
 	LW_MENU_QUIT,
@@ -55,7 +61,19 @@ enum lw_menu_action {
 	LW_MENU_NONE,   /* nothing changed */
 	LW_MENU_MOVED,  /* the selection moved: draw again */
 	LW_MENU_CHOSEN, /* the selected item was chosen (A) */
-	LW_MENU_BACK    /* B or HOME: resume (the HOME menu) or back to it */
+	LW_MENU_BACK,   /* B or HOME: resume (the HOME menu) or back to it */
+	LW_MENU_SLOT    /* left or right on Save state or Load state: the slot
+	                   changed (lw_menu_slot_shown, then draw again) */
+};
+
+/* The current save state slot, as the box shows it. */
+struct lw_menu_slot {
+	bool used;               /* a state is saved there */
+	const uint32_t *picture; /* its moment, ARGB, width x height (NULL: none) */
+	unsigned width, height;
+	float aspect;            /* the picture's shape on screen (width / height;
+	                            0: its pixels are square) */
+	char date[LW_MENU_TEXT_MAX]; /* below the box, e.g. "Saved 8 Dec 2026 14:32" */
 };
 
 /* What the Achievements item shows: up to LW_MENU_STATUS_LINES lines, the
@@ -75,11 +93,20 @@ struct lw_menu {
 	struct lw_menu_status status;
 	char message[LW_MENU_TEXT_MAX];
 	uint32_t message_color;
+	unsigned slot, slots; /* the current save state slot (from 0), how many */
+	struct lw_menu_slot shown;
 };
 
 /* game: shown at the top (UTF-8; a file name's extension is dropped).
  * status may be NULL (no lines). The selection starts on Resume. */
 void lw_menu_open(struct lw_menu *m, const char *game, const struct lw_menu_status *status);
+
+/* The save state slots: count of them (up to LW_MENU_SLOTS_MAX), the
+ * current one (from 0). The box shows nothing until lw_menu_slot_shown. */
+void lw_menu_set_slots(struct lw_menu *m, unsigned count, unsigned current);
+/* What the box shows of the current slot (copied; the picture is not: it
+ * must stay valid while the menu draws it). */
+void lw_menu_slot_shown(struct lw_menu *m, const struct lw_menu_slot *slot);
 
 /* The Achievements screen. on: achievements are on (the second item shows);
  * logged_in: it reads "Log out" rather than "Log in". Starts on the first

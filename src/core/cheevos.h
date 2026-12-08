@@ -198,6 +198,20 @@ struct lw_cheevos_summary {
 	unsigned unlocked, total; /* the game's, when ACTIVE */
 };
 void lw_cheevos_summary(struct lw_cheevos_summary *out);
+
+/* Hardcore is on (never yet: casual only until RetroAchievements approves
+ * LuWii). A save state may not be loaded in hardcore (#103). */
+bool lw_cheevos_hardcore(void);
+/* Save states (#103): the achievements' progress (hit counts, measured
+ * values...) for the state's ACHV block. 0 while no game's set is loaded
+ * (not logged in, unknown game, still loading, achievements off).
+ * progress_save: false (logged) if it could not. progress_load: the
+ * progress of a loaded state, or NULL for a state without one (the
+ * achievements start over, as RetroArch does); a block that cannot be
+ * read starts them over too (logged). Nothing without a loaded set. */
+size_t lw_cheevos_progress_size(void);
+bool lw_cheevos_progress_save(void *data, size_t size);
+void lw_cheevos_progress_load(const void *data, size_t size);
 /* A login under way given up (the keyboard's HOME): logged out, its answer
  * ignored. Nothing if no login is under way. */
 void lw_cheevos_cancel_login(void);

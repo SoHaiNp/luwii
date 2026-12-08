@@ -1,6 +1,8 @@
 /* The battery save's writer (#30): a thread below the main thread, so that
  * the game never waits for the card (a real card at times takes ~130 ms per
- * sync, #73; a save write syncs three times, see core/save_file.h).
+ * sync, #73; a save write syncs three times, see core/save_file.h). Save
+ * states (#103) are written by it too, so that the HOME menu keeps reading
+ * the controllers (a Wii Remote's reports queue up meanwhile) and drawing.
  *
  * One slot per kind of save (core/battery.h's slots), its buffer made at
  * start (the game's frames never allocate): the main thread copies the
@@ -16,9 +18,11 @@
 #define _DEFAULT_SOURCE
 #include "platform/wii/wii.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <sys/stat.h>
 
 #include <gccore.h>
 #include <ogc/cond.h>
@@ -41,7 +45,9 @@ static struct {
 	unsigned char *buf;
 	size_t capacity, size;
 	char path[LW_SAVE_PATH_MAX];
-} slots[LW_BATTERY_KINDS];
+	bool remove;          /* delete path instead of writing it */
+	unsigned failures;
+} slots[LW_WII_SAVE_SLOTS];
 
 static mutex_t lock;
 static cond_t wake;
@@ -59,6 +65,25 @@ static bool write_now(unsigned k)
 
 	if (slow_ms)
 		usleep(slow_ms * 1000);
+	if (slots[k].remove) {
+		struct stat st;
+
+		ok = stat(slots[k].path, &st) != 0 || remove(slots[k].path) == 0;
+		if (!ok)
+			LW_LOGE(MOD, "cannot delete %s", slots[k].path);
+		else
+			LW_LOGD(MOD, "%s deleted (or not there)", slots[k].path);
+		if (started)
+			LWP_MutexLock(lock);
+		card_ticks += gettime() - began;
+		if (!ok) {
+			failures++;
+			slots[k].failures++;
+		}
+		if (started)
+			LWP_MutexUnlock(lock);
+		return ok;
+	}
 	ok = lw_save_file_write(slots[k].path, slots[k].buf, slots[k].size);
 	ms = (unsigned)ticks_to_millisecs(gettime() - began);
 	if (ok)
@@ -69,8 +94,10 @@ static bool write_now(unsigned k)
 	if (started)
 		LWP_MutexLock(lock);
 	card_ticks += gettime() - began;
-	if (!ok)
+	if (!ok) {
 		failures++;
+		slots[k].failures++;
+	}
 	if (started)
 		LWP_MutexUnlock(lock);
 	return ok;
@@ -83,9 +110,11 @@ static void *writer_main(void *arg)
 	for (;;) {
 		unsigned k;
 
-		for (k = 0; k < LW_BATTERY_KINDS && slots[k].state != SLOT_PENDING; k++)
+		/* The lowest slot first: a state's old picture is deleted before
+		 * the state is written (wii.h). */
+		for (k = 0; k < LW_WII_SAVE_SLOTS && slots[k].state != SLOT_PENDING; k++)
 			;
-		if (k == LW_BATTERY_KINDS) {
+		if (k == LW_WII_SAVE_SLOTS) {
 			if (quit)
 				break;
 			LWP_CondWait(wake, lock);
@@ -151,7 +180,7 @@ bool lw_wii_save_write(void *user, unsigned slot, const char *path, const void *
 	bool ok = false;
 
 	(void)user;
-	if (slot >= LW_BATTERY_KINDS || strlen(path) >= sizeof slots[slot].path) {
+	if (slot >= LW_WII_SAVE_SLOTS || strlen(path) >= sizeof slots[slot].path) {
 		/* Never happens (core/battery checks): counted as a failed write. */
 		LW_LOGE(MOD, "cannot write %s: slot %u, or the path is too long", path, slot);
 		if (started)
@@ -163,7 +192,13 @@ bool lw_wii_save_write(void *user, unsigned slot, const char *path, const void *
 	}
 	if (started)
 		LWP_MutexLock(lock);
-	if (slots[slot].state == SLOT_FREE) {
+	if (slots[slot].state == SLOT_FREE && !data) {
+		strcpy(slots[slot].path, path);
+		slots[slot].remove = true;
+		slots[slot].state = SLOT_PENDING;
+		ok = true;
+	} else if (slots[slot].state == SLOT_FREE) {
+		slots[slot].remove = false;
 		if (size > slots[slot].capacity) {
 			unsigned char *buf = realloc(slots[slot].buf, size);
 
@@ -181,6 +216,7 @@ bool lw_wii_save_write(void *user, unsigned slot, const char *path, const void *
 		} else {
 			LW_LOGE(MOD, "out of memory to write %s (%lu bytes)", path, (unsigned long)size);
 			failures++;
+			slots[slot].failures++;
 			ok = true; /* counted as a failed write: tried again later */
 		}
 	}
@@ -216,10 +252,36 @@ bool lw_wii_save_writer_idle(void)
 	if (!started)
 		return true;
 	LWP_MutexLock(lock);
-	for (k = 0; k < LW_BATTERY_KINDS; k++)
+	for (k = 0; k < LW_WII_SAVE_SLOTS; k++)
 		idle = idle && slots[k].state == SLOT_FREE;
 	LWP_MutexUnlock(lock);
 	return idle;
+}
+
+bool lw_wii_save_slot_idle(unsigned slot)
+{
+	bool idle;
+
+	if (!started || slot >= LW_WII_SAVE_SLOTS)
+		return true;
+	LWP_MutexLock(lock);
+	idle = slots[slot].state == SLOT_FREE;
+	LWP_MutexUnlock(lock);
+	return idle;
+}
+
+unsigned lw_wii_save_slot_failures(unsigned slot)
+{
+	unsigned n;
+
+	if (slot >= LW_WII_SAVE_SLOTS)
+		return 0;
+	if (started)
+		LWP_MutexLock(lock);
+	n = slots[slot].failures;
+	if (started)
+		LWP_MutexUnlock(lock);
+	return n;
 }
 
 bool lw_wii_save_writer_stop(void)
@@ -238,7 +300,7 @@ bool lw_wii_save_writer_stop(void)
 		LWP_MutexDestroy(lock);
 		started = false;
 	}
-	for (k = 0; k < LW_BATTERY_KINDS; k++) {
+	for (k = 0; k < LW_WII_SAVE_SLOTS; k++) {
 		free(slots[k].buf);
 		memset(&slots[k], 0, sizeof slots[k]);
 	}

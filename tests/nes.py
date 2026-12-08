@@ -274,6 +274,36 @@ def case_battery(runner, sdl2, out):
         ("; the SDL2 program saves next to the ROM" if sdl2 else "")
 
 
+def case_save_state(runner, sdl2, out):
+    """A save state (#103) holds the save RAM of its moment: saved after
+    frame 30 (one boot counted), the game reset after frame 60 (two), the
+    state loaded after frame 90: one again at exit."""
+    d, rom = fresh(out, "save-state")
+    saves, states = os.path.join(d, "saves"), os.path.join(d, "states")
+    os.makedirs(saves)
+    srm = os.path.join(saves, "nestest.srm")
+    problems = []
+    for load, want in (("90", 1), ("0", 2)):  # without the load: the negative control
+        for name in os.listdir(saves):
+            os.remove(os.path.join(saves, name))
+        code, text = run([runner, "--frames", "120", "--save-dir", saves, "--state-dir", states,
+                          "--test-state", "30," + load, "--test-reset-frame", "60", rom])
+        if code != 0:
+            return [f"--test-state 30,{load} failed ({code}):\n{text}"]
+        if counter_in(srm) != want:
+            problems.append(f"--test-state 30,{load}: counter {counter_in(srm)}, expected {want}")
+    state = os.path.join(states, "nestest.state1")
+    data = open(state, "rb").read() if os.path.isfile(state) else b""
+    if data[:12] != b"RASTATE\x01MEM ":
+        problems.append("nestest.state1 is missing or not RetroArch's format")
+    png = os.path.join(states, "nestest.state1.png")
+    head = open(png, "rb").read(24) if os.path.isfile(png) else b""
+    if head[:8] != b"\x89PNG\r\n\x1a\n":
+        problems.append("nestest.state1.png is missing or not a PNG")
+    return problems or (f"the state ({len(data)} bytes, RASTATE) brought the save RAM back to "
+                        "its moment; without the load, the Reset's count stays")
+
+
 # --- the achievements ----------------------------------------------------
 
 def nes_set(md5, many=False, big=False):
@@ -448,7 +478,8 @@ def case_zip(runner, sdl2, out):
                         "GET_GAME_INFO_EXT it fails as before #107")
 
 
-CASES = [case_picture, case_picture_sdl2, case_battery, case_achievements, case_zip]
+CASES = [case_picture, case_picture_sdl2, case_battery, case_save_state, case_achievements,
+         case_zip]
 
 
 # --- Dolphin -------------------------------------------------------------

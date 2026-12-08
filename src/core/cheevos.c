@@ -1064,6 +1064,47 @@ void lw_cheevos_reset(void)
 		rc_client_reset(ra.client);
 }
 
+bool lw_cheevos_hardcore(void)
+{
+	return ra.client && rc_client_get_hardcore_enabled(ra.client);
+}
+
+size_t lw_cheevos_progress_size(void)
+{
+	return ra.client ? rc_client_progress_size(ra.client) : 0;
+}
+
+bool lw_cheevos_progress_save(void *data, size_t size)
+{
+	int r;
+
+	if (!ra.client || !size)
+		return false;
+	r = rc_client_serialize_progress_sized(ra.client, data, size);
+	if (r != RC_OK) {
+		LW_LOGW(MOD, "the achievements' progress could not be saved: %s", rc_error_str(r));
+		return false;
+	}
+	return true;
+}
+
+void lw_cheevos_progress_load(const void *data, size_t size)
+{
+	int r;
+
+	if (!ra.client || !rc_client_is_game_loaded(ra.client))
+		return;
+	r = rc_client_deserialize_progress_sized(ra.client, data, data ? size : 0);
+	if (r != RC_OK)
+		LW_LOGW(MOD, "the achievements' progress in the state could not be read (%s): "
+		             "they start over",
+		        rc_error_str(r));
+	else if (!data)
+		LW_LOGI(MOD, "a state with no achievements' progress: they start over");
+	if (r != RC_OK && data)
+		(void)rc_client_deserialize_progress_sized(ra.client, NULL, 0);
+}
+
 void lw_cheevos_summary(struct lw_cheevos_summary *out)
 {
 	const rc_client_user_t *user;

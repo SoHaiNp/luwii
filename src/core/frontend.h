@@ -14,6 +14,7 @@
  *   lw_frontend_load(path, file, data, n) retro_load_game
  *   lw_frontend_run_frame()               one retro_run, repeatedly
  *   lw_frontend_reset()                   retro_reset (the HOME menu's Reset)
+ *   lw_frontend_state_save/load(...)      retro_serialize, retro_unserialize
  *   lw_frontend_unload()                  retro_unload_game
  *   lw_frontend_deinit()                  retro_deinit
  *
@@ -99,6 +100,13 @@ void lw_frontend_run_frame(void);
 /* The game restarts, as the console's reset button would: the battery save
  * and the cartridge's clock kept (Gambatte's own reset zeroes the clock). */
 void lw_frontend_reset(void);
+/* Save states (#103): the size of the core's state now (0: the core cannot
+ * save one, or no game), and the state itself, written into or read from
+ * exactly that many bytes (some cores refuse any other size). false
+ * (logged) if the core cannot, or refuses it. */
+size_t lw_frontend_state_size(void);
+bool lw_frontend_state_save(void *data, size_t size);
+bool lw_frontend_state_load(const void *data, size_t size);
 /* Core memory (RETRO_MEMORY_SAVE_RAM, RETRO_MEMORY_SYSTEM_RAM, ...), for
  * rcheevos. NULL with *size 0 if the core does not expose it. */
 void *lw_frontend_memory(unsigned id, size_t *size);

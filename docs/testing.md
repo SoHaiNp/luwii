@@ -8,7 +8,7 @@ Tests compare against ground truth wherever it exists (upstream reference images
 | `make SANITIZE=1 test` | locally; CI's `sanitizers` job | the same, with AddressSanitizer and UndefinedBehaviorSanitizer |
 | `make check-licenses` | after `make wii`; CI's `wii` job | the licenses of everything linked into the `.dol` |
 | `make check-licenses-linux` | CI's `linux` job | the same for the PC programs, sources only, as warnings |
-| `make test-dolphin` | locally only | the Wii program in Dolphin: 22 cases, several minutes (`CORE=fceumm`: the NES case) |
+| `make test-dolphin` | locally only | the Wii program in Dolphin: 23 cases, several minutes (`CORE=fceumm`: the NES case) |
 
 `main` is protected: a pull request cannot be merged until `wii`, `linux` and `sanitizers` pass. What only a real Wii can show (its network stack, CPU cache, timing, real controllers) is tested by hand; see [Not covered](#not-covered).
 
@@ -40,11 +40,12 @@ Python scripts use the standard library only. Output goes to `build/test-output/
 | `test_game_list` | the game list (below) |
 | `test_http`, `test_http_client` | URLs, request text, the response parser fed in pieces of every size, redaction; the client and queue over a scripted fake socket layer: no read above 48 KB, "try again" retried, the idle timeout, answers in order, secrets kept out of the log |
 | `test_log`, `test_log_rotate` | log levels and module rules, the recent-lines buffer; the Wii's log rotation |
-| `test_menu` | the HOME menu, the Achievements screen and the on-screen keyboard: presses and repeats, buttons held from before ignored, the tests' button scripts, choosing and going back, typing, and the drawn screens against `tests/osd/menu-*.ppm`, `account-*.ppm` and `keyboard-*.ppm` |
+| `test_menu` | the HOME menu, the Achievements screen and the on-screen keyboard: presses and repeats, buttons held from before ignored, the tests' button scripts, choosing and going back, typing, the save state slots (#103: left and right only on Save state and Load state, round, held to repeat; the picture's place and shape in the box, the lit dot), and the drawn screens against `tests/osd/menu-*.ppm` (`menu-slot-*.ppm`: a slot with a picture, an empty one), `account-*.ppm` and `keyboard-*.ppm` |
 | `test_net_resolve` | IP addresses without DNS, failed lookups retried 500 ms apart, at most 10 times and never past the connect timeout, several addresses |
 | `test_osd` | on-screen notes (below) |
 | `test_pace` | frame pacing and the audio rate |
 | `test_settings` | `luwii/settings.cfg` |
+| `test_state_file` | a save state's file (#103): the layout byte for byte as RetroArch writes it (padding, `END`), with and without the achievements' block; a replay block skipped, a file without `END`, damaged ones (a block past the end, no `MEM`, another version), the headerless old format and RetroArch's compressed one told apart; the picture's PNG written from RGB565, XRGB8888 and 0RGB1555 frames and read back pixel for pixel, PNGs with each of the five filters in RGB and RGBA read, and cut, damaged, palette and unknown-filter ones refused |
 | `test_tile` | the Wii's 4x4 texture tiles, against positions worked out by hand from the GX layout |
 | `test_picture` | the picture's place and width (#106) for Gambatte's and FCEUmm's geometry, on the Wii's pixels (NTSC, PAL, 240-line modes) and a PC's; a 4:3 picture squeezed to 640, one too wide that drops to one line per line, no ratio, zero sizes |
 | `test_zip` | the first game in a `.zip`, from archives made byte by byte so each case damages exactly one field; `lw_zip_kinds` (#114): the extensions inside (order, case, hidden files, `__MACOSX/`, folders, odd extensions, more than fit), a Game Boy game's zip not the NES's and the reverse, both kinds in both, a name too long to read kept, two small reads for a zip without a comment, nothing logged above debug |
@@ -97,6 +98,7 @@ It installs the Homebrew Channel app "LuWii - teste rede" (`apps/luwii-teste-red
   - a password typed while the token's retry is under way is refused, and the retry still logs in;
   - the pause doubles, a token refused on its retry ends them, and a set is given up after 3 retries;
   - a game unloaded while its set waits for a retry;
+- **save states (#103):** the headless runner's `--test-state 30,50` (saved after frame 30, loaded after frame 50): an achievement that needs 60 frames is not earned by frame 70 (a load that kept the 50 frames' count would earn it at 60) and is by frame 100 (one that started the count over would earn it near 110); the same state without its achievements' block (the core's bytes alone, RetroArch's older format) starts the count over: nothing by frame 100;
 - **a big set (#87):** 300 achievements, 30 leaderboards and a long rich presence, built on the loader thread with no warning; leaving while the loader still builds the set waits for it (no leak under SANITIZE);
 - **the SDL2 program, with and without `--no-achievements`:**
   - in its screenshot, the unlock popup must be in its place, pixel for pixel as in `tests/osd`;
@@ -139,6 +141,7 @@ The SDL2 program is checked for where it saves: next to the ROM, or in `--save-d
 - **picture:** the headless runner's last frame (256x224: FCEUmm drops 8 lines at the top and bottom) against the screen the script expects; **in the SDL2 program**, its screenshot through the dummy video driver, scaled back: a 1170x896 window, the picture at FCEUmm's 8:7 (#106), each NES pixel one colour wherever it fills a whole window pixel; found at the width before #106 (square pixels), it must fail;
 - **battery:** the count 1, 2, 3 in `--save-dir`'s `.srm`; nothing written without `--save-dir`; the SDL2 program saves next to the ROM;
 - **achievements:** against the fake server of the achievements test, with a set for console 7 made up for this ROM: one reads work RAM ($0010), one the battery RAM ($6000-$6002, through the core's memory map), and two that never hold must not be sent; the game is identified by rcheevos' NES hash (the ROM without its 16-byte header) and the User-Agent names `fceumm_libretro/SVN-<commit>`;
+- **save state (#103):** saved after frame 30, the game reset after frame 60, the state loaded after frame 90: the count at exit is 1 (the state's), and 2 without the load; the state in RetroArch's format with its PNG;
 - **zip (#107):** the ROM in a zip, after a readme, gives the same frame hash and picture as loose, shares its save, and is identified by the same hash; the zip's name reaches the core (`GET_GAME_INFO_EXT`): FCEUmm runs `nestest (Europe).zip` at PAL's 50.007 fps, `nestest.zip` at 60.0998.
 
 **Negative controls:** the reference shifted by one tile, and one cell changed, must not match; with `--test-no-game-info-ext` (the frontend refuses `SET_CONTENT_INFO_OVERRIDE` and `GET_GAME_INFO_EXT`), the zipped game must fail to load.
@@ -204,7 +207,7 @@ A failure names the file, the license and the text found; `-v` lists every file 
 
 ## The Dolphin test
 
-`make test-dolphin` builds the Wii program (through Docker), then runs `tests/dolphin.py` and the HTTP test's Wii variant. It is local only: it needs the Dolphin Flatpak and takes several minutes (22 cases, about 32 Dolphin runs). `--only a,b` runs some cases.
+`make test-dolphin` builds the Wii program (through Docker), then runs `tests/dolphin.py` and the HTTP test's Wii variant. It is local only: it needs the Dolphin Flatpak and takes several minutes (23 cases, about 33 Dolphin runs). `--only a,b` runs some cases.
 
 Dolphin runs with a profile and a virtual SD card of its own (`~/.var/app/org.DolphinEmu.dolphin-emu/data/luwii-test`, emptied for each case), so the development profile is never touched.
 
@@ -232,6 +235,7 @@ Dolphin runs with a profile and a virtual SD card of its own (`~/.var/app/org.Do
 | `zip-game` (#81) | zips without a game for the core (a NES game's, a readme only) are left out of the list (#114: each named in the log, "2 zips left out", 3 games listed, not 5); a zip cut in half stays listed and, picked, shows the error, closed by HOME without leaving the list; a zipped dmg-acid2 runs with the same picture and is remembered; `luwii/cache/zips.txt` holds the 4 zips' kinds, the list shown again opens no zip ("4 known, 0 read"), and a second run loads the file and lists `Readme.zip` once it holds a game (Dolphin stamps every file with the run's time, so that run reads them all again) |
 | `bench` (#18) | `--bench` on dmg-acid2 with a button script (which the game ignores): the last frame is the PC's at that frame count, the report on the card names the build's commit, the game's size and CRC32 and the script, its table holds together (the parts inside the pass, median ≤ p99 ≤ worst), and a second run takes the next number; a bad `--bench-keys` is refused, with no report |
 | `home-menu` (#79) | four runs: the menu over the dimmed game and Resume; Reset (the count goes up, the clock kept); Quit game (save written, back to the list, the next game's achievements with one login); a late unlock answer after the game is gone |
+| `save-states` (#103) | the HOME menu opened three times (`--test-menu` with three scripts): Save state into slot 1, Reset, Load state; the counter ROM's save at exit is the state's count (1), not the Reset's (2); the state on the card is RetroArch's format, its picture a 160x144 PNG, and the slot box's screenshot after the save shows it |
 | `home-login` (#80) | three runs: login on the on-screen keyboard (a wrong password, then the right one; the token saved, never the password; screenshots); log out (the account file deleted, nothing sent); achievements turned on from off |
 | `net-retry` (#92) | the first network bring-up fails (`--test-net-fail 1`) and the fake server drops the first request for the set: the Achievements screen says "Login failed: trying again" pixel for pixel as `test_menu` draws it, and after the pause (`--test-retry-ms`) the network, the login and the set come mid-game, each retry logged once, both unlocks sent |
 

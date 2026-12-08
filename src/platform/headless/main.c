@@ -23,6 +23,7 @@
 #include "core/battery.h"
 #include "core/cheevos.h"
 #include "core/frame_hash.h"
+#include "core/savestate.h"
 #include "core/frontend.h"
 #include "core/log.h"
 #include "platform/common/cli.h"
@@ -283,6 +284,10 @@ static void usage(FILE *out)
 	        "  --dump FILE.ppm     write the last frame as a PPM image\n"
 	        "  --system-dir DIR    directory for BIOS files (default: none)\n"
 	        "  --save-dir DIR      load and write battery saves there (default: none)\n"
+	        "  --state-dir DIR     save states' folder, for --test-state (default: none)\n"
+	        "  --test-state S,L    with --state-dir: Save state into slot 1 after frame S\n"
+	        "                      and Load state from it after frame L (0: none), as the\n"
+	        "                      HOME menu's (#103)\n"
 	        "  --achievements      RetroAchievements on (casual; waits for login and the\n"
 	        "                      game's set before the first frame)\n"
 	        "  --test-slow-set MS  with --achievements: building the game's set takes MS\n"
@@ -310,6 +315,8 @@ int main(int argc, char **argv)
 	struct lw_av_info av;
 	struct frame fr;
 	unsigned long frames = 300, hash_every = 0, slow_set_ms = 0, reset_frame = 0, retry_ms = 0, i;
+	unsigned long state_save = 0, state_load = 0;
+	const char *state_dir = NULL;
 	const char *rom = NULL, *dump = NULL, *log_spec = NULL, *ra_login = NULL, *ra_steps = NULL;
 	bool core_debug = false;
 	struct lw_ra_options ra;
@@ -402,6 +409,23 @@ int main(int argc, char **argv)
 			config.system_dir = val;
 		} else if (strcmp(arg, "--save-dir") == 0) {
 			save_dir = val;
+		} else if (strcmp(arg, "--state-dir") == 0) {
+			state_dir = val;
+		} else if (strcmp(arg, "--test-state") == 0) {
+			char save[24];
+			const char *comma = strchr(val, ',');
+
+			if (!comma || (size_t)(comma - val) >= sizeof save) {
+				fprintf(stderr, "bad --test-state: %s\n", val);
+				return 2;
+			}
+			memcpy(save, val, (size_t)(comma - val));
+			save[comma - val] = '\0';
+			if (!lw_cli_parse_count(save, MAX_FRAMES, &state_save) ||
+			    !lw_cli_parse_count(comma + 1, MAX_FRAMES, &state_load)) {
+				fprintf(stderr, "bad --test-state: %s\n", val);
+				return 2;
+			}
 		} else {
 			fprintf(stderr, "unknown option %s\n", arg);
 			usage(stderr);
@@ -410,6 +434,10 @@ int main(int argc, char **argv)
 	}
 	if (!rom && !ra_login) {
 		usage(stderr);
+		return 2;
+	}
+	if ((state_save || state_load) && !state_dir) {
+		fprintf(stderr, "--test-state needs --state-dir\n");
 		return 2;
 	}
 	if (!lw_cli_set_log_levels(log_spec, core_debug))
@@ -442,6 +470,8 @@ int main(int argc, char **argv)
 		                     clock_ms()))
 			goto out;
 	}
+	if (state_dir && !lw_savestate_open(state_dir, 0, rom, NULL))
+		goto out;
 	if (ra.enabled && lw_ra_start(&ra, "Linux")) {
 		lw_cheevos_load_game(game.hash_path, game.data, game.size);
 		/* With a slow set, leave while it is still being built. */
@@ -468,6 +498,19 @@ int main(int argc, char **argv)
 		lw_cheevos_do_frame();
 		lw_cheevos_poll();
 		lw_battery_tick(&battery, clock_ms());
+		if (i == state_save || i == state_load) {
+			struct lw_savestate_frame sf = { fr.pixels, fr.width, fr.height,
+				                         (size_t)fr.width * lw_pixel_bytes(fr.format),
+				                         fr.format };
+			enum lw_savestate_result r = i == state_save ? lw_savestate_save(0, &sf)
+			                                             : lw_savestate_load(0, lw_cheevos_hardcore());
+			char text[64];
+
+			lw_savestate_message(r, 0, text, sizeof text);
+			LW_LOGI(MOD, "frame %lu: %s", i, text);
+			if (r != LW_SAVESTATE_SAVED && r != LW_SAVESTATE_LOADED)
+				goto out;
+		}
 		if (i == reset_frame) {
 			lw_frontend_reset();
 			lw_cheevos_reset();
@@ -499,6 +542,7 @@ out:
 	if (lw_battery_failures(&battery))
 		status = 1;
 	lw_battery_close(&battery);
+	lw_savestate_close();
 	lw_ra_stop(5000);
 	lw_frontend_deinit();
 	free(fr.pixels);
