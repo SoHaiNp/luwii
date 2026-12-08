@@ -97,6 +97,14 @@ struct lw_battery {
 bool lw_battery_path(char *out, size_t size, const char *save_dir, const char *game_path,
                      const char *ext);
 
+/* The saves of before #109 (v0.1.0 kept them all in one folder,
+ * luwii/saves, so a Game Boy and a NES game of the same name shared one):
+ * the game's .srm and .rtc still in old_dir move to dir, unless dir holds
+ * a file of that name already (then the old one stays, logged). If a move
+ * fails, those already made are undone and old_dir is returned, so the
+ * game keeps its saves where they are this time; else dir. Logged. */
+const char *lw_battery_adopt(const char *old_dir, const char *dir, const char *game_path);
+
 /* io NULL: written at once, on the calling thread. */
 void lw_battery_init(struct lw_battery *b, const struct lw_battery_io *io);
 

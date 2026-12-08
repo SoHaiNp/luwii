@@ -50,9 +50,12 @@ and the acid2 references:
     RAM and a clock), twice on the same card: first cut off by a power cut
     (--test-power-cut), the card slow on purpose: the save written while
     the game ran, on the save writer's thread, is on the card (counter 1)
-    and no refresh was missed; then a normal run: the counter goes to 2,
-    written at exit, and a clock set by hand on the card (in the Wii's
-    big-endian order) is loaded and kept. Negative control: a third run
+    and no refresh was missed, in luwii/saves/gb/gambatte (#109); then a
+    normal run, with both files put back where v0.1.0 kept them
+    (luwii/saves): they move to the core's folder (logged), another game's
+    save there stays untouched, the counter goes to 2, written at exit, and
+    a clock set by hand on the card (in the Wii's big-endian order) is
+    loaded and kept. Negative control: a third run
     with the same slow card but the save written by the game's thread
     (--test-save-no-thread) must miss refreshes;
   - a big achievement set (#87): the fake server's big made-up set
@@ -189,6 +192,12 @@ def sd_image():
     """Dolphin's virtual SD card image, made from the sd folder at start and
     written back to it at a normal stop (not when Dolphin is interrupted)."""
     return os.path.join(PROFILE, "user", "Load", "WiiSD.raw")
+
+
+# Gambatte's battery saves on the card, under luwii/ (#109: a folder per
+# console and core); v0.1.0 kept them all in luwii/saves.
+SAVES = os.path.join("saves", "gb", "gambatte")
+SAVES_LOG = "sd:/luwii/saves/gb/gambatte"
 
 
 def fresh_card():
@@ -902,8 +911,8 @@ def run_battery(dol, outdir):
     rom = os.path.join(base, "roms", "counter.gb")
     with open(rom, "wb") as f:
         f.write(battery_rom.make_rom())
-    srm = os.path.join(base, "saves", "counter.srm")
-    rtc = os.path.join(base, "saves", "counter.rtc")
+    srm = os.path.join(base, SAVES, "counter.srm")
+    rtc = os.path.join(base, SAVES, "counter.rtc")
     with open(os.path.join(base, "args.txt"), "w") as f:
         f.write(f"--frames {BATTERY_CUT_FRAMES} --test-power-cut "
                 f"--test-slow-card {BATTERY_SLOW_MS}\n")
@@ -932,10 +941,18 @@ def run_battery(dol, outdir):
     if problems:
         return problems
 
-    # A normal run on the same card, with a clock set 1000 days back.
+    # A normal run on the same card, with a clock set 1000 days back, and
+    # the two files where v0.1.0 kept them (luwii/saves): they move to the
+    # core's folder (#109). Another game's save there stays.
     old = int(time.time()) - 1000 * 24 * 3600
     with open(rtc, "wb") as f:
         f.write(struct.pack(">Q", old))
+    flat = os.path.join(base, "saves")
+    os.replace(srm, os.path.join(flat, "counter.srm"))
+    os.replace(rtc, os.path.join(flat, "counter.rtc"))
+    other = os.path.join(flat, "other.srm")
+    with open(other, "wb") as f:
+        f.write(b"another game")
     with open(os.path.join(base, "args.txt"), "w") as f:
         f.write(f"--frames {BATTERY_FRAMES}\n")
     if os.path.exists(sd_image()):
@@ -951,13 +968,15 @@ def run_battery(dol, outdir):
     got = struct.unpack(">Q", open(rtc, "rb").read())[0] if os.path.isfile(rtc) else None
     if got != old:
         problems.append(f"counter.rtc holds {got}, not the {old} set before the run")
-    for want in ("I loaded sd:/luwii/saves/counter.srm (8192 bytes)",
-                 "I loaded sd:/luwii/saves/counter.rtc (8 bytes)",
+    for want in ("I moved sd:/luwii/saves/counter.srm to " + SAVES_LOG + "/counter.srm",
+                 "I moved sd:/luwii/saves/counter.rtc to " + SAVES_LOG + "/counter.rtc",
+                 "I loaded " + SAVES_LOG + "/counter.srm (8192 bytes)",
+                 "I loaded " + SAVES_LOG + "/counter.rtc (8 bytes)",
                  "I closing: the battery save", "battery save: 1 write handed over, 0 failed"):
         if want not in log:
             problems.append(f"no '{want}' line")
     closing = log.find("I closing: the battery save")
-    wrote = log.find("I wrote sd:/luwii/saves/counter.srm")
+    wrote = log.find("I wrote " + SAVES_LOG + "/counter.srm")
     if closing < 0 or wrote < closing:
         problems.append("the second run's save was not written at exit (after 'closing: the "
                         "battery save')")
@@ -966,10 +985,15 @@ def run_battery(dol, outdir):
         problems.append(f"refreshes missed: {m.group(0) if m else 'no count'}")
     problems += ["unexpected: " + n for n in ours_noisy(log)]
     problems += exit_problems(log, f"--frames {BATTERY_FRAMES} done")
-    leftovers = sorted(set(os.listdir(os.path.join(base, "saves"))) -
+    leftovers = sorted(set(os.listdir(os.path.join(base, SAVES))) -
                        {"counter.srm", "counter.rtc"})
     if leftovers:
-        problems.append(f"files left over in saves/: {leftovers}")
+        problems.append(f"files left over in {SAVES}: {leftovers}")
+    if sorted(os.listdir(flat)) != ["gb", "other.srm"]:
+        problems.append(f"luwii/saves holds {sorted(os.listdir(flat))}, expected gb/ and the "
+                        f"other game's other.srm")
+    elif open(other, "rb").read() != b"another game":
+        problems.append("the other game's save in luwii/saves was changed")
     if problems:
         return problems
 
@@ -1962,8 +1986,8 @@ def run_home_menu(dol, outdir):
     base = fresh_card()
     with open(os.path.join(base, "roms", "counter.gb"), "wb") as f:
         f.write(battery_rom.make_rom())
-    srm = os.path.join(base, "saves", "counter.srm")
-    rtc = os.path.join(base, "saves", "counter.rtc")
+    srm = os.path.join(base, SAVES, "counter.srm")
+    rtc = os.path.join(base, SAVES, "counter.rtc")
     old_clock = int(time.time()) - 1000 * 86400
     os.makedirs(os.path.dirname(rtc), exist_ok=True)
     with open(rtc, "wb") as f:
@@ -2030,7 +2054,7 @@ def run_home_menu(dol, outdir):
                             if order.index(line) else f"no '{line}' line")
             break
         at = i + len(line)
-    srm = os.path.join(base, "saves", "counter.srm")
+    srm = os.path.join(base, SAVES, "counter.srm")
     count = battery_rom.counter(open(srm, "rb").read()) if os.path.isfile(srm) else None
     if count != 1:
         problems.append(f"after Quit game, counter.srm holds {count}, expected 1")

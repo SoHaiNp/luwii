@@ -25,3 +25,15 @@ CORE_TESTS := cheevos_live acid2 battery
 # The tests of `make test-dolphin` (local, not CI): each runs the Wii program
 # in Dolphin, as tests/<name>.py --dol.
 CORE_DOLPHIN_TESTS := dolphin
+
+# The console, one short lowercase word: the Wii program keeps this core's
+# battery saves in luwii/saves/<CORE_SYSTEM>/<core> (#109), so games of
+# different consoles never share one, nor cores of one console whose files
+# might differ.
+CORE_SYSTEM := gb
+
+# yes: v0.1.0 (Game Boy only) kept every save in luwii/saves; this core
+# moves a game's saves from there to its folder when the game starts. Only
+# for the core whose saves those were: another would take a Game Boy
+# game's save of the same name.
+CORE_ADOPTS_OLD_SAVES := yes

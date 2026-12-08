@@ -32,7 +32,7 @@ Python scripts use the standard library only. Output goes to `build/test-output/
 | `test_args` | `luwii/args.txt` parsing on the Wii (`src/platform/wii/args.c`, pure C) |
 | `test_audio_ring` | the audio ring buffer shared with the DSP interrupt |
 | `test_bench` | the benchmark bench (#18): average, median, p99 (nearest rank) and worst whatever the frames' order, the passes over the budget (one on it is not), the report and its file name (characters a FAT card refuses), the button script, the mistakes it refuses and the buttons the core reads from it |
-| `test_battery` | when battery saves are written (2 s quiet, 30 s at most, retries, the first write of a new save) and `save_file`'s recovery, with a fake clock and a fake card whose rename acts like libfat's |
+| `test_battery` | when battery saves are written (2 s quiet, 30 s at most, retries, the first write of a new save) and `save_file`'s recovery, with a fake clock and a fake card whose rename acts like libfat's; the saves of v0.1.0 moved to the core's folder (#109): both files, none when the folder has its own, and none if one move fails (the first undone) |
 | `test_cc_resampler` | our replacement for Gambatte's GPL-3.0 resampler |
 | `test_cheevos_account` | the account file's `user=` and `token=` lines |
 | `test_extensions` | the core's extensions: which files are games (`.zip` always, hidden files never) and the "No game found" message's list, cut short safely |
@@ -141,7 +141,7 @@ The SDL2 program is checked for where it saves: next to the ROM, or in `--save-d
 
 **Negative controls:** the reference shifted by one tile, and one cell changed, must not match; with `--test-no-game-info-ext` (the frontend refuses `SET_CONTENT_INFO_OVERRIDE` and `GET_GAME_INFO_EXT`), the zipped game must fail to load.
 
-**In Dolphin** (`tests/nes.py --dol`, `make test-dolphin CORE=fceumm`): the Wii program runs the ROM twice from the virtual SD card, then the same ROM in a zip. The framebuffer's picture against the reference, the count 1, 2, 3 in `luwii/saves/` (the zip shares the loose game's save), the same last frame each time, and every run ending by itself.
+**In Dolphin** (`tests/nes.py --dol`, `make test-dolphin CORE=fceumm`): the Wii program runs the ROM twice from the virtual SD card, then the same ROM in a zip. The framebuffer's picture against the reference, the count 1, 2, 3 in `luwii/saves/nes/fceumm/` (the zip shares the loose game's save; #109) while a save of the same name in `luwii/saves/`, where v0.1.0 kept the Game Boy's, stays untouched, the same last frame each time, and every run ending by itself.
 
 ### The license script's test
 
@@ -219,7 +219,7 @@ Dolphin runs with a profile and a virtual SD card of its own (`~/.var/app/org.Do
 | `net-stall` | `--test-net-stall`: the login's DNS lookup never comes back; the exit still happens, the worker left behind after 3 s with a warning saying what it was doing |
 | `slow-frame` (#67) | `--test-slow-frame`: exactly one missed refresh logged, its parts adding up to the pass |
 | `slow-card` (#73) | `--test-slow-card`: a slow card misses no refresh; the closing steps wait for their syncs |
-| `battery` (#30) | the battery test's counter program three times on one card: cut off by a power cut with a slow card (the save written while the game ran is there, written by the save thread, no refresh missed, the clock in the Wii's byte order); normally (the count goes up, a clock set by hand is kept); then with the save written by the game's thread (`--test-save-no-thread`), which must miss refreshes |
+| `battery` (#30) | the battery test's counter program three times on one card: cut off by a power cut with a slow card (the save written while the game ran is there, written by the save thread, no refresh missed, the clock in the Wii's byte order); normally, with both files put back where v0.1.0 kept them, `luwii/saves/` (they move to `saves/gb/gambatte/`, logged; another game's save there stays; the count goes up, a clock set by hand is kept); then with the save written by the game's thread (`--test-save-no-thread`), which must miss refreshes |
 | `pad-dropout` (#75) | a controller dropout and a disconnect with its reason, logged; no dropouts in the normal runs |
 | `overlay` (#13) | `--overlay`: the health panel at the top left, and the health lines in the log |
 | `null-read` | positive control of the memory-access check: `--test-null-read` must be caught |

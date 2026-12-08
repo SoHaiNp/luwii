@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #include "core/log.h"
 #include "core/osd.h"
@@ -48,6 +49,43 @@ bool lw_battery_path(char *out, size_t size, const char *save_dir, const char *g
 		return false;
 	len = snprintf(out, size, "%s/%.*s%s", save_dir, (int)stem, name, ext);
 	return len > 0 && (size_t)len < size;
+}
+
+static bool exists(const char *path)
+{
+	struct stat st;
+
+	return stat(path, &st) == 0;
+}
+
+const char *lw_battery_adopt(const char *old_dir, const char *dir, const char *game_path)
+{
+	char from[LW_BATTERY_KINDS][LW_SAVE_PATH_MAX], to[LW_BATTERY_KINDS][LW_SAVE_PATH_MAX];
+	bool moved[LW_BATTERY_KINDS] = { false };
+	unsigned k, j;
+
+	for (k = 0; k < LW_BATTERY_KINDS; k++) {
+		if (!lw_battery_path(from[k], sizeof from[k], old_dir, game_path, kind_ext[k]) ||
+		    !lw_battery_path(to[k], sizeof to[k], dir, game_path, kind_ext[k]) ||
+		    !exists(from[k]))
+			continue;
+		if (exists(to[k])) {
+			LW_LOGW(MOD, "%s is not moved: %s is there already (the game uses it)", from[k],
+			        to[k]);
+			continue;
+		}
+		if (rename(from[k], to[k]) != 0) {
+			LW_LOGW(MOD, "could not move %s to %s: the game's saves stay in %s this time",
+			        from[k], to[k], old_dir);
+			for (j = 0; j < k; j++)
+				if (moved[j] && rename(to[j], from[j]) != 0)
+					LW_LOGE(MOD, "could not move %s back to %s", to[j], from[j]);
+			return old_dir;
+		}
+		moved[k] = true;
+		LW_LOGI(MOD, "moved %s to %s (#109: a folder per console and core)", from[k], to[k]);
+	}
+	return dir;
 }
 
 void lw_battery_init(struct lw_battery *b, const struct lw_battery_io *io)
