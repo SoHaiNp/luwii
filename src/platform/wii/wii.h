@@ -14,6 +14,7 @@
 #include "core/log.h"
 #include "core/menu.h"
 #include "core/pace.h"
+#include "core/savestate.h"
 
 /* ---- video.c ---------------------------------------------------------- */
 
@@ -165,17 +166,29 @@ void lw_wii_input_test_disconnect(void);
 
 /* ---- save_writer.c ---------------------------------------------------- */
 
+/* The writer's slots: the battery save's kinds, then a save state's picture
+ * and the state (#103). The lowest pending slot is written first, so an old
+ * picture is deleted before its slot's new state is written. */
+#define LW_WII_SAVE_PICTURE LW_BATTERY_KINDS
+#define LW_WII_SAVE_STATE (LW_BATTERY_KINDS + 1)
+#define LW_WII_SAVE_SLOTS (LW_BATTERY_KINDS + 2)
+
 /* The battery save's writer (core/battery.h): a buffer of sizes[k] bytes
  * for each kind of save, and the thread (unless thread is false: the
  * --test-save-no-thread negative control). false (logged) without the
  * thread: the writes then happen on the main thread. */
 bool lw_wii_save_writer_start(const size_t sizes[LW_BATTERY_KINDS], bool thread);
-/* struct lw_battery_io's write and failures. */
+/* struct lw_battery_io's write and failures. slot: one of the slots above;
+ * data NULL: path is deleted instead (not there: fine). The slots past the
+ * battery's get their buffer at their first write. */
 bool lw_wii_save_write(void *user, unsigned slot, const char *path, const void *data,
                        size_t size);
 unsigned lw_wii_save_failures(void *user);
 /* No write waiting or going on. */
 bool lw_wii_save_writer_idle(void);
+/* That slot's write is over; the failures of that slot so far. */
+bool lw_wii_save_slot_idle(unsigned slot);
+unsigned lw_wii_save_slot_failures(unsigned slot);
 /* Ends the writer, once idle. false if a write is still going (stuck in the
  * card): the thread is left to it. */
 bool lw_wii_save_writer_stop(void);
@@ -272,6 +285,7 @@ enum lw_wii_home {
 	LW_WII_HOME_RESUME,
 	LW_WII_HOME_RESET,
 	LW_WII_HOME_QUIT,  /* Quit game: back to the game list */
+	LW_WII_HOME_LOADED, /* Load state (#103): the game goes on from the state */
 	LW_WII_HOME_STOP,  /* the console's Reset or Power: the program ends */
 	LW_WII_HOME_FAILED /* logged; the game resumes */
 };
@@ -295,11 +309,19 @@ struct lw_wii_home_hooks {
 	 * and the game's achievements loaded). false if the setting could not
 	 * be saved (it still applies to this run). */
 	bool (*set_achievements)(bool on);
+	/* Save states (#103), NULL for none: what the slot box shows of a slot,
+	 * and Save state and Load state into or from it (on this thread: the
+	 * game is paused). */
+	void (*slot)(unsigned slot, struct lw_menu_slot *out);
+	enum lw_savestate_result (*save_state)(unsigned slot);
+	enum lw_savestate_result (*load_state)(unsigned slot);
 };
 /* The HOME menu over the paused game until resumed or an item chosen; its
  * Achievements item opens the Achievements screen (#80: on/off, log in on
- * the on-screen keyboard, log out). game: its file name. test_keys
- * (--test-menu, else NULL): core/test_keys.h's script, through every
+ * the on-screen keyboard, log out); Save state and Load state (#103) stay
+ * in it, a load resumes the game. game: its file name. test_keys
+ * (--test-menu, else NULL): core/test_keys.h's script number test_which
+ * (from 0, one per time the menu opens), through every
  * screen (it waits while a login is under way); nothing chosen in
  * TEST_LIMIT refreshes then resumes (logged as a failure). test_shot (or
  * NULL): the menu's screen at its 10th refresh, and FILE-account-N.ppm
@@ -308,6 +330,7 @@ struct lw_wii_home_hooks {
  * same at every run). The game's sound is paused before and its last
  * picture stays under the menu. */
 enum lw_wii_home lw_wii_home_menu(const char *game, const struct lw_wii_home_hooks *hooks,
-                                  const char *test_keys, const char *test_shot);
+                                  const char *test_keys, unsigned test_which,
+                                  const char *test_shot);
 
 #endif

@@ -59,6 +59,7 @@ import re
 import socket
 import stat
 import struct
+import shutil
 import subprocess
 import sys
 import threading
@@ -745,7 +746,51 @@ def main():
         check(not granted(), "slow set exit: an unlock was granted")
         check(5.5 <= time.monotonic() - t0 < 20, "slow set exit: took %.1f s" % (time.monotonic() - t0))
 
-        # 12. The SDL2 program: on by default with an account; the unlock in
+        # 12. Save states (#103) carry the achievements' progress. "Test
+        # unlock" needs 60 frames true (hits from the first frame): saved
+        # after frame 30 (30 hits), loaded after frame 50 (back to 30), it
+        # unlocks near frame 80. By frame 70: not yet (a load that kept 50
+        # hits would have unlocked it at 60). By frame 100: unlocked (a load
+        # that started the hits over would unlock it near 110). Then the
+        # same state without its ACHV block (RetroArch's older format):
+        # loaded after frame 50, the hits start over: nothing by frame 100.
+        state_dir = os.path.join(opts.out, "states")
+        shutil.rmtree(state_dir, ignore_errors=True)
+        for frames, want in (("70", False), ("100", True)):
+            state.reset()
+            p = run(opts.runner, home=home,
+                    args=["--achievements", "--ra-host", host, "--ra-account", account,
+                          "--frames", frames, "--state-dir", state_dir, "--test-state", "30,50",
+                          ROM])
+            keep_log("state-%s" % frames, p)
+            check(p.returncode == 0, "state %s: exit %d:\n%s" % (frames, p.returncode, p.stderr[-3000:]))
+            check(re.search(r"\[state\] I saved slot 1: .*achievements [1-9]\d*\)", p.stderr),
+                  "state %s: the state has no achievements' progress" % frames)
+            check("frame 50: Loaded slot 1" in p.stderr, "state %s: not loaded" % frames)
+            got = "Unlocked: Test unlock (5 points)" in p.stderr
+            check(got == want, "state %s: 'Test unlock' %s, expected %s: the progress was not "
+                  "restored with the state" % (frames, "earned" if got else "not earned",
+                                                "earned" if want else "not yet"))
+        # The core's bytes alone (no header), as older RetroArch states.
+        state_file = os.path.join(state_dir, "dmg-acid2.state1")
+        if os.path.exists(state_file):
+            data = open(state_file, "rb").read()
+            size = int.from_bytes(data[12:16], "little")
+            with open(state_file, "wb") as f:
+                f.write(data[16:16 + size])
+        state.reset()
+        p = run(opts.runner, home=home,
+                args=["--achievements", "--ra-host", host, "--ra-account", account,
+                      "--frames", "100", "--state-dir", state_dir, "--test-state", "0,50", ROM])
+        keep_log("state-raw", p)
+        check(p.returncode == 0 and "frame 50: Loaded slot 1" in p.stderr and
+              "no header" in p.stderr, "state raw: not loaded as a headerless state")
+        check("a state with no achievements' progress: they start over" in p.stderr,
+              "state raw: the achievements were not started over")
+        check("Unlocked: Test unlock" not in p.stderr,
+              "state raw: 'Test unlock' earned by frame 100: the hits did not start over")
+
+        # 13. The SDL2 program: on by default with an account; the unlock in
         # the window's title (and the log).
         if opts.sdl2:
             state.reset()
@@ -826,7 +871,7 @@ def main():
         print("  logs: %s" % opts.out)
         return 1
     print("cheevos_live: %d cases checked against the fake server (%.1f s)"
-          % (25 if opts.sdl2 else 23, time.monotonic() - started))
+          % (28 if opts.sdl2 else 26, time.monotonic() - started))
     return 0
 
 

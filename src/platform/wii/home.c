@@ -41,6 +41,7 @@
 
 static uint32_t *pixels;
 static int screen_w, screen_h;
+static unsigned shots_slot; /* --test-menu-shot's slot screenshots, all openings */
 
 enum screen { SCREEN_MENU, SCREEN_ACCOUNT, SCREEN_KEYBOARD };
 
@@ -51,6 +52,7 @@ static struct {
 	enum screen screen;
 	const struct lw_wii_home_hooks *hooks;
 	bool logging_in; /* the keyboard's login is under way */
+	bool saving;     /* a Save state's writes are under way (#103) */
 	bool test;
 	char clock[8];
 	bool has_clock;
@@ -353,8 +355,57 @@ static void test_shot_of(const char *test_shot, const char *what, unsigned n_sho
 		LW_LOGE(MOD, "the %s screenshot failed", what);
 }
 
+/* What the slot box shows of the current slot, from the card. */
+static void slot_view(void)
+{
+	struct lw_menu_slot v;
+
+	memset(&v, 0, sizeof v);
+	if (h.hooks->slot)
+		h.hooks->slot(h.menu.slot, &v);
+	lw_menu_slot_shown(&h.menu, &v);
+}
+
+/* The outcome of Save state or Load state in the menu's message. */
+static void state_outcome(enum lw_savestate_result r, unsigned slot)
+{
+	char text[LW_MENU_TEXT_MAX];
+
+	lw_savestate_message(r, slot, text, sizeof text);
+	lw_menu_set_message(&h.menu, text,
+	                    r == LW_SAVESTATE_SAVED    ? LW_UI_GOLD
+	                    : r == LW_SAVESTATE_SAVING ? LW_UI_TEXT
+	                                               : LW_UI_ACCENT);
+	if (r == LW_SAVESTATE_SAVED)
+		slot_view();
+}
+
+/* Save state or Load state chosen (#103). true: a state was loaded (the
+ * game goes on from it). A save's writes may go on (h.saving: the menu
+ * waits for them, still reading the controllers and drawing). */
+static bool state_chosen(bool save)
+{
+	enum lw_savestate_result r;
+	unsigned slot = h.menu.slot;
+
+	if (!h.hooks->save_state || !h.hooks->load_state)
+		return false;
+	r = save ? h.hooks->save_state(slot) : h.hooks->load_state(slot);
+	if (r == LW_SAVESTATE_LOADED) {
+		char text[LW_MENU_TEXT_MAX];
+
+		lw_savestate_message(r, slot, text, sizeof text);
+		lw_osd_push(LW_OSD_INFO, "SAVE STATE", text, NULL); /* over the game, once resumed */
+		return true;
+	}
+	h.saving = r == LW_SAVESTATE_SAVING;
+	state_outcome(r, slot);
+	return false;
+}
+
 enum lw_wii_home lw_wii_home_menu(const char *game, const struct lw_wii_home_hooks *hooks,
-                                  const char *test_keys, const char *test_shot)
+                                  const char *test_keys, unsigned test_which,
+                                  const char *test_shot)
 {
 	struct lw_test_keys keys;
 	char now_clock[8];
@@ -370,13 +421,17 @@ enum lw_wii_home lw_wii_home_menu(const char *game, const struct lw_wii_home_hoo
 	memset(&h, 0, sizeof h);
 	h.hooks = hooks;
 	h.test = test_keys != NULL;
-	if (h.test && !lw_test_keys_parse(test_keys, 0, &keys)) {
+	if (h.test && !lw_test_keys_parse(test_keys, test_which, &keys)) {
 		LW_LOGE(MOD, "--test-menu cannot be read");
 		return LW_WII_HOME_FAILED;
 	}
 	lw_wii_audio_pause();
 	lw_osd_pause(opened); /* a popup waits under the menu, its time kept */
 	lw_menu_open(&h.menu, game, NULL);
+	if (hooks->slot) {
+		lw_menu_set_slots(&h.menu, LW_SAVESTATE_SLOTS, lw_savestate_current());
+		slot_view();
+	}
 	refresh_menu_status();
 	h.has_clock = !h.test && clock_text(h.clock, sizeof h.clock);
 	h.screen = SCREEN_MENU;
@@ -388,7 +443,7 @@ enum lw_wii_home lw_wii_home_menu(const char *game, const struct lw_wii_home_hoo
 
 	for (refresh = 0;; refresh++) {
 		unsigned buttons;
-		bool redraw = false, done = false;
+		bool redraw = false, done = false, saved_now = false;
 		enum screen was = h.screen;
 
 		if (hooks->stop()) {
@@ -398,7 +453,8 @@ enum lw_wii_home lw_wii_home_menu(const char *game, const struct lw_wii_home_hoo
 		}
 		/* The script's time stands still while a login is under way: its
 		 * keys come after the answer, as a player's would. */
-		if (h.test && !h.logging_in && (lw_test_keys_pressed(&keys, script) & LW_TEST_KEY_HOME))
+		if (h.test && !h.logging_in && !h.saving &&
+		    (lw_test_keys_pressed(&keys, script) & LW_TEST_KEY_HOME))
 			lw_wii_input_test_home(LW_TEST_KEYS_HOLD); /* as a player would, held a while */
 		lw_wii_input_poll(NULL);
 		buttons = lw_wii_input_nav();
@@ -408,13 +464,33 @@ enum lw_wii_home lw_wii_home_menu(const char *game, const struct lw_wii_home_hoo
 				lw_keyboard_close(&h.keyboard);
 				break;
 			}
-			if (!h.logging_in)
+			if (!h.logging_in && !h.saving)
 				buttons |= lw_test_keys_buttons(&keys, script++) & ~LW_TEST_KEY_HOME;
 		}
 		switch (h.screen) {
 		case SCREEN_MENU:
+			if (h.saving) {
+				/* Nothing chosen meanwhile; a button held through the save
+				 * counts once released and pressed again. */
+				enum lw_savestate_result r = lw_savestate_poll();
+
+				if (r != LW_SAVESTATE_SAVING) {
+					h.saving = false;
+					state_outcome(r, h.menu.slot);
+					lw_nav_init(&h.menu.nav);
+					saved_now = true;
+					redraw = true;
+				}
+				break;
+			}
 			switch (lw_menu_input(&h.menu, buttons, lw_log_now_ms())) {
 			case LW_MENU_MOVED:
+				lw_menu_set_message(&h.menu, "", 0); /* the last outcome: of another item */
+				redraw = true;
+				break;
+			case LW_MENU_SLOT:
+				lw_menu_set_message(&h.menu, "", 0);
+				slot_view();
 				redraw = true;
 				break;
 			case LW_MENU_BACK:
@@ -427,6 +503,19 @@ enum lw_wii_home lw_wii_home_menu(const char *game, const struct lw_wii_home_hoo
 				case LW_MENU_RESUME:
 					result = LW_WII_HOME_RESUME;
 					done = true;
+					break;
+				case LW_MENU_SAVE_STATE:
+					state_chosen(true);
+					saved_now = !h.saving; /* else once written */
+					redraw = true;
+					break;
+				case LW_MENU_LOAD_STATE:
+					if (state_chosen(false)) {
+						result = LW_WII_HOME_LOADED;
+						done = true;
+					} else {
+						redraw = true;
+					}
 					break;
 				case LW_MENU_RESET:
 					result = LW_WII_HOME_RESET;
@@ -455,6 +544,7 @@ enum lw_wii_home lw_wii_home_menu(const char *game, const struct lw_wii_home_hoo
 		case SCREEN_ACCOUNT:
 			switch (lw_menu_input(&h.account, buttons, lw_log_now_ms())) {
 			case LW_MENU_MOVED:
+			case LW_MENU_SLOT: /* never: no slots there */
 				redraw = true;
 				break;
 			case LW_MENU_BACK:
@@ -535,6 +625,9 @@ enum lw_wii_home lw_wii_home_menu(const char *game, const struct lw_wii_home_hoo
 				test_shot_of(test_shot, "account", ++shots_account);
 			if (h.screen != was && h.screen == SCREEN_KEYBOARD && shots_keyboard < TEST_SHOTS)
 				test_shot_of(test_shot, "keyboard", ++shots_keyboard);
+			/* After each Save state (its outcome and the slot's picture). */
+			if (saved_now && shots_slot < TEST_SHOTS)
+				test_shot_of(test_shot, "slot", ++shots_slot);
 		}
 		lw_wii_video_show();
 	}

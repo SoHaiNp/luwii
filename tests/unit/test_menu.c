@@ -392,6 +392,91 @@ static void safe_area(const struct lw_menu *m, int w, int h, int s)
 	CHECK(drawn(w, w - 40 * s, w, 0, h) == 0);
 }
 
+/* The save state slots (#103): left and right on Save state and Load
+ * state, round; the box with a picture in its shape, or "Empty". */
+static void slot_tests(const char *refs, const char *out, bool update)
+{
+	static uint32_t picture[160 * 144];
+	struct lw_menu m;
+	struct lw_menu_slot v;
+	uint32_t t = 0;
+	unsigned x, y;
+
+	lw_menu_open(&m, "Pok\xC3\xA9mon - Gold Version.gbc", NULL);
+	lw_menu_set_slots(&m, 10, 9);
+	CHECK(m.slots == 10 && m.slot == 9);
+	lw_menu_set_slots(&m, 10, 12); /* out of range: the first */
+	CHECK(m.slot == 0);
+	lw_menu_set_slots(&m, 12, 0); /* more than fit: as many as fit */
+	CHECK(m.slots == LW_MENU_SLOTS_MAX);
+	lw_menu_set_slots(&m, 10, 0);
+	CHECK(lw_menu_input(&m, 0, t += 16) == LW_MENU_NONE);
+	CHECK(lw_menu_input(&m, LW_NAV_LEFT, t += 16) == LW_MENU_NONE); /* on Resume: nothing */
+	CHECK(lw_menu_input(&m, 0, t += 16) == LW_MENU_NONE && m.slot == 0);
+	CHECK(lw_menu_input(&m, LW_NAV_DOWN, t += 16) == LW_MENU_MOVED);
+	CHECK(lw_menu_input(&m, 0, t += 16) == LW_MENU_NONE);
+	CHECK(lw_menu_input(&m, LW_NAV_LEFT, t += 16) == LW_MENU_SLOT && m.slot == 9); /* round */
+	CHECK(lw_menu_input(&m, 0, t += 16) == LW_MENU_NONE);
+	CHECK(lw_menu_input(&m, LW_NAV_RIGHT, t += 16) == LW_MENU_SLOT && m.slot == 0);
+	CHECK(lw_menu_input(&m, 0, t += 16) == LW_MENU_NONE);
+	CHECK(lw_menu_input(&m, LW_NAV_RIGHT, t += 16) == LW_MENU_SLOT && m.slot == 1);
+	/* Held: repeats, as up and down do. */
+	CHECK(lw_menu_input(&m, LW_NAV_RIGHT, t += LW_NAV_REPEAT_DELAY_MS) == LW_MENU_SLOT &&
+	      m.slot == 2);
+	CHECK(lw_menu_input(&m, 0, t += 16) == LW_MENU_NONE);
+	CHECK(lw_menu_input(&m, LW_NAV_DOWN, t += 16) == LW_MENU_MOVED &&
+	      m.selected == LW_MENU_LOAD_STATE);
+	CHECK(lw_menu_input(&m, 0, t += 16) == LW_MENU_NONE);
+	CHECK(lw_menu_input(&m, LW_NAV_RIGHT, t += 16) == LW_MENU_SLOT && m.slot == 3);
+	CHECK(lw_menu_input(&m, 0, t += 16) == LW_MENU_NONE);
+	CHECK(lw_menu_input(&m, LW_NAV_DOWN, t += 16) == LW_MENU_MOVED);
+	CHECK(lw_menu_input(&m, 0, t += 16) == LW_MENU_NONE);
+	CHECK(lw_menu_input(&m, LW_NAV_RIGHT, t += 16) == LW_MENU_NONE && m.slot == 3);
+	CHECK(lw_menu_input(&m, 0, t += 16) == LW_MENU_NONE);
+
+	/* A picture of its own: a frame with a border and a diagonal, so a
+	 * wrong scale or shape shows in the reference. */
+	for (y = 0; y < 144; y++)
+		for (x = 0; x < 160; x++)
+			picture[y * 160 + x] = x == 0 || y == 0 || x == 159 || y == 143 ? 0xFFFCFCFCu
+			                     : x == y                                   ? 0xFFE45C10u
+			                     : ((x / 16 + y / 16) & 1)                  ? 0xFF306230u
+			                                                                : 0xFF8BAC0Fu;
+	memset(&v, 0, sizeof v);
+	v.used = true;
+	v.picture = picture;
+	v.width = 160;
+	v.height = 144;
+	v.aspect = 10.0f / 9.0f; /* the Game Boy's shape on screen */
+	snprintf(v.date, sizeof v.date, "Saved 8 Dec 2026 14:32");
+	lw_menu_set_slots(&m, 10, 2);
+	m.selected = LW_MENU_SAVE_STATE;
+	lw_menu_slot_shown(&m, &v);
+	lw_menu_set_message(&m, "Saved to slot 3", LW_UI_GOLD);
+	reference(refs, out, update, "menu-slot-640x480.ppm", &m, 640, 480, "21:58");
+	safe_area(&m, 640, 480, 1);
+	safe_area(&m, 640, 528, 1);
+	safe_area(&m, 1280, 960, 2);
+	/* The picture's shape: 10:9 in the box, as tall as fits (198 rows),
+	 * 220 wide, centred on the box (360 + 120 = 480). */
+	lw_menu_set_message(&m, "", 0);
+	lw_menu_draw(&m, pix, 640, 640, 480, NULL);
+	CHECK(pix[(120 + 6) * 640 + 480 - 110] == 0xFFFCFCFCu);    /* its top-left corner */
+	CHECK(pix[(120 + 6) * 640 + 480 + 109] == 0xFFFCFCFCu);    /* its top-right corner */
+	CHECK(pix[(120 + 6) * 640 + 480 - 111] == LW_UI_BOX_BG); /* just outside it */
+	CHECK(pix[(120 + 6 + 198) * 640 + 480] == LW_UI_BOX_BG);  /* just below it */
+	/* The dots: the third lit. */
+	CHECK(pix[346 * 640 + 480 + (2 * 2 - 9) * 8] == LW_UI_ACCENT);
+	CHECK(pix[346 * 640 + 480 + (2 * 3 - 9) * 8] == 0xFF666666u);
+	/* An empty slot. */
+	memset(&v, 0, sizeof v);
+	lw_menu_set_slots(&m, 10, 9);
+	m.selected = LW_MENU_LOAD_STATE;
+	lw_menu_slot_shown(&m, &v);
+	lw_menu_set_message(&m, "Slot 10 is empty", LW_UI_ACCENT);
+	reference(refs, out, update, "menu-slot-empty-640x480.ppm", &m, 640, 480, NULL);
+}
+
 int main(int argc, char **argv)
 {
 	struct lw_nav n;
@@ -476,7 +561,13 @@ int main(int argc, char **argv)
 	CHECK(lw_menu_input(&m, 0, 33) == LW_MENU_NONE);
 	CHECK(lw_menu_input(&m, LW_NAV_UP, 50) == LW_MENU_NONE && m.selected == LW_MENU_RESUME);
 	CHECK(lw_menu_input(&m, 0, 66) == LW_MENU_NONE);
-	CHECK(lw_menu_input(&m, LW_NAV_DOWN, 83) == LW_MENU_MOVED && m.selected == LW_MENU_ACHIEVEMENTS);
+	CHECK(lw_menu_input(&m, LW_NAV_DOWN, 83) == LW_MENU_MOVED && m.selected == LW_MENU_SAVE_STATE);
+	CHECK(lw_menu_input(&m, 0, 85) == LW_MENU_NONE);
+	CHECK(lw_menu_input(&m, LW_NAV_RIGHT, 87) == LW_MENU_NONE); /* no slots set: nothing */
+	CHECK(lw_menu_input(&m, 0, 89) == LW_MENU_NONE);
+	CHECK(lw_menu_input(&m, LW_NAV_DOWN, 91) == LW_MENU_MOVED && m.selected == LW_MENU_LOAD_STATE);
+	CHECK(lw_menu_input(&m, 0, 93) == LW_MENU_NONE);
+	CHECK(lw_menu_input(&m, LW_NAV_DOWN, 95) == LW_MENU_MOVED && m.selected == LW_MENU_ACHIEVEMENTS);
 	CHECK(lw_menu_input(&m, 0, 100) == LW_MENU_NONE);
 	CHECK(lw_menu_input(&m, LW_NAV_DOWN, 116) == LW_MENU_MOVED && m.selected == LW_MENU_RESET);
 	CHECK(lw_menu_input(&m, 0, 133) == LW_MENU_NONE);
@@ -516,8 +607,9 @@ int main(int argc, char **argv)
 	/* The selection is the accent pill, on its row only. */
 	m.selected = LW_MENU_RESET;
 	lw_menu_draw(&m, pix, 640, 640, 480, NULL);
-	CHECK(pix[(80 + 2 * 44 + 20) * 640 + 40 + 125] == 0xFFE45C10u);
+	CHECK(pix[(80 + 4 * 44 + 20) * 640 + 40 + 125] == 0xFFE45C10u);
 	CHECK(pix[(80 + 20) * 640 + 40 + 125] == 0xB8000000u);
+	slot_tests(argv[1], argv[2], update);
 	keyboard_tests(argv[1], argv[2], update);
 	account_tests(argv[1], argv[2], update);
 	/* Negative control: the comparison can fail. */
