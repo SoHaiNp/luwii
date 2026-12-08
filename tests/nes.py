@@ -11,7 +11,10 @@ On Linux (make test, CORE_TESTS of cores/fceumm.mk):
     controls: the reference one tile off, and with one cell changed, must
     each be caught;
   - picture-sdl2: the same through the SDL2 program's window (SDL's dummy
-    drivers), found and scaled down as tests/acid2.py does;
+    drivers): a 4x window is 1170x896, the picture at FCEUmm's 8:7 (#106:
+    its height 4x, its width 1.306 times it), every NES pixel one colour
+    wherever it fills a whole window pixel; found at the width before #106
+    (square pixels) it must fail;
   - battery: each run with --save-dir adds one to the counter (the save
     RAM is loaded and written); without --save-dir nothing is written; the
     SDL2 program writes next to the ROM;
@@ -28,7 +31,9 @@ On Linux (make test, CORE_TESTS of cores/fceumm.mk):
 
 In Dolphin (--dol, make test-dolphin CORE=fceumm): the Wii program runs the
 ROM twice from the card, then the same ROM in a zip: the framebuffer's
-picture against the reference (as above), the counter 1, 2, 3 in
+picture against the reference (as above), at 8:7 on the Wii's pixels
+(640x448 at (0,16), the log's 'picture:' line saying so; not at the width
+before #106), the counter 1, 2, 3 in
 luwii/saves (the writer thread; the zip shares the loose game's save), the
 same last frame each time, and every run ends by itself.
 
@@ -41,6 +46,7 @@ Python standard library only.
 """
 import argparse
 import hashlib
+import math
 import os
 import re
 import shutil
@@ -177,6 +183,33 @@ def case_picture(runner, sdl2, out):
                         f"off, and with one cell changed, caught")
 
 
+def nes_aspect(w, h):
+    """FCEUmm's ratio at its default "8:7 PAR" (its NES_8_7_PAR): the
+    picture's width over its height on a TV, 1.306 for 256x224."""
+    return w * (8 / 7) / h
+
+
+WII_PIXEL = 10 / 11  # a Wii pixel's width over its height on a 4:3 TV (480i, #106)
+
+
+def shaped_problems(screen, w, h, pixel_aspect):
+    """The picture found at the core's shape (#106) and checked; then the
+    negative control: found as before #106 (square pixels at a whole
+    scale), it must not pass."""
+    try:
+        game = acid2.shrink(acid2.find_shaped(screen, w, h, nes_aspect(w, h), pixel_aspect), w, h)
+    except ValueError as e:
+        return [str(e)]
+    problems = picture_problems(game)
+    try:
+        old = acid2.shrink(acid2.find_shaped(screen, w, h, w / h, 1.0), w, h)
+        if not picture_problems(old):
+            problems.append("negative control: the picture also passed at the width before #106")
+    except ValueError:
+        pass
+    return problems
+
+
 def case_picture_sdl2(runner, sdl2, out):
     if not sdl2:
         return "skipped (no --sdl2)"
@@ -193,12 +226,15 @@ def case_picture_sdl2(runner, sdl2, out):
     if not m:
         return ["no 'loaded' line with the picture's size"]
     w, h = int(m.group(1)), int(m.group(2))
-    try:
-        picture, scale = acid2.find_picture(window, w, h)
-    except ValueError as e:
-        return [f"window: {e}"]
-    problems = picture_problems(acid2.downscale(picture, scale))
-    return problems or f"window {len(window[0])}x{len(window)}, a {scale}x picture as drawn"
+    ww, wh = len(window[0]), len(window)
+    want_w = math.floor(4 * h * nes_aspect(w, h) + 0.5)
+    if (ww, wh) != (want_w, 4 * h):  # the default --scale 4: 1170x896
+        return [f"window {ww}x{wh}: a 4x NES window is {want_w}x{4 * h} (its height 4x, "
+                "its width 8:7)"]
+    problems = ["window: " + p for p in shaped_problems(window, w, h, 1.0)]
+    x0, y0, pw, ph, _ = acid2.picture_rect(w, h, nes_aspect(w, h), ww, wh)
+    return problems or (f"window {ww}x{wh}, the picture {pw}x{ph} at 8:7 as drawn; at the width "
+                        "before #106 it fails")
 
 
 # --- the battery save ----------------------------------------------------
@@ -472,16 +508,18 @@ def run_dolphin_cases(opts):
             if not m:
                 problems.append("no 'loaded' line with the picture's size")
                 continue
-            try:
-                picture, scale = acid2.find_picture(efb, int(m.group(1)), int(m.group(2)))
-            except ValueError as e:
-                problems.append(f"framebuffer: {e}")
-                continue
-            problems += ["framebuffer: " + p for p in picture_problems(acid2.downscale(picture, scale))]
+            w, h = int(m.group(1)), int(m.group(2))
+            problems += ["framebuffer: " + p for p in shaped_problems(efb, w, h, WII_PIXEL)]
+            x0, y0, pw, ph, _ = acid2.picture_rect(w, h, nes_aspect(w, h), len(efb[0]), len(efb),
+                                                   WII_PIXEL)
+            want = f"-> {pw}x{ph} at ({x0},{y0}) on {len(efb[0])}x{len(efb)}"
+            if want not in log:
+                problems.append(f"no 'picture: ... {want}' line in the log")
     if not frames.get(1) or len(set(frames.values())) != 1:
         problems.append(f"the last frames differ (run: frame): {frames}")
     result = "PASS" if not problems else "FAIL"
-    print(f"{result} nes dolphin: " + ("the picture as drawn in the framebuffer; the counter 1, 2 "
+    print(f"{result} nes dolphin: " + ("the picture at 8:7 on the Wii's pixels (640x448) as drawn, not at the "
+                                       "width before #106; the counter 1, 2 "
                                        "in luwii/saves, 3 from the game in a zip, the same last "
                                        "frame; every run ended by itself"
                                        if not problems else ""))

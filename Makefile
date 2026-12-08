@@ -151,7 +151,7 @@ UNIT_TESTS := $(OUT)/test_audio_ring $(OUT)/test_log $(OUT)/test_http $(OUT)/tes
               $(OUT)/test_net_resolve $(OUT)/test_cheevos_account $(OUT)/test_log_rotate \
               $(OUT)/test_missed $(OUT)/test_dropout $(OUT)/test_health $(OUT)/test_battery \
               $(OUT)/test_settings $(OUT)/test_zip $(OUT)/test_extensions \
-              $(OUT)/test_bench
+              $(OUT)/test_bench $(OUT)/test_picture
 
 # Files of ours that tools/build-core.sh copies over the core's own (see
 # cores/overrides/), and the submodule's checked-out commit: the core is
@@ -207,6 +207,9 @@ $(OUT)/test_menu: $(OUT)/obj/tests/unit/test_menu.o $(OUT)/obj/src/core/menu.o \
   $(OUT)/obj/src/core/nav.o $(OUT)/obj/src/core/test_keys.o $(OUT)/obj/src/core/osd.o \
   $(OUT)/obj/src/core/font_8x16.o
 	$(CC) $(LINK_FLAGS) -o $@ $^
+
+$(OUT)/test_picture: $(OUT)/obj/tests/unit/test_picture.o $(OUT)/obj/src/core/picture.o
+	$(CC) $(LINK_FLAGS) -o $@ $^ -lm
 
 $(OUT)/test_pace: $(OUT)/obj/tests/unit/test_pace.o $(OUT)/obj/src/core/pace.o
 	$(CC) $(LINK_FLAGS) -o $@ $^ -lm

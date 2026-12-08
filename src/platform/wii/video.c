@@ -1,9 +1,31 @@
 /* Video on the Wii: the core's frame becomes a GX texture (4x4 tiles, see
- * tile.h), drawn as one rectangle at a whole multiple of its size (every
- * Game Boy pixel the same block of screen pixels, nearest-neighbour), centred
- * on black, into the GPU's framebuffer (EFB, 640x480 or so); each refresh
- * the EFB is copied to one of two TV framebuffers (XFB), which the video
- * interface (VI) shows from the next vertical blank on.
+ * tile.h), drawn into the GPU's framebuffer (EFB, 640x480 or so), centred on
+ * black; each refresh the EFB is copied to one of two TV framebuffers (XFB),
+ * which the video interface (VI) shows from the next vertical blank on.
+ *
+ * The picture's place and width are core/picture.h's (#106): the core's
+ * aspect ratio, on the Wii's pixels (10/11 as wide as tall on a 4:3 TV), so
+ * the NES's 256x224 at 8:7 becomes 640x448 and the Game Boy's 160x144
+ * 528x432. The height is a whole multiple of the frame's; the width often
+ * is not (2.5 Wii pixels per NES pixel, 3.3 per Game Boy pixel). Three ways
+ * to fill those columns (lw_wii_video_set_scaler, --test-scaler). On a real
+ * CRT over AV the three were hard to tell apart; the maintainer chose
+ * nearest, as BizHawk and Mesen default to; the other two wait for the
+ * settings screen (#36):
+ *   - nearest (the default): one rectangle, each column the nearest game
+ *     pixel's; columns of uneven width (2, 3, 2, 3... for the NES);
+ *   - linear: the texture's bilinear filter across, one rectangle per game
+ *     line, sampled at that line's centre so the filter never blends two
+ *     lines (each line a band of whole screen lines, as with nearest);
+ *   - sharp: the frame drawn first at the whole multiple that fits
+ *     (nearest: 512x224 for the NES), copied from the EFB into a texture
+ *     (no copy filter), then drawn as linear: only the columns where two
+ *     game pixels meet are blended.
+ * At the edges, the filter clamps to the texture's: exact when the frame
+ * fills the texture's width (the NES's 256, the Game Boy's 160). A
+ * narrower frame (a core's smaller geometry) is sampled from its first
+ * column's centre to its last's instead, so that nothing beyond it bleeds
+ * in (half a game pixel lost at each side).
  *
  * The copy applies the mode's vertical filter: on 480i this is the console's
  * "deflicker", which softens one-line details that would flicker on a CRT.
@@ -35,6 +57,7 @@
 #include "core/health.h"
 #include "core/log.h"
 #include "core/osd.h"
+#include "core/picture.h"
 #include "platform/wii/tile.h"
 
 #define MOD "gx"
@@ -51,8 +74,24 @@ static size_t tex_bytes;
 static unsigned tex_w, tex_h;
 static enum lw_pixel_format tex_format;
 static GXTexObj tex_obj;
-static unsigned frame_w, frame_h, scale;
+static unsigned frame_w, frame_h;
 static bool bad_frame_logged;
+
+/* The picture's place (core/picture.h), for frame_w x frame_h at the
+ * core's aspect: worked out again when either changes. */
+enum scaler { SCALER_NEAREST, SCALER_LINEAR, SCALER_SHARP };
+static const char *const scaler_names[] = { "nearest", "linear", "sharp" };
+static enum scaler scaler;
+static struct lw_picture pic;
+static unsigned pic_frame_w, pic_frame_h;
+static float pic_aspect;
+
+/* The sharp scaler's texture: the frame at its whole multiple, copied
+ * from the EFB (fbWidth x the core's largest height, RGBA8). */
+static void *sharp_tex;
+static size_t sharp_bytes;
+static unsigned sharp_tex_h;
+static GXTexObj sharp_obj;
 static volatile u32 retraces; /* counted by the VI interrupt */
 static u32 last_retrace;
 
@@ -94,6 +133,25 @@ static bool is_pal50(void)
 	unsigned standard = rmode->viTVMode >> 2;
 
 	return standard == VI_PAL || standard == VI_DEBUG_PAL;
+}
+
+/* One EFB pixel's width over its height on the TV, for this mode. */
+static double pixel_aspect(void)
+{
+	return lw_picture_pixel_aspect(is_pal50(), rmode->fbWidth, rmode->viWidth,
+	                               rmode->efbHeight, rmode->viHeight);
+}
+
+bool lw_wii_video_set_scaler(const char *name)
+{
+	unsigned i;
+
+	for (i = 0; i < sizeof scaler_names / sizeof scaler_names[0]; i++)
+		if (strcmp(name, scaler_names[i]) == 0) {
+			scaler = (enum scaler)i;
+			return true;
+		}
+	return false;
 }
 
 bool lw_wii_video_init(void)
@@ -288,7 +346,29 @@ bool lw_wii_video_start(const struct lw_av_info *av, enum lw_pixel_format format
 		return false;
 	GX_InitTexObj(&tex_obj, tex, (u16)tex_w, (u16)tex_h, gx_format(format), GX_CLAMP,
 	              GX_CLAMP, GX_FALSE);
-	GX_InitTexObjLOD(&tex_obj, GX_NEAR, GX_NEAR, 0, 0, 0, GX_FALSE, GX_FALSE, GX_ANISO_1);
+	/* Linear only for the linear scaler: sharp's first pass is nearest. */
+	if (scaler == SCALER_LINEAR)
+		GX_InitTexObjLOD(&tex_obj, GX_LINEAR, GX_LINEAR, 0, 0, 0, GX_FALSE, GX_FALSE,
+		                 GX_ANISO_1);
+	else
+		GX_InitTexObjLOD(&tex_obj, GX_NEAR, GX_NEAR, 0, 0, 0, GX_FALSE, GX_FALSE,
+		                 GX_ANISO_1);
+	if (scaler == SCALER_SHARP) {
+		unsigned w;
+
+		/* Even sizes for the EFB copy; the GPU writes it, the CPU never:
+		 * flushed once so that no dirty cache line lands on it later. */
+		lw_tile_size(rmode->fbWidth, (av->max_height + 1) & ~1u, LW_PIXEL_XRGB8888, &w,
+		             &sharp_tex_h, &sharp_bytes);
+		sharp_tex = memalign(32, sharp_bytes);
+		if (!sharp_tex) {
+			LW_LOGE(MOD, "out of memory for the sharp scaler (%lu bytes)",
+			        (unsigned long)sharp_bytes);
+			return false;
+		}
+		memset(sharp_tex, 0, sharp_bytes);
+		DCFlushRange(sharp_tex, sharp_bytes);
+	}
 
 	/* The notes' buffer and texture, once, for the largest note on this
 	 * screen. Without them the game still runs, without notes. */
@@ -392,11 +472,116 @@ static void draw_box(GXTexObj *obj, const struct lw_osd_box *box, unsigned tw, u
 	GX_SetBlendMode(GX_BM_NONE, GX_BL_ONE, GX_BL_ZERO, GX_LO_CLEAR);
 }
 
+/* One rectangle of the texture per game line, each sampled at its line's
+ * centre: a filtered texture blends across, never between two lines. The
+ * columns: the whole texture when src_w fills it (the filter clamps at its
+ * edges), else the first texel's centre to the last's. */
+static void draw_lines(GXTexObj *obj, unsigned src_w, unsigned src_h, unsigned tw, unsigned th,
+                       s16 x0, s16 y0, s16 x1, unsigned rows)
+{
+	f32 u0 = 0, u1 = 1;
+	unsigned r;
+
+	if (src_w < tw) {
+		u0 = 0.5f / (f32)tw;
+		u1 = ((f32)src_w - 0.5f) / (f32)tw;
+	}
+
+	GX_LoadTexObj(obj, GX_TEXMAP0);
+	GX_Begin(GX_QUADS, GX_VTXFMT0, (u16)(4 * src_h));
+	for (r = 0; r < src_h; r++) {
+		s16 top = (s16)(y0 + (int)(r * rows)), bottom = (s16)(top + (int)rows);
+		f32 v = ((f32)r + 0.5f) / (f32)th;
+
+		GX_Position2s16(x0, top);
+		GX_TexCoord2f32(u0, v);
+		GX_Position2s16(x1, top);
+		GX_TexCoord2f32(u1, v);
+		GX_Position2s16(x1, bottom);
+		GX_TexCoord2f32(u1, v);
+		GX_Position2s16(x0, bottom);
+		GX_TexCoord2f32(u0, v);
+	}
+	GX_End();
+}
+
+/* One rectangle, the whole frame (nearest). */
+static void draw_quad(GXTexObj *obj, s16 x0, s16 y0, s16 x1, s16 y1, f32 u, f32 v)
+{
+	GX_LoadTexObj(obj, GX_TEXMAP0);
+	GX_Begin(GX_QUADS, GX_VTXFMT0, 4);
+	GX_Position2s16(x0, y0);
+	GX_TexCoord2f32(0, 0);
+	GX_Position2s16(x1, y0);
+	GX_TexCoord2f32(u, 0);
+	GX_Position2s16(x1, y1);
+	GX_TexCoord2f32(u, v);
+	GX_Position2s16(x0, y1);
+	GX_TexCoord2f32(0, v);
+	GX_End();
+}
+
+/* The picture's place, again when the frame's size or the core's aspect
+ * changed (RETRO_ENVIRONMENT_SET_GEOMETRY, a core option): one log line
+ * each time. */
+static void place_picture(void)
+{
+	struct lw_av_info av;
+
+	lw_frontend_av_info(&av);
+	if (!(av.aspect_ratio > 0))
+		av.aspect_ratio = 0; /* none, or NaN (which never compares equal) */
+	if (frame_w == pic_frame_w && frame_h == pic_frame_h && av.aspect_ratio == pic_aspect)
+		return;
+	pic_frame_w = frame_w;
+	pic_frame_h = frame_h;
+	pic_aspect = av.aspect_ratio;
+	(void)lw_picture_place(frame_w, frame_h, av.aspect_ratio, rmode->fbWidth, rmode->efbHeight,
+	                 pixel_aspect(), &pic);
+	LW_LOGI(MOD, "picture: %ux%u at aspect %.4f -> %dx%d at (%d,%d) on %ux%u (pixel %.4f), "
+	             "%u lines per line, %.1f%% of its width, %s",
+	        frame_w, frame_h, (double)av.aspect_ratio, pic.w, pic.h, pic.x, pic.y,
+	        (unsigned)rmode->fbWidth, (unsigned)rmode->efbHeight, pixel_aspect(), pic.rows,
+	        pic.shape * 100, scaler_names[scaler]);
+}
+
+/* The sharp scaler's first pass: the frame at its whole multiple across
+ * and one line per line, nearest, at the EFB's top left; copied into
+ * sharp_tex without the copy's filter (the deflicker would blend its
+ * lines), the EFB there cleared again by the copy. */
+static bool draw_sharp_first(unsigned *w, unsigned *h)
+{
+	unsigned cw = frame_w * pic.whole, ch = frame_h;
+	unsigned tw, th;
+	size_t bytes;
+
+	cw = (cw + 1) & ~1u;
+	ch = (ch + 1) & ~1u;
+	lw_tile_size(cw, ch, LW_PIXEL_XRGB8888, &tw, &th, &bytes);
+	if (!sharp_tex || cw > rmode->fbWidth || ch > rmode->efbHeight || bytes > sharp_bytes)
+		return false;
+	draw_quad(&tex_obj, 0, 0, (s16)(frame_w * pic.whole), (s16)frame_h,
+	          (f32)frame_w / (f32)tex_w, (f32)frame_h / (f32)tex_h);
+	GX_SetCopyFilter(GX_FALSE, NULL, GX_FALSE, NULL);
+	GX_SetTexCopySrc(0, 0, (u16)cw, (u16)ch);
+	GX_SetTexCopyDst((u16)cw, (u16)ch, GX_TF_RGBA8, GX_FALSE);
+	GX_CopyTex(sharp_tex, GX_TRUE);
+	GX_PixModeSync();
+	GX_SetCopyFilter(rmode->aa, rmode->sample_pattern, GX_TRUE, rmode->vfilter);
+	GX_InitTexObj(&sharp_obj, sharp_tex, (u16)cw, (u16)ch, GX_TF_RGBA8, GX_CLAMP, GX_CLAMP,
+	              GX_FALSE);
+	GX_InitTexObjLOD(&sharp_obj, GX_LINEAR, GX_LINEAR, 0, 0, 0, GX_FALSE, GX_FALSE,
+	                 GX_ANISO_1);
+	GX_InvalidateTexAll();
+	*w = cw;
+	*h = ch;
+	return true;
+}
+
 void lw_wii_video_draw(void)
 {
-	unsigned sx, sy;
 	s16 x0, y0, x1, y1;
-	f32 u, v;
+	unsigned sw, sh;
 
 	if (!frame_w) {
 		GX_InvalidateTexAll();
@@ -409,30 +594,20 @@ void lw_wii_video_draw(void)
 		GX_DrawDone();
 		return;
 	}
-	sx = rmode->fbWidth / frame_w;
-	sy = rmode->efbHeight / frame_h;
-	scale = sx < sy ? sx : sy;
-	if (scale == 0)
-		scale = 1; /* larger than the screen: cut, never seen with the Game Boy */
-	x0 = (s16)(((int)rmode->fbWidth - (int)(frame_w * scale)) / 2);
-	y0 = (s16)(((int)rmode->efbHeight - (int)(frame_h * scale)) / 2);
-	x1 = (s16)(x0 + (int)(frame_w * scale));
-	y1 = (s16)(y0 + (int)(frame_h * scale));
-	u = (f32)frame_w / (f32)tex_w;
-	v = (f32)frame_h / (f32)tex_h;
+	place_picture();
+	x0 = (s16)pic.x;
+	y0 = (s16)pic.y;
+	x1 = (s16)(pic.x + pic.w);
+	y1 = (s16)(pic.y + pic.h);
 
 	GX_InvalidateTexAll();
-	GX_LoadTexObj(&tex_obj, GX_TEXMAP0);
-	GX_Begin(GX_QUADS, GX_VTXFMT0, 4);
-	GX_Position2s16(x0, y0);
-	GX_TexCoord2f32(0, 0);
-	GX_Position2s16(x1, y0);
-	GX_TexCoord2f32(u, 0);
-	GX_Position2s16(x1, y1);
-	GX_TexCoord2f32(u, v);
-	GX_Position2s16(x0, y1);
-	GX_TexCoord2f32(0, v);
-	GX_End();
+	if (scaler == SCALER_LINEAR)
+		draw_lines(&tex_obj, frame_w, frame_h, tex_w, tex_h, x0, y0, x1, pic.rows);
+	else if (scaler == SCALER_SHARP && draw_sharp_first(&sw, &sh))
+		draw_lines(&sharp_obj, frame_w * pic.whole, frame_h, sw, sh, x0, y0, x1, pic.rows);
+	else
+		draw_quad(&tex_obj, x0, y0, x1, y1, (f32)frame_w / (f32)tex_w,
+		          (f32)frame_h / (f32)tex_h);
 	if (screen_ready) /* the HOME menu, its alpha dimming the game */
 		draw_box(&screen_obj, &screen_box, screen_tex_w, screen_tex_h);
 	else if (osd_ready && lw_osd_showing()) /* not over the menu: it waits (lw_osd_pause) */
@@ -493,15 +668,13 @@ void lw_wii_video_end_game(void)
 	tex_bytes = 0;
 	tex_w = tex_h = 0;
 	frame_w = frame_h = 0;
-	scale = 0;
+	pic_frame_w = pic_frame_h = 0;
+	free(sharp_tex);
+	sharp_tex = NULL;
+	sharp_bytes = 0;
 	bad_frame_logged = false;
 	osd_ready = false;
 	panel_ready = false;
-}
-
-unsigned lw_wii_video_scale(void)
-{
-	return frame_w ? scale : 0;
 }
 
 bool lw_wii_video_screenshot(const char *path)

@@ -73,8 +73,13 @@ unsigned lw_wii_video_show(void);
  * copy) waits for a blank and restarts the count from it. */
 void lw_wii_video_copy(void);
 unsigned lw_wii_video_wait(void);
-/* The scale the picture was drawn at (0 before the first frame). */
-unsigned lw_wii_video_scale(void);
+/* How the picture is drawn when its width is not a whole multiple of the
+ * frame's (#106; see video.c): "nearest" (the default: columns of uneven
+ * width), "linear" (a horizontal filter) or "sharp" (a whole multiple
+ * first, then the filter for the rest). Until the settings screen (#36),
+ * through --test-scaler; call before lw_wii_video_start. False for another
+ * name. */
+bool lw_wii_video_set_scaler(const char *name);
 /* Shows text on the screen (libogc's console), for an error the player
  * must see; printf then writes there. GX stays as it is (idle: every pass
  * ends with GX_DrawDone), so the list or a game can draw again after it

@@ -14,7 +14,7 @@ build/linux/luwii-sdl2-gambatte roms/<game>.gb
 
 | Option | |
 |---|---|
-| `--scale N` | the window, in whole multiples of the picture (1 to 10, default 4; the window can be resized) |
+| `--scale N` | the window's height, in whole multiples of the game's (1 to 10, default 4; its width follows the core's aspect ratio; the window can be resized) |
 | `--fullscreen` | start in full screen (F11 toggles) |
 | `--save-dir DIR` | battery saves there (default: next to the ROM) |
 | `--system-dir DIR` | the BIOS folder (default: none) |
@@ -34,7 +34,7 @@ build/linux/luwii-sdl2-gambatte roms/<game>.gb
 These are RetroArch's default keys (plus Backspace as a second Select), by physical position: the same on US and ABNT2 keyboards. The first game controller found also works, mapped by button position on every pad, Nintendo layouts included: bottom button = B, right = A.
 
 **Pacing.**
-- The picture is scaled by whole multiples only, so pixels stay square and sharp.
+- The picture keeps the shape the core gives (#106): its height a whole multiple of the game's, its width the core's aspect ratio. The Game Boy's square pixels stay whole blocks; the NES's 8:7 pixels are 1.14 times as wide as tall, so their columns are of uneven width (nearest-neighbour, no filter).
 - The emulation follows the audio clock: it waits whenever more than the latency target of sound is queued. A timer at 105% of the game's frame rate keeps it from running fast when the core makes little sound.
 - If the audio device stops taking sound for 250 ms, playback restarts; after three such stalls the sound is turned off. With `--no-audio`, or without a usable audio device, the timer alone paces the game.
 - There is no vsync for now, so an occasional torn frame is possible.
@@ -154,7 +154,7 @@ It starts on with `--overlay`, and is turned on or off in game by holding L + R 
 
 **Folders.** `luwii/system/` is the core's BIOS folder; `luwii/saves/` holds the battery saves.
 
-**The picture** is a whole multiple of the game's size (3x on 640x480), centred, in the console's own video mode (480i, 480p or PAL, from the Wii's settings).
+**The picture** keeps the shape the core gives (#106), centred, in the console's own video mode (480i, 480p or PAL, from the Wii's settings). Its height is a whole multiple of the game's; its width follows the core's aspect ratio on the Wii's pixels, which are not square: the Wii sends 858 pixels a line (13.5 MHz in 480i, 27 MHz in 480p), 10/11 as wide as tall on a 4:3 TV. So the Game Boy is 528x432 on 640x480 (3.3 Wii pixels per Game Boy pixel) and the NES at 8:7 640x448 (its real shape needs 644: cut to 640, 0.6% narrower). The log's `picture:` line gives the numbers. Where the width is not a whole multiple, each column is the nearest game pixel's; `--test-scaler linear` or `sharp` draws it with a horizontal filter instead. Nearest is the default, chosen on a real CRT over AV, where the three are hard to tell apart (#106); the filters wait for the settings screen (#36).
 - **Speed:** the game runs one frame per TV refresh, with the sound following it: on 60 Hz, a Game Boy game runs 0.35% faster than the real one, a NES game 0.27% slower (60.10 frames a second asked, 59.94 given), which nobody notices. On a 50 Hz TV it keeps its own speed, and some frames are not shown.
 - **Sound:** if it runs dry (a slow moment), it pauses for about 62 ms to refill rather than crackle.
 - **Known limits (#51):**
