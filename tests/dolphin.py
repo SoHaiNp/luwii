@@ -1615,11 +1615,61 @@ def run_zip_game(dol, outdir):
         if len(efb) != len(ref) or off:
             problems.append(f"the zipped game differs from the dmg-acid2 case's framebuffer "
                             f"({len(off)} pixels; first {off[:1]})")
+    problems += zip_index_problems(dol, base, outdir, log)
     return problems or ("zips without a Game Boy game (a NES one, a readme) left out of the list "
                         "(#114); a damaged zip, kept and picked, says so on the error screen; "
                         "the HOME that closes it, still held, does not leave the list, which "
                         "comes back on the last game loaded; dmg-acid2.zip, shown in the list, "
-                        "runs with the dmg-acid2 case's framebuffer and is remembered")
+                        "runs with the dmg-acid2 case's framebuffer and is remembered; "
+                        "luwii/cache/zips.txt keeps what each zip holds: the list shown again "
+                        "opens no zip; the next run loads it and lists the zip changed")
+
+
+ZIP_INDEX = "cache/zips.txt"
+
+
+def zip_index_problems(dol, base, outdir, log):
+    """#114: what each zip holds is kept in luwii/cache/zips.txt. The first
+    list reads the 4 zips and writes it; the list shown again in the same
+    run opens none. A second run loads the file and, Readme.zip having got
+    a Game Boy game, lists it. (Dolphin builds its card image anew at each
+    run, every file with that moment's time, so the second run reads every
+    zip again: that a zip the same size and time is not read again across
+    runs is test_zip_index's, and the real Wii's log.)"""
+    problems = []
+    for line in ("zips: 0 known, 4 read", "zips: 4 known, 0 read"):
+        if line not in log:
+            problems.append(f"no '{line}' line (the index of the zips)")
+    path = os.path.join(base, ZIP_INDEX)
+    if not os.path.isfile(path):
+        return problems + [f"{ZIP_INDEX} was not written"]
+    lines = open(path).read().splitlines()
+    want = {"Another console.zip": "- nes", "Readme.zip": "- txt", "Broken.zip": "? -",
+            "dmg-acid2.zip": "- txt|gb"}
+    for name, kinds in want.items():
+        if not any(l.endswith(" " + name) and l.split(" ", 4)[2:4] == kinds.split() for l in lines):
+            problems.append(f"{ZIP_INDEX} has no '{kinds} {name}' line: {lines}")
+    if lines[:1] != ["luwii zip index 1"] or len(lines) != 5:
+        problems.append(f"{ZIP_INDEX} is not a header and 4 zips: {lines}")
+    with zipfile.ZipFile(os.path.join(base, "roms", "Readme.zip"), "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("readme.txt", "Now with a game.\n")
+        z.write(os.path.join(acid2.ROMS, "dmg-acid2", "dmg-acid2.gb"), "Readme game.gb")
+    with open(os.path.join(base, "args.txt"), "w") as f:
+        f.write(f"--frames {LIST_SHOT_FRAMES} --test-list a --no-achievements\n")
+    proc, again = run_dolphin(dol)
+    with open(os.path.join(outdir, "zip-game-2.log"), "w") as f:
+        f.write(again)
+    if proc.returncode != 0 or "timed out" in proc.stderr:
+        return problems + [f"second run: run-dolphin.sh failed ({proc.returncode}) or did not exit"]
+    for line in (f"sd:/luwii/{ZIP_INDEX}: 4 zips", "game list: 4 games",
+                 "1 zip left out: no game for this core inside"):
+        if line not in again:
+            problems.append(f"second run: no '{line}' line")
+    if not any(l.endswith(" Readme.zip") and l.split(" ", 4)[3] == "txt|gb"
+               for l in open(path).read().splitlines()):
+        problems.append(f"second run: {ZIP_INDEX} does not say Readme.zip now holds a game")
+    problems += ["second run: " + p for p in exit_problems(again, f"--frames {LIST_SHOT_FRAMES} done")]
+    return problems
 
 
 def menu_shot_problems(shot, game, ref):

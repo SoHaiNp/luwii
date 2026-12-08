@@ -74,13 +74,30 @@ bool lw_zip_is_zip_name(const char *path);
 enum lw_zip_result lw_zip_find_game(const struct lw_zip_source *src, const char *extensions,
                                     size_t max_size, struct lw_zip_game *out);
 
+/* What a zip holds, by kind (#114): the extensions of its files (those
+ * lw_zip_find_game could pick for some core: not folders, hidden files or
+ * __MACOSX/), so that one answer serves every core. */
+#define LW_ZIP_KINDS_MAX 47
+struct lw_zip_kinds {
+	char exts[LW_ZIP_KINDS_MAX + 1]; /* lower case, '|' between: "nes", "gb|txt", "" */
+	bool unknown; /* a name too long to read, or more kinds than fit: may be a game */
+};
+
+/* Reads only the end record and the central directory, nothing
+ * decompressed. LW_ZIP_OK with out filled, or why the directory could not
+ * be read. Logs at debug level only: a list of hundreds of zips stays
+ * quiet. */
+enum lw_zip_result lw_zip_kinds(const struct lw_zip_source *src, struct lw_zip_kinds *out);
+
+/* Whether k holds a file with one of extensions (case ignored). */
+bool lw_zip_kinds_have(const struct lw_zip_kinds *k, const char *extensions);
+
 /* Whether the zip holds a file with one of extensions, as
  * lw_zip_find_game would pick: reads only the end record and the central
  * directory, nothing decompressed (for the game list, #114). LW_ZIP_OK,
  * LW_ZIP_NO_GAME, or why the directory could not be read (also
  * LW_ZIP_UNSUPPORTED when no game was found but a name too long to read
- * might be one). Logs at debug
- * level only: a list of hundreds of zips stays quiet. */
+ * might be one). Logs at debug level only (lw_zip_kinds). */
 enum lw_zip_result lw_zip_has_game(const struct lw_zip_source *src, const char *extensions);
 
 /* The same on an archive in memory. */

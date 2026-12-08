@@ -69,7 +69,35 @@ static bool is_game(const char *name, const char *extensions)
 	if (!*base || *base == '.' || strncmp(name, "__MACOSX/", 9) == 0)
 		return false;
 	dot = strrchr(base, '.');
-	return dot && dot != base && lw_extension_listed(dot + 1, strlen(dot + 1), extensions);
+	return dot && dot != base &&
+	       (!extensions || lw_extension_listed(dot + 1, strlen(dot + 1), extensions));
+}
+
+/* Adds name's extension to k, lower case, once. One that is not 1 to 8
+ * letters or digits is no core's: left out. */
+static void add_kind(struct lw_zip_kinds *k, const char *name)
+{
+	const char *dot = strrchr(name, '.');
+	char ext[9];
+	size_t n = 0, have = strlen(k->exts);
+	const char *p;
+
+	for (p = dot + 1; *p; p++) {
+		if (n == sizeof ext - 1 || !((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') ||
+		                             (*p >= '0' && *p <= '9')))
+			return;
+		ext[n++] = (char)(*p >= 'A' && *p <= 'Z' ? *p - 'A' + 'a' : *p);
+	}
+	ext[n] = '\0';
+	if (!n || lw_extension_listed(ext, n, k->exts))
+		return;
+	if (have + (have ? 1 : 0) + n > LW_ZIP_KINDS_MAX) {
+		k->unknown = true; /* more than fit: it might hold anything */
+		return;
+	}
+	if (have)
+		k->exts[have++] = '|';
+	memcpy(k->exts + have, ext, n + 1);
 }
 
 static bool read_at(const struct lw_zip_source *src, size_t offset, void *buf, size_t n)
@@ -167,7 +195,7 @@ static enum lw_zip_result find_directory(const struct lw_zip_source *src, size_t
 /* The first game in the central directory. Problems logged at level lvl
  * (as find_directory's). */
 static enum lw_zip_result find_entry(const struct lw_zip_source *src, const char *extensions,
-                                     struct entry *out, char lvl)
+                                     struct entry *out, char lvl, struct lw_zip_kinds *kinds)
 {
 	size_t dir_offset = 0, dir_size = 0, pos = 0;
 	unsigned count = 0, i, files = 0, too_long = 0;
@@ -213,6 +241,10 @@ static enum lw_zip_result find_entry(const struct lw_zip_source *src, const char
 		out->name[name_len] = '\0';
 		if (strlen(out->name) != name_len || !is_game(out->name, extensions))
 			continue;
+		if (kinds) { /* every file's kind, not the first game */
+			add_kind(kinds, out->name);
+			continue;
+		}
 		out->flags = get16(c + 8);
 		out->method = get16(c + 10);
 		out->crc = get32(c + 16);
@@ -223,6 +255,12 @@ static enum lw_zip_result find_entry(const struct lw_zip_source *src, const char
 		break;
 	}
 	out->too_long = too_long;
+	if (kinds) {
+		if (too_long)
+			kinds->unknown = true; /* a name too long to read might be a game */
+		free(dir);
+		return r == LW_ZIP_NO_GAME ? LW_ZIP_OK : r;
+	}
 	if (r == LW_ZIP_NO_GAME && too_long)
 		lw_log(MOD, lvl, "no file with an extension of %s among its %u files (%u skipped: name "
 		             "over %d bytes)", extensions, files, too_long, LW_ZIP_NAME_MAX);
@@ -309,7 +347,7 @@ enum lw_zip_result lw_zip_find_game(const struct lw_zip_source *src, const char 
 	enum lw_zip_result r;
 
 	memset(out, 0, sizeof *out);
-	if ((r = find_entry(src, extensions, &e, 'E')) != LW_ZIP_OK)
+	if ((r = find_entry(src, extensions, &e, 'E', NULL)) != LW_ZIP_OK)
 		return r;
 	if (e.flags & FLAG_ENCRYPTED) {
 		LW_LOGE(MOD, "%s is encrypted", e.name);
@@ -379,16 +417,41 @@ struct memory {
 	const unsigned char *bytes;
 };
 
-enum lw_zip_result lw_zip_has_game(const struct lw_zip_source *src, const char *extensions)
+enum lw_zip_result lw_zip_kinds(const struct lw_zip_source *src, struct lw_zip_kinds *out)
 {
 	struct entry e;
-	enum lw_zip_result r;
 
-	e.too_long = 0;
-	r = find_entry(src, extensions, &e, 'D');
+	out->exts[0] = '\0';
+	out->unknown = false;
+	return find_entry(src, NULL, &e, 'D', out);
+}
+
+bool lw_zip_kinds_have(const struct lw_zip_kinds *k, const char *extensions)
+{
+	const char *p = k->exts;
+
+	while (*p) {
+		size_t n = strcspn(p, "|");
+
+		if (lw_extension_listed(p, n, extensions))
+			return true;
+		p += n + (p[n] == '|');
+	}
+	return false;
+}
+
+enum lw_zip_result lw_zip_has_game(const struct lw_zip_source *src, const char *extensions)
+{
+	struct lw_zip_kinds k;
+	enum lw_zip_result r = lw_zip_kinds(src, &k);
+
+	if (r != LW_ZIP_OK)
+		return r;
+	if (lw_zip_kinds_have(&k, extensions))
+		return LW_ZIP_OK;
 	/* A name too long to read might be the game: not "no game", so the
 	 * zip stays listed and opening it says what is wrong. */
-	return r == LW_ZIP_NO_GAME && e.too_long ? LW_ZIP_UNSUPPORTED : r;
+	return k.unknown ? LW_ZIP_UNSUPPORTED : LW_ZIP_NO_GAME;
 }
 
 static bool memory_read(void *user, size_t offset, void *buf, size_t n)

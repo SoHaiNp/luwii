@@ -76,6 +76,7 @@
 #include "platform/wii/net.h"
 #include "libretro/libretro.h"
 
+#define FAT_CACHE_PAGES 64
 #define MOD "wii"
 #define MAX_FRAMES 10000000ul
 #define MAX_WORDS 64
@@ -1471,7 +1472,11 @@ int main(int argc, char **argv)
 
 	if (!video_ok)
 		LW_LOGE(MOD, "no video mode: nothing can be shown");
-	if (!fatInitDefault() || !(base = find_base())) {
+	/* FAT_CACHE_PAGES pages of 64 sectors (32 KB): 2 MB, not libfat's
+	 * 4 (128 KB). With 4, a folder of 700 games falls out of the cache at
+	 * each file looked up: measured on a Wii (#114), finding each one took
+	 * 6.4 s in all, 0.3 s with 2 MB. */
+	if (!fatInit(FAT_CACHE_PAGES, true) || !(base = find_base())) {
 		show_error(true, "No SD card or USB drive (with a luwii folder) found.");
 		goto out_log;
 	}

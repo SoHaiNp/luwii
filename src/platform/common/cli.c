@@ -108,8 +108,10 @@ static bool file_read(void *user, size_t offset, void *buf, size_t n)
 
 /* The zip at path, opened: game NULL asks lw_zip_has_game (problems at
  * debug level), else lw_zip_find_game. */
+/* Opens the zip at path for its game (game) or only its kinds (kinds,
+ * logged at debug level: for the game list, #114). */
 static enum lw_zip_result open_zip(const char *path, const char *extensions,
-                                   struct lw_zip_game *game)
+                                   struct lw_zip_game *game, struct lw_zip_kinds *kinds)
 {
 	FILE *f = fopen(path, "rb");
 	struct lw_zip_source src;
@@ -130,15 +132,32 @@ static enum lw_zip_result open_zip(const char *path, const char *extensions,
 	src.size = (size_t)len;
 	src.read = file_read;
 	r = game ? lw_zip_find_game(&src, extensions, LW_ZIP_GAME_MAX, game)
-	         : lw_zip_has_game(&src, extensions);
+	         : lw_zip_kinds(&src, kinds);
 	fclose(f);
 	return r;
+}
+
+enum lw_zip_result lw_cli_zip_kinds(const char *path, struct lw_zip_kinds *out)
+{
+	out->exts[0] = '\0';
+	out->unknown = false;
+	return open_zip(path, NULL, NULL, out);
+}
+
+bool lw_cli_zip_listed(enum lw_zip_result r, const struct lw_zip_kinds *k,
+                       const char *extensions, bool *zip_without_game)
+{
+	/* A zip that cannot be read stays: opening it says why. So does one
+	 * with a name too long to read (it might be the game). */
+	*zip_without_game = r == LW_ZIP_OK && !k->unknown && !lw_zip_kinds_have(k, extensions);
+	return !*zip_without_game;
 }
 
 bool lw_cli_is_game_file(const char *dir, const char *name, const char *extensions,
                          bool *zip_without_game)
 {
 	char path[1024];
+	struct lw_zip_kinds k;
 
 	*zip_without_game = false;
 	if (!lw_extension_game_file(name, extensions))
@@ -146,9 +165,7 @@ bool lw_cli_is_game_file(const char *dir, const char *name, const char *extensio
 	if (!lw_zip_is_zip_name(name) ||
 	    snprintf(path, sizeof path, "%s/%s", dir, name) >= (int)sizeof path)
 		return true;
-	/* A zip that cannot be read stays: opening it says why (#114). */
-	*zip_without_game = open_zip(path, extensions, NULL) == LW_ZIP_NO_GAME;
-	return !*zip_without_game;
+	return lw_cli_zip_listed(lw_cli_zip_kinds(path, &k), &k, extensions, zip_without_game);
 }
 
 bool lw_cli_read_rom(const char *path, const char *extensions, struct lw_cli_rom *out,
@@ -175,7 +192,7 @@ bool lw_cli_read_rom(const char *path, const char *extensions, struct lw_cli_rom
 		}
 		return true;
 	}
-	r = open_zip(path, extensions, &game);
+	r = open_zip(path, extensions, &game, NULL);
 	if (r != LW_ZIP_OK) {
 		LW_LOGE(MOD, "%s: %s", path, lw_zip_result_text(r));
 		snprintf(err, err_size, "%s", lw_zip_result_text(r));
