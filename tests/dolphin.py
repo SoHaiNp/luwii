@@ -79,15 +79,17 @@ and the acid2 references:
     games and no last game starts on the first and takes down, down,
     right (a page), up, left (a page): any key that did nothing would pick
     another game. A ROM in args.txt starts directly, without the screens,
-    and writes no last game. With no game on the card, the consoles
-    screen says "No game found" as before.
+    and writes no last game. With no game on the card, the error screen
+    says "No game found" as before, the consoles screen never shown.
   - the consoles (#115): consoles -> NES -> its game -> Quit game -> the
     NES list -> HOME -> the consoles, on the NES -> Game Boy -> its game,
     each step in the log in order, each game in its core, and each
     console's last game and the last console written. A second run with
     no NES game and last-console.dat naming the NES: it starts on the Game
     Boy, picking the NES says why and opens nothing, and HOME on the
-    consoles leaves the program.
+    consoles leaves the program. A third with a NES game, last-console.dat
+    naming the NES and both last-game/gb.dat and v0.1.0's last-game.dat:
+    it starts on the NES, and the Game Boy list on its own record's game.
   - the HOME menu (#79), opened by --test-menu after frame 30: over the
     paused game, pixel for pixel test_menu's
     (tests/osd/menu-dmg-acid2-640x480.ppm) where opaque and the game
@@ -1577,8 +1579,9 @@ def run_game_list(dol, outdir):
         f.write(log)
     if proc.returncode != 0 or "timed out" in proc.stderr:
         return [f"ROM given: run-dolphin.sh failed ({proc.returncode}) or no exit"]
-    if "game list:" in log or ": sd:/luwii/roms/dmg-acid2.gb, " not in log:
-        problems.append("with a ROM in args.txt, the list showed or another game was loaded")
+    if ("game list:" in log or "consoles:" in log
+            or ": sd:/luwii/roms/dmg-acid2.gb, " not in log):
+        problems.append("with a ROM in args.txt, a screen showed or another game was loaded")
     if read_last(base) is not None or read_last_console(base) is not None:
         problems.append(f"a ROM given wrote a last game ({read_last(base)!r}) or console "
                         f"({read_last_console(base)!r})")
@@ -1653,10 +1656,46 @@ def run_consoles(dol, outdir):
         problems.append("no NES game: a list was opened")
     problems += ["no NES game, unexpected: " + n for n in ours_noisy(log)]
     problems += exit_problems(log, "left the consoles screen")
+    if problems:
+        return problems
+
+    # The NES the last console, with a game: it starts on the NES. The
+    # Game Boy list starts on its own record (dmg-acid2.gb), not on
+    # v0.1.0's last-game.dat (counter.gb), which stays as it was.
+    base = fresh_card()
+    roms = os.path.join(base, "roms")
+    shutil.copy(os.path.join(acid2.ROMS, "dmg-acid2", "dmg-acid2.gb"), roms)
+    shutil.copy(nes, os.path.join(roms, "nestest.nes"))
+    with open(os.path.join(roms, "counter.gb"), "wb") as f:
+        f.write(battery_rom.make_rom())
+    os.makedirs(os.path.join(base, "last-game"))
+    for path, text, size in (("last-console.dat", "nes", LIST_CONSOLE_BYTES),
+                             (os.path.join("last-game", "gb.dat"), "dmg-acid2.gb", LIST_LAST_BYTES),
+                             ("last-game.dat", "counter.gb", LIST_LAST_BYTES)):
+        with open(os.path.join(base, path), "wb") as f:
+            f.write(text.encode().ljust(size, b"\0"))
+    with open(os.path.join(base, "args.txt"), "w") as f:
+        f.write(f"--frames {LIST_FRAMES} --no-achievements --test-consoles left,a --test-list a\n")
+    if os.path.exists(sd_image()):
+        os.remove(sd_image())
+    proc, log = run_dolphin(dol)
+    with open(os.path.join(outdir, "consoles-last.log"), "w") as f:
+        f.write(log)
+    if proc.returncode != 0 or "timed out" in proc.stderr:
+        return [f"last console: run-dolphin.sh failed ({proc.returncode}) or no exit"]
+    problems = in_order(log, ["consoles: starting on NES", "consoles: picked Game Boy",
+                              "game list: 2 games, starting on dmg-acid2.gb",
+                              "game list: picked dmg-acid2.gb"], "last console")
+    if read_old_last(base) != "counter.gb":
+        problems.append(f"last console: last-game.dat was written: {read_old_last(base)!r}")
+    problems += ["last console, unexpected: " + n for n in ours_noisy(log)]
+    problems += exit_problems(log, f"--frames {LIST_FRAMES} done")
     return problems or ("consoles -> NES -> its game in FCEUmm -> Quit game -> the NES list -> "
                         "HOME -> the consoles on the NES -> Game Boy -> its game in Gambatte, in "
                         "order; each console's last game and the last console written; with no "
-                        "NES game, the NES (last used) passed over, its pick refused, HOME leaves")
+                        "NES game, the NES (last used) passed over, its pick refused, HOME "
+                        "leaves; the last console read from the card, and a console's own last "
+                        "game before v0.1.0's")
 
 
 def run_zip_game(dol, outdir):
@@ -1759,17 +1798,18 @@ ZIP_INDEX = "cache/zips.txt"
 
 
 def zip_index_problems(dol, base, outdir, log):
-    """#114: what each zip holds is kept in luwii/cache/zips.txt. The first
-    list reads the 4 zips and writes it; the list shown again in the same
-    run opens none. A second run loads the file and, Readme.zip having got
+    """#114: what each zip holds is kept in luwii/cache/zips.txt. The
+    consoles screen, the first to read the folder (#115), reads the 4 zips
+    and writes it; the list after it, and the list shown again in the same
+    run, open none. A second run loads the file and, Readme.zip having got
     a Game Boy game, lists it. (Dolphin builds its card image anew at each
     run, every file with that moment's time, so the second run reads every
     zip again: that a zip the same size and time is not read again across
     runs is test_zip_index's, and the real Wii's log.)"""
     problems = []
-    for line in ("zips: 0 known, 4 read", "zips: 4 known, 0 read"):
-        if line not in log:
-            problems.append(f"no '{line}' line (the index of the zips)")
+    problems += in_order(log, ["zips: 0 known, 4 read", "consoles: picked Game Boy",
+                               "zips: 4 known, 0 read", "game list: picked Broken.zip",
+                               "zips: 4 known, 0 read"], "the index of the zips")
     path = os.path.join(base, ZIP_INDEX)
     if not os.path.isfile(path):
         return problems + [f"{ZIP_INDEX} was not written"]

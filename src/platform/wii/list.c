@@ -189,7 +189,7 @@ static bool scan(const char *base, const struct lw_wii_console *consoles, size_t
 	DIR *d;
 	struct dirent *e;
 	struct lw_zip_index *ix;
-	unsigned long others = 0;
+	unsigned long others = 0, too_long = 0;
 	uint32_t start = lw_log_now_ms();
 	size_t i, total = 0;
 
@@ -211,8 +211,16 @@ static bool scan(const char *base, const struct lw_wii_console *consoles, size_t
 		struct lw_zip_kinds k;
 		bool zip;
 
+		bool counted = false;
+
 		if (!lw_game_list_is_game(e->d_name, all))
 			continue;
+		/* A name the list cannot keep is not counted either: a card
+		 * never says "1 game" for a list that shows none. */
+		if (strlen(e->d_name) > LW_GAME_LIST_NAME_MAX) {
+			too_long++;
+			continue;
+		}
 		zip = lw_zip_is_zip_name(e->d_name);
 		if (zip) {
 			known = zip_kinds(ix, dir, e, !full, &r, &k);
@@ -234,7 +242,9 @@ static bool scan(const char *base, const struct lw_wii_console *consoles, size_t
 			if (!game)
 				continue;
 			counts[i]++;
-			total++;
+			if (!counted)
+				total++; /* files: a zip with two consoles' games once */
+			counted = true;
 			if (list && i == want)
 				lw_game_list_add(list, e->d_name); /* past the limit, counted as left out */
 		}
@@ -251,6 +261,9 @@ static bool scan(const char *base, const struct lw_wii_console *consoles, size_t
 	if (others)
 		LW_LOGI(MOD, "%lu zip%s left out: no game for any core inside%s", others,
 		        others == 1 ? "" : "s", others > LEFT_OUT_NAMED ? " (the first named above)" : "");
+	if (too_long)
+		LW_LOGW(MOD, "%lu files in %s left out: names longer than %d bytes", too_long, dir,
+		        LW_GAME_LIST_NAME_MAX);
 	if (list && list->left_out)
 		LW_LOGW(MOD, "%lu games in %s left out of the list (more than %d, or a name too long)",
 		        (unsigned long)list->left_out, dir, LW_GAME_LIST_MAX);

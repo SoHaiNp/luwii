@@ -2075,6 +2075,7 @@ int main(int argc, char **argv)
 			goto out;
 		}
 		from_list = true;
+		at_consoles = false;
 		rom = NULL;
 		/* The list of the game's console (a game given in args.txt
 		 * included). */
