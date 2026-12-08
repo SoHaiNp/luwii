@@ -251,8 +251,9 @@ def main():
     if "address" in fields:
         print(f"memory address {fields['address']}")
     found = iter(found)
-    groups = [next(found) if ok else [("(outside the program: a system library)", "")]
-              for ok in inside]
+    outside = "(outside the program: a system library)" if platform == "linux" else \
+        "(outside the program)"
+    groups = [next(found) if ok else [(outside, "")] for ok in inside]
     width = max(len(n) for n, _, _ in named)
     for (name, addr, _), group in zip(named, groups):
         for k, (func, place) in enumerate(group or [("??", "??:0")]):

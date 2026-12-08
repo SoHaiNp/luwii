@@ -818,9 +818,12 @@ static const char usage_tests[] =
 	"                      every MS ms (at least 1000) instead of 5 minutes\n"
 	"  --test-pad-disconnect  with --frames: the Wii closes Wii Remote 1's\n"
 	"                      link, once (logged with its reason)\n"
-	"  --test-crash        with --frames: frame 60 writes to address 0: a crash,\n"
+	"  --test-crash        frame 60 of each game writes to address 0: a crash,\n"
 	"                      its report in luwii/crash/ and its screen (#39; in\n"
-	"                      Dolphin, with its MMU on), then back to the loader\n"
+	"                      Dolphin, with its MMU on); with --frames, then back\n"
+	"                      to the loader by itself\n"
+	"  --test-crash-shot FILE  with --test-crash: the crash screen's TV\n"
+	"                      framebuffer (YUY2) to FILE, after the report\n"
 	"  --test-null-read    with --frames: frame 60 reads address 0, for the\n"
 	"                      Dolphin test's check of invalid accesses (on a real\n"
 	"                      Wii, a crash)\n"
@@ -1602,7 +1605,7 @@ int main(int argc, char **argv)
 	bool overlay = false;
 	const char *base, *rom = NULL, *shot = NULL, *log_spec = NULL, *ra_host = NULL;
 	const char *list_keys = NULL, *list_shot = NULL, *menu_keys = NULL, *menu_shot = NULL;
-	const char *consoles_keys = NULL, *consoles_shot = NULL;
+	const char *consoles_keys = NULL, *consoles_shot = NULL, *crash_shot = NULL;
 	/* The consoles screen's cards: the cores (#115). */
 	struct lw_wii_console consoles[LW_CORES_MAX];
 	size_t n_consoles = 0, console = 0;
@@ -1695,8 +1698,9 @@ int main(int argc, char **argv)
 			overlay = true;
 			continue;
 		} else if (strcmp(arg, "--test-crash") == 0) {
+			/* Without --frames too: on a Wii, the screen then waits for
+			 * RESET or HOME. */
 			crash_test = true;
-			needs_frames = true;
 			continue;
 		} else if (strcmp(arg, "--test-null-read") == 0) {
 			null_read = true;
@@ -1766,6 +1770,8 @@ int main(int argc, char **argv)
 			needs_frames = true;
 		} else if (strcmp(arg, "--test-list-shot") == 0) {
 			list_shot = val;
+		} else if (strcmp(arg, "--test-crash-shot") == 0) {
+			crash_shot = val;
 		} else if (strcmp(arg, "--test-consoles") == 0) {
 			if (!lw_wii_list_test_valid(val)) {
 				show_error(wait, "Bad --test-consoles.");
@@ -1893,6 +1899,10 @@ int main(int argc, char **argv)
 		LW_LOGI(MOD, "--bench: achievements off (the core's cost alone)");
 		use_ra = false;
 	}
+	if (crash_shot && !crash_test) {
+		show_error(wait, "--test-crash-shot needs --test-crash.");
+		goto out_log;
+	}
 	if ((list_keys && rom) || (consoles_keys && rom) || (list_shot && !list_keys) ||
 	    (consoles_shot && !consoles_keys) || (consoles_keys && !list_keys) ||
 	    (menu_shot && !menu_keys)) {
@@ -1911,6 +1921,7 @@ int main(int argc, char **argv)
 	/* From here, a crash leaves a report (#39); before, libogc's red
 	 * screen. */
 	lw_wii_crash_install(base, max_frames || bench_frames);
+	lw_wii_crash_set_shot(crash_shot);
 	snprintf(system_dir, sizeof system_dir, "%s/system", base);
 	snprintf(old_save_dir, sizeof old_save_dir, "%s/saves", base);
 	/* Each core's own folder in it (save_dir_per_core): made for every

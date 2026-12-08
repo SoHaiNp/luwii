@@ -2,8 +2,9 @@
  * SIGILL, SIGABRT) writes core/crash.h's report to stderr, where the log
  * goes, then ends the program by that signal as it would have.
  *
- * The handler runs on a stack of its own (a stack overflow still reports)
- * and calls only async-signal-safe functions, plus backtrace(), loaded at
+ * The handler runs on a stack of its own in the main thread (a stack
+ * overflow there still reports; in another thread it does not) and calls
+ * only async-signal-safe functions, plus backtrace(), loaded at
  * install so that it does not load anything in the handler. With
  * AddressSanitizer (make SANITIZE=1) nothing is installed: its own report
  * says more. */

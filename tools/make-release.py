@@ -29,9 +29,9 @@ itself: it is made by tar and gzip at build time.)
 With --elf, a second zip holds the program with its symbols (luwii.elf),
 the app's licenses/ and a README.txt: what tools/symbolize.py needs to turn
 a player's crash report (#39) into functions and lines. It is the same
-program as boot.dol, so it goes out with its licenses; its source is
-luwii-source.tar.gz in the first zip, offered in the same place (the
-release).
+program as boot.dol, so it goes out with its licenses and its source
+(luwii-source.tar.gz, the app's): CI keeps it as an artifact of its own,
+away from the first zip.
 
 Exit status: 0 written, 1 a check failed (named on stderr), 2 bad usage.
 Python standard library only.
@@ -135,15 +135,20 @@ and lines, with tools/symbolize.py from the source:
 
     tools/symbolize.py <report> luwii.elf
 
-Its licenses are in licenses/; its source is apps/luwii/luwii-source.tar.gz
-in luwii-{version}-wii.zip, on the same release page.
+Its licenses are in licenses/, and its source is luwii-source.tar.gz, next
+to this file (the same as apps/luwii/luwii-source.tar.gz in
+luwii-{version}-wii.zip).
+
+Playing LuWii needs luwii-{version}-wii.zip, not this one.
 """
 
 
 def write_elf_zip(out, elf, app, version):
     epoch = int(os.environ.get("SOURCE_DATE_EPOCH") or "315532800")
     stamp = time.gmtime(max(epoch, 315532800))[:6]
-    names = [("luwii.elf", elf), ("README.txt", None)]
+    # The source too: a CI artifact of this zip travels without the other.
+    names = [("luwii.elf", elf), ("README.txt", None),
+             ("luwii-source.tar.gz", os.path.join(app, "luwii-source.tar.gz"))]
     lic = os.path.join(app, "licenses")
     names += [("licenses/" + f, os.path.join(lic, f)) for f in sorted(os.listdir(lic))]
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)

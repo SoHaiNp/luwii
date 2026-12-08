@@ -28,7 +28,7 @@ static int failures;
 #define W LW_CRASH_SCREEN_W
 #define H LW_CRASH_SCREEN_H
 
-static uint32_t pix[W * H];
+static uint32_t pix[W * H], sd_pix[W * H];
 static char report[LW_CRASH_REPORT_MAX];
 
 static void sink(void *user, const char *line)
@@ -170,8 +170,9 @@ int main(int argc, char **argv)
 	CHECK(strstr(report, "\npc: 8003A1F4\n") != NULL);
 	CHECK(strstr(report, "\nbase:") == NULL);
 	CHECK(strstr(report, "\nstack: 8003A1C8 80019E30 80004B7C") != NULL);
-	CHECK(strstr(report, "  r0   80000000  r1   80000001") != NULL);
-	CHECK(strstr(report, "  lr   8003A1C8  dsisr 42000000\n") != NULL);
+	/* Four to a line: the fifth starts the next. */
+	CHECK(strstr(report, "\n  r0   80000000  r1   80000001  r2   80000002  r3   80000003\n"
+	                     "  r4   80000004  r5   80000005  lr   8003A1C8  dsisr 42000000\n") != NULL);
 	CHECK(strstr(report, "  [  1234 ms] [fe  ] I loaded sd:/luwii/roms/Game.nes with fceumm\n")
 	      != NULL);
 	CHECK(strstr(report, "  [  1234 ms] [pace] W a line before the crash\n") != NULL);
@@ -247,6 +248,27 @@ int main(int argc, char **argv)
 	s.saved = LW_CRASH_SAVING;
 	s.home = true;
 	reference(argv[1], argv[2], update, "crash-saving-640x480.ppm", &s);
+
+	/* From a USB drive: the second line names it, nothing else moves. */
+	s.saved = LW_CRASH_SAVED;
+	draw(&s);
+	memcpy(sd_pix, pix, sizeof pix);
+	s.usb = true;
+	draw(&s);
+	{
+		int y, x, differ_in = 0, differ_out = 0;
+
+		for (y = 0; y < H; y++)
+			for (x = 0; x < W; x++)
+				if (pix[y * W + x] != sd_pix[y * W + x]) {
+					if (y >= 114 && y < 130)
+						differ_in++;
+					else
+						differ_out++;
+				}
+		CHECK(differ_in > 0 && differ_out == 0);
+	}
+	s.usb = false;
 
 	/* Negative control: one character changed must not match. */
 	if (!update) {

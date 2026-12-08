@@ -163,6 +163,7 @@ void lw_crash_screen_init(struct lw_crash_screen *s, const struct lw_crash *c, c
 
 	s->saved = LW_CRASH_SAVING;
 	s->home = true;
+	s->usb = false;
 	o.p = s->path;
 	o.size = sizeof s->path;
 	o.len = 0;
@@ -256,10 +257,12 @@ void lw_crash_screen_row(const struct lw_crash_screen *s, int y, uint32_t *row)
 	ty += LINE_H + GAP;
 	switch (s->saved) {
 	case LW_CRASH_SAVING:
-		line_at(row, y, ty, "Saving a report on the SD card...", LW_OSD_COLOR_TEXT);
+		line_at(row, y, ty, s->usb ? "Saving a report on the USB drive..."
+		                           : "Saving a report on the SD card...", LW_OSD_COLOR_TEXT);
 		break;
 	case LW_CRASH_SAVED:
-		line_at(row, y, ty, "A report was saved on the SD card:", LW_OSD_COLOR_TEXT);
+		line_at(row, y, ty, s->usb ? "A report was saved on the USB drive:"
+		                           : "A report was saved on the SD card:", LW_OSD_COLOR_TEXT);
 		ty += LINE_H;
 		if (y >= ty && y < ty + LW_FONT_H)
 			text_row(row, MARGIN_X + 2 * LW_FONT_W, y - ty, s->path, LW_OSD_COLOR_GOLD);
@@ -270,7 +273,9 @@ void lw_crash_screen_row(const struct lw_crash_screen *s, int y, uint32_t *row)
 		line_at(row, y, ty, "to an issue at github.com/SoHaiNp/luwii/issues.", LW_OSD_COLOR_TEXT);
 		break;
 	case LW_CRASH_NOT_SAVED:
-		line_at(row, y, ty, "The report could not be saved on the SD card.", LW_OSD_COLOR_TEXT);
+		line_at(row, y, ty, s->usb ? "The report could not be saved on the USB drive."
+		                           : "The report could not be saved on the SD card.",
+		        LW_OSD_COLOR_TEXT);
 		ty += LINE_H + GAP;
 		line_at(row, y, ty, "To help fix it, take a picture of this screen and",
 		        LW_OSD_COLOR_TEXT);

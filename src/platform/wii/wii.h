@@ -109,6 +109,10 @@ void lw_wii_crash_thread(uint32_t thread, const char *name);
 void lw_wii_crash_set_core(const char *name);
 /* --test-crash: writes to address 0 (the planted crash of the tests). */
 void lw_wii_crash_test(void);
+/* --test-crash-shot: after the report, the TV's framebuffer as the crash
+ * screen left it goes to path, as it is (YUY2), after a line
+ * "LUWII-YUY2 <width> <height>". The string must last. */
+void lw_wii_crash_set_shot(const char *path);
 
 /* ---- build_id.c (made by the Makefile) --------------------------------- */
 

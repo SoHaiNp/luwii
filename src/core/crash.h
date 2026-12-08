@@ -5,8 +5,10 @@
  * lock. The log's recent lines are read with lw_log_recent (log.h), so a
  * thread that crashed holding the log's lock does not stop the report.
  * Never put a password, a token or game data in it: the report holds the
- * CPU's registers, the return addresses of the stack (never its memory),
- * the version and the log's recent lines (which never hold a secret). */
+ * CPU's registers (4 or 8 bytes each, of whatever the code was handling),
+ * the return addresses of the stack (never its memory), the version and
+ * the log's recent lines. Those never hold a secret, but do name the
+ * RetroAchievements user and the games played. */
 #ifndef LUWII_CORE_CRASH_H
 #define LUWII_CORE_CRASH_H
 
@@ -67,12 +69,13 @@ enum lw_crash_saved {
 struct lw_crash_screen {
 	enum lw_crash_saved saved;
 	bool home; /* HOME works too (not with the CPU's interrupts off) */
+	bool usb;  /* the report goes to a USB drive, not the SD card */
 	char path[LW_CRASH_LINE_MAX + 1]; /* "luwii/crash/3.txt" */
 	char tech[LW_CRASH_TECH_LINES][LW_CRASH_LINE_MAX + 1];
 };
 
 /* The screen's technical lines from c, the report's path as the player
- * sees it (cut to fit), SAVING, HOME on. */
+ * sees it (cut to fit), SAVING, HOME on, the SD card. */
 void lw_crash_screen_init(struct lw_crash_screen *s, const struct lw_crash *c, const char *path);
 
 /* Row y (0 to LW_CRASH_SCREEN_H - 1) of the screen, as LW_CRASH_SCREEN_W

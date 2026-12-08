@@ -18,14 +18,20 @@
  *     be what failed. "Saving a report...";
  *   - a thread of its own writes the report (core/crash.h's text) to
  *     luwii/crash/<n>.txt, as the thread that failed may hold the card's
- *     lock: after 10 s without an answer, the screen says it could not;
+ *     lock: after 10 s without an answer, the screen says it could not.
+ *     That thread is made at install and waits on a semaphore: making a
+ *     thread allocates, and the allocator's lock may be held by the
+ *     thread that failed or by the main thread, suspended. Nothing on
+ *     this path allocates; opening the file does, in the writer, so a
+ *     crash in the allocator (or with its lock held) is not saved;
  *   - RESET, HOME (Wii Remote, Classic) or Start + Z (GameCube) leaves for
  *     the loader through _exit, as the program's own end; the power button
  *     turns the Wii off. A run with no one watching (--frames) leaves by
  *     itself once the report is written.
  *
  * If the failed code had interrupts off (an interrupt handler, a critical
- * section), returning there would not be safe: the screen is drawn from
+ * section) or was itself handling an exception, returning there would
+ * not be safe: the screen is drawn from
  * the exception itself, says the report was not saved, and only RESET
  * (read directly) leaves, as libogc's red screen does. A second exception
  * while handling one falls back to that red screen.
@@ -48,6 +54,7 @@
 #include <gccore.h>
 #include <ogc/lwp_watchdog.h>
 #include <ogc/machine/processor.h>
+#include <ogc/semaphore.h>
 #include <tuxedo/ppc/exception.h>
 #include <wiiuse/wpad.h>
 
@@ -69,6 +76,7 @@
 #define POLL_MS 20
 #define SAVE_WAIT_MS 10000
 #define UNATTENDED_EXIT_MS 1000
+#define SHOT_WAIT_MS 10000
 /* libogc's red screen draws at this address: MEM1's last megabyte, above
  * the arena (checked at install), so nothing else is there. */
 #define PANIC_XFB 0xC1700000u
@@ -81,7 +89,12 @@ extern void VIDEO_SetFramebuffer(void *fb);
 extern void __reload(void);
 extern void __libogc_panic(unsigned exid, PPCContext *ctx);
 
-static bool installed, unattended, panic_xfb_ok;
+static bool installed, unattended, panic_xfb_ok, on_usb;
+static lwp_t writer = LWP_THREAD_NULL;
+static sem_t write_now;
+static const char *shot_path; /* --test-crash-shot */
+static void *volatile shown_fb;
+static volatile bool shot_done;
 static char report_path[FILE_LEN];
 static char shown_path[LW_CRASH_LINE_MAX + 1];
 static const char *volatile core_name = "";
@@ -108,6 +121,7 @@ static struct lw_crash_screen screen;
 static volatile bool written, write_ok, reset_now, power_now;
 
 static void on_panic(unsigned exid, PPCContext *ctx);
+static void *writer_main(void *arg);
 
 /* ---- at start ---------------------------------------------------------- */
 
@@ -132,8 +146,8 @@ static unsigned last_report(const char *dir)
 }
 
 /* An earlier run's report not seen yet: a warning, and noticed.dat moves
- * on (written only then). */
-static void notice(const char *dir, unsigned last)
+ * on (written only then). Returns the last number seen. */
+static unsigned notice(const char *dir, unsigned last)
 {
 	char path[FILE_LEN], rec[NOTICED_BYTES];
 	unsigned long seen = 0;
@@ -145,9 +159,11 @@ static void notice(const char *dir, unsigned last)
 	if (r == LW_SAVE_LOADED) {
 		rec[sizeof rec - 1] = '\0';
 		seen = strtoul(rec, NULL, 10);
+		if (seen >= 1000000)
+			seen = 0;
 	}
 	if (last <= seen)
-		return;
+		return (unsigned)seen;
 	if (last - seen == 1)
 		LW_LOGW(MOD, "LuWii stopped working in an earlier run: its report is luwii/crash/%u.txt",
 		        last);
@@ -155,24 +171,36 @@ static void notice(const char *dir, unsigned last)
 		LW_LOGW(MOD, "LuWii stopped working in %lu earlier runs: the last report is "
 		             "luwii/crash/%u.txt", (unsigned long)last - seen, last);
 	if (r == LW_SAVE_FAILED || r == LW_SAVE_KEEP_FULL)
-		return;
+		return last;
 	memset(rec, 0, sizeof rec);
 	snprintf(rec, sizeof rec, "%u", last);
 	lw_save_file_write(path, rec, sizeof rec);
+	return last;
 }
 
 void lw_wii_crash_install(const char *base, bool no_one_watching)
 {
 	char dir[PATH_LEN];
-	unsigned last;
+	unsigned last, seen, next;
 
 	snprintf(dir, sizeof dir, "%s/crash", base);
 	mkdir(dir, 0777);
 	last = last_report(dir);
-	notice(dir, last);
-	snprintf(report_path, sizeof report_path, "%s/%u.txt", dir, last + 1);
-	snprintf(shown_path, sizeof shown_path, "luwii/crash/%u.txt", last + 1);
+	seen = notice(dir, last);
+	/* After the last one seen too: with older reports deleted, a new
+	 * 1.txt would never be announced. */
+	next = (last > seen ? last : seen) + 1;
+	snprintf(report_path, sizeof report_path, "%s/%u.txt", dir, next);
+	snprintf(shown_path, sizeof shown_path, "luwii/crash/%u.txt", next);
+	on_usb = strncmp(base, "usb", 3) == 0;
 	unattended = no_one_watching;
+	/* The writer now, waiting: nothing on the crash's path allocates. */
+	if (LWP_SemInit(&write_now, 0, 1) < 0 ||
+	    LWP_CreateThread(&writer, writer_main, NULL, writer_stack, WRITER_STACK,
+	                     WRITER_PRIORITY | WRITER_NO_TIMESLICE) < 0) {
+		writer = LWP_THREAD_NULL;
+		LW_LOGW(MOD, "no report writer: a crash would show its screen but not save a report");
+	}
 	panic_xfb_ok = (u32)SYS_GetArena1Hi() <= PANIC_XFB_K0;
 	main_thread = LWP_GetSelf();
 	lw_wii_crash_thread(main_thread, "main");
@@ -195,6 +223,11 @@ void lw_wii_crash_thread(uint32_t thread, const char *name)
 	threads[i].name = name;
 	if (i == n_threads)
 		n_threads++;
+}
+
+void lw_wii_crash_set_shot(const char *path)
+{
+	shot_path = path;
 }
 
 void lw_wii_crash_set_core(const char *name)
@@ -234,8 +267,8 @@ static u32 yuyv(u32 a, u32 b)
 }
 
 /* The screen into a framebuffer of the TV's mode, centred, and on the TV
- * at once. */
-static void show(void)
+ * at once. Returns that framebuffer (NULL: none). */
+static void *show(void)
 {
 	static u32 row[LW_CRASH_SCREEN_W];
 	GXRModeObj *mode = lw_wii_video_mode();
@@ -243,10 +276,11 @@ static void show(void)
 	int w, h, x0, y0, x, y;
 
 	if (!mode)
-		return; /* no video mode at all: nothing can be shown */
+		return NULL; /* no video mode at all: nothing can be shown */
+	screen.usb = on_usb;
 	fb = panic_xfb_ok ? (u32 *)PANIC_XFB : (u32 *)lw_wii_video_xfb();
 	if (!fb)
-		return;
+		return NULL;
 	w = mode->fbWidth;
 	h = mode->xfbHeight;
 	x0 = w > LW_CRASH_SCREEN_W ? (w - LW_CRASH_SCREEN_W) / 2 : 0;
@@ -269,14 +303,40 @@ static void show(void)
 		}
 	}
 	VIDEO_SetFramebuffer(fb);
+	shown_fb = fb;
+	return fb;
+}
+
+/* With interrupts on: also as the next framebuffer, so that a flush the
+ * game asked for before the crash does not put its picture back at the
+ * next retrace. */
+static void show_flushed(void)
+{
+	void *fb = show();
+
+	if (fb) {
+		VIDEO_SetNextFramebuffer(fb);
+		VIDEO_Flush();
+	}
 }
 
 /* ---- in the exception ---------------------------------------------------- */
 
+/* MEM1, and MEM2 below what IOS keeps at its top. */
 static bool in_ram(u32 a)
 {
 	return (a & 3) == 0 && ((a >= 0x80000000u && a < 0x81800000u) ||
-	                        (a >= 0x90000000u && a < 0x94000000u));
+	                        (a >= 0x90000000u && a < 0x93400000u));
+}
+
+static const char *thread_name(lwp_t self)
+{
+	unsigned i;
+
+	for (i = 0; i < n_threads; i++)
+		if (threads[i].thread == self)
+			return threads[i].name;
+	return "";
 }
 
 static const char *what_of(unsigned exid)
@@ -336,7 +396,7 @@ static void fill(unsigned exid, const PPCContext *ctx)
 	while (c->n_stack < LW_CRASH_STACK_MAX && in_ram(sp)) {
 		u32 next = *(const u32 *)sp;
 
-		if (!in_ram(next) || next <= sp)
+		if (!in_ram(next) || !in_ram(next + 4) || next <= sp)
 			break;
 		if (*(const u32 *)(next + 4))
 			c->stack[c->n_stack++] = *(const u32 *)(next + 4);
@@ -347,8 +407,12 @@ static void fill(unsigned exid, const PPCContext *ctx)
 /* With interrupts off: the screen, then RESET only, read directly. */
 static void stuck(void)
 {
+	crash.thread = thread_name(LWP_GetSelf());
+	lw_crash_screen_init(&screen, &crash, shown_path);
 	screen.saved = LW_CRASH_NOT_SAVED;
 	screen.home = false;
+	if (!panic_xfb_ok)
+		GX_AbortFrame(); /* the GPU may be copying into that framebuffer */
 	show();
 	for (;;) {
 		udelay(20000);
@@ -368,8 +432,9 @@ static void on_panic(unsigned exid, PPCContext *ctx)
 		return;
 	}
 	fill(exid, ctx);
-	lw_crash_screen_init(&screen, &crash, shown_path);
-	if (!(ctx->msr & MSR_EE))
+	/* Interrupts on, and not in the middle of an exception (RI): else
+	 * no thread switch, no timer, no card. */
+	if ((ctx->msr & (MSR_EE | MSR_RI)) != (MSR_EE | MSR_RI))
 		stuck();
 	/* Back from the exception into crash_continue: its own stack (an
 	 * empty back chain), the program's small-data pointers, the same MSR
@@ -399,12 +464,55 @@ static void on_power(void)
 	power_now = true;
 }
 
+static bool write_fd(int fd, const void *p, size_t len)
+{
+	const char *s = p;
+
+	while (len) {
+		ssize_t n = write(fd, s, len);
+
+		if (n <= 0)
+			return false;
+		s += n;
+		len -= (size_t)n;
+	}
+	return true;
+}
+
+/* --test-crash-shot: the framebuffer the screen is on, as it is. */
+static void write_shot(void)
+{
+	GXRModeObj *mode = lw_wii_video_mode();
+	char head[64];
+	int fd, n;
+	bool ok;
+
+	if (!mode || !shown_fb)
+		return;
+	fd = open(shot_path, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+	if (fd < 0)
+		return;
+	n = snprintf(head, sizeof head, "LUWII-YUY2 %u %u\n", (unsigned)mode->fbWidth,
+	             (unsigned)mode->xfbHeight);
+	ok = write_fd(fd, head, (size_t)n) &&
+	     write_fd(fd, shown_fb, (size_t)mode->fbWidth * mode->xfbHeight * 2);
+	ok = fsync(fd) == 0 && ok;
+	close(fd);
+	(void)ok;
+}
+
+/* Made at install; waits until a crash has its report ready (and, for
+ * --test-crash-shot, until the screen says so). */
 static void *writer_main(void *arg)
 {
-	size_t len = strlen(report), done = 0;
-	int fd = open(report_path, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+	size_t len, done = 0;
+	int fd;
 
 	(void)arg;
+	if (LWP_SemWait(write_now) < 0)
+		return NULL;
+	len = strlen(report);
+	fd = open(report_path, O_WRONLY | O_CREAT | O_TRUNC, 0666);
 	if (fd >= 0) {
 		while (done < len) {
 			ssize_t n = write(fd, report + done, len - done);
@@ -417,17 +525,11 @@ static void *writer_main(void *arg)
 		write_ok = close(fd) == 0 && write_ok;
 	}
 	written = true;
+	if (shot_path && LWP_SemWait(write_now) == 0) {
+		write_shot();
+		shot_done = true;
+	}
 	return NULL;
-}
-
-static const char *thread_name(lwp_t self)
-{
-	unsigned i;
-
-	for (i = 0; i < n_threads; i++)
-		if (threads[i].thread == self)
-			return threads[i].name;
-	return "";
 }
 
 /* HOME newly pressed on a Wii Remote or its Classic, or Start + Z held on
@@ -459,9 +561,8 @@ static bool home_pressed(void)
 
 static void crash_continue(void)
 {
-	static lwp_t writer;
 	lwp_t self = LWP_GetSelf();
-	unsigned waited = 0, after = 0;
+	unsigned waited = 0, after = 0, after_shot = 0;
 	bool done = false, leave = false;
 
 	LWP_SetThreadPriority(LWP_THREAD_NULL, LWP_PRIO_HIGHEST);
@@ -473,11 +574,11 @@ static void crash_continue(void)
 	SYS_SetResetCallback(on_reset);
 	SYS_SetPowerCallback(on_power);
 	GX_AbortFrame();
-	show();
+	show_flushed();
 
 	lw_crash_report(report, sizeof report, &crash);
-	if (!installed || LWP_CreateThread(&writer, writer_main, NULL, writer_stack, WRITER_STACK,
-	                                   WRITER_PRIORITY | WRITER_NO_TIMESLICE) < 0)
+	if (!installed || writer == LWP_THREAD_NULL || self == writer ||
+	    LWP_SemPost(write_now) < 0)
 		written = true; /* not saved */
 	for (;;) {
 		usleep(POLL_MS * 1000);
@@ -485,7 +586,7 @@ static void crash_continue(void)
 		if (!done && (written || waited >= SAVE_WAIT_MS)) {
 			done = true;
 			screen.saved = written && write_ok ? LW_CRASH_SAVED : LW_CRASH_NOT_SAVED;
-			show();
+			show_flushed();
 		}
 		if (power_now)
 			SYS_ResetSystem(SYS_POWEROFF, 0, 0);
@@ -494,7 +595,13 @@ static void crash_continue(void)
 		if (done && unattended && (after += POLL_MS) >= UNATTENDED_EXIT_MS)
 			leave = true;
 		/* Not before the report is written (or given up). */
-		if (leave && done)
-			_exit(1);
+		if (leave && done) {
+			if (shot_path && written && !after_shot) {
+				after_shot = waited;
+				LWP_SemPost(write_now);
+			}
+			if (!after_shot || shot_done || waited - after_shot >= SHOT_WAIT_MS)
+				_exit(1);
+		}
 	}
 }

@@ -138,8 +138,10 @@ def main():
         with zipfile.ZipFile(elf_out) as z:
             names = sorted(z.namelist())
             check(names == ["README.txt", "licenses/LuWii-MIT.txt", "licenses/SOURCE.txt",
-                            "luwii.elf"],
-                  "the -elf zip holds luwii.elf, its licenses and a README: %r" % names)
+                            "luwii-source.tar.gz", "luwii.elf"],
+                  "the -elf zip holds luwii.elf, its licenses, its source and a README: %r"
+                  % names)
+            check(z.read("luwii-source.tar.gz") == b"source", "the source is the app's")
             check(z.read("luwii.elf") == open(elf, "rb").read(), "luwii.elf is copied as it is")
             check(("luwii-%s-wii.zip" % VERSION).encode() in z.read("README.txt"),
                   "the README names the release zip with the source")

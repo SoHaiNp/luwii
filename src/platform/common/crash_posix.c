@@ -8,6 +8,7 @@
 #include <signal.h>
 #include <stdint.h>
 #include <string.h>
+#include <sys/syscall.h>
 #include <ucontext.h>
 #include <unistd.h>
 
@@ -36,7 +37,8 @@ static const int fatal[] = { SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGABRT };
 static const char *volatile crash_core = "";
 static char build_id[41];  /* the GNU build id, in hex */
 static uintptr_t base;     /* where the program was loaded */
-static volatile sig_atomic_t crashing;
+static volatile int crashing;
+static volatile pid_t crash_tid; /* the thread writing the report */
 static char report[LW_CRASH_REPORT_MAX];
 static struct lw_crash crash;
 
@@ -111,8 +113,14 @@ static void on_signal(int sig, siginfo_t *si, void *ucv)
 	int n, i, first;
 	size_t len;
 
-	if (!crashing) {
-		crashing = 1;
+	/* The first thread to fault writes the report; another waits here
+	 * for the end the first one brings. The same thread faulting again
+	 * (another signal, in this handler) just ends. */
+	if (__atomic_exchange_n(&crashing, 1, __ATOMIC_SEQ_CST)) {
+		while (crash_tid != (pid_t)syscall(SYS_gettid))
+			pause();
+	} else {
+		crash_tid = (pid_t)syscall(SYS_gettid);
 		memset(c, 0, sizeof *c);
 		c->platform = "linux";
 		c->version = LW_VERSION;
@@ -122,7 +130,9 @@ static void on_signal(int sig, siginfo_t *si, void *ucv)
 		c->digits = (unsigned)sizeof(void *) * 2;
 		c->has_base = true;
 		c->base = base;
-		if (si && sig != SIGABRT) {
+		/* A memory address only for a bad access the kernel saw (not
+		 * kill(): si_code <= 0); SIGFPE's and SIGILL's is the pc. */
+		if (si && (sig == SIGSEGV || sig == SIGBUS) && si->si_code > 0) {
 			c->has_address = true;
 			c->address = (uint64_t)(uintptr_t)si->si_addr;
 		}

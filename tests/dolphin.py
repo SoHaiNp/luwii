@@ -2513,6 +2513,89 @@ def planted_line(path, mark):
         return next(n for n, line in enumerate(f, 1) if mark in line)
 
 
+# The crash screen's rows whose text depends on the run: the report's
+# name (its number) and the technical lines (addresses, build).
+CRASH_RUN_ROWS = ((138, 154), (300, 372))
+
+
+def crash_luma(r, g, b):
+    """crash.c's yuyv(): the luma the Wii writes for a pixel."""
+    return min(255, max(0, ((66 * r + 129 * g + 25 * b + 128) >> 8) + 16))
+
+
+def read_yuy2(path):
+    """--test-crash-shot's file: (width, height, bytes)."""
+    with open(path, "rb") as f:
+        data = f.read()
+    head, _, body = data.partition(b"\n")
+    magic, w, h = head.split()
+    if magic != b"LUWII-YUY2" or len(body) != int(w) * int(h) * 2:
+        raise ValueError(f"{path}: not a whole YUY2 picture")
+    return int(w), int(h), body
+
+
+def yuy2_rows(w, h, body):
+    """The YUY2 picture back to RGB rows (as video.c's TV screenshot)."""
+    rows = []
+    for y in range(h):
+        row = []
+        for x in range(0, w, 2):
+            q = body[(y * w + x) * 2:(y * w + x) * 2 + 4]
+            cb, cr = q[1] - 128, q[3] - 128
+            for luma in (q[0] - 16, q[2] - 16):
+                row.append(tuple(min(255, max(0, c >> 8)) for c in (
+                    298 * luma + 409 * cr + 128, 298 * luma - 100 * cb - 208 * cr + 128,
+                    298 * luma + 516 * cb + 128)))
+        rows.append(row)
+    return rows
+
+
+def crash_screen_mismatches(w, h, body, ref_name):
+    """Pixels whose luma differs (by more than 1) from the reference's,
+    outside the rows that depend on the run."""
+    ref = acid2.read_ppm(os.path.join(REPO, "tests", "osd", ref_name))
+    if (w, h) != (len(ref[0]), len(ref)):
+        return w * h
+    bad = 0
+    for y in range(h):
+        if any(a <= y < b for a, b in CRASH_RUN_ROWS):
+            continue
+        for x in range(w):
+            if abs(body[(y * w + x) * 2] - crash_luma(*ref[y][x])) > 1:
+                bad += 1
+    return bad
+
+
+def check_crash_screen(path, outdir):
+    """The TV's picture after the crash: crash-saved's, pixel for pixel in
+    luma (the chroma is shared by two pixels), but for the rows of the
+    run; there, the report's name in gold and the technical lines dim.
+    Negative control: the "not saved" screen must not match."""
+    try:
+        w, h, body = read_yuy2(path)
+    except (OSError, ValueError) as e:
+        return [f"the crash screen: {e}"]
+    acid2.write_png(os.path.join(outdir, "crash-screen.png"), yuy2_rows(w, h, body))
+    problems = []
+    bad = crash_screen_mismatches(w, h, body, "crash-saved-640x480.ppm")
+    if bad:
+        problems.append(f"the crash screen differs from crash-saved-640x480.ppm in {bad} "
+                        "pixels (see crash-screen.png)")
+    if not crash_screen_mismatches(w, h, body, "crash-not-saved-640x480.ppm"):
+        problems.append("the crash screen also matches the 'not saved' one: the check is blind")
+    if (w, h) == (640, 480):
+        gold, dim = crash_luma(0xFC, 0xA0, 0x44), crash_luma(0x7A, 0x6A, 0x5A)
+
+        def count(y0, y1, luma):
+            return sum(1 for y in range(y0, y1) for x in range(w)
+                       if body[(y * w + x) * 2] == luma)
+        if count(138, 154, gold) < 100:
+            problems.append("the crash screen does not name the report in gold")
+        if count(300, 372, dim) < 500:
+            problems.append("the crash screen has no technical lines")
+    return problems
+
+
 def run_crash(dol, outdir):
     """#39: a null-pointer write at frame 60 of a game (--test-crash), with
     Dolphin's MMU on (as a Wii: the CPU's exception, not a warning), leaves
@@ -2521,14 +2604,17 @@ def run_crash(dol, outdir):
     (the game loaded); tools/symbolize.py with build/wii/luwii.elf names
     the planted line (crash.c) and play_game as its caller; and, with no
     one watching (--frames), the program goes back to the loader by
-    itself. The next start says so (a warning naming the report) and
+    itself. Its screen (--test-crash-shot, the TV's framebuffer) is
+    crash-saved-640x480.ppm's but for the report's number and the
+    technical lines. The next start says so (a warning naming the report) and
     writes noticed.dat; the start after it says nothing (negative control),
     and no run without the crash writes a report."""
     base = fresh_card()
     shutil.copy(os.path.join(acid2.ROMS, "dmg-acid2", "dmg-acid2.gb"),
                 os.path.join(base, "roms"))
     with open(os.path.join(base, "args.txt"), "w") as f:
-        f.write("--frames 300 --no-achievements --test-crash\n")
+        f.write("--frames 300 --no-achievements --test-crash "
+                "--test-crash-shot sd:/luwii/crash-shot.yuy2\n")
     proc, log = run_dolphin(dol, mmu=True)
     with open(os.path.join(outdir, "crash.log"), "w") as f:
         f.write(log)
@@ -2569,6 +2655,7 @@ def run_crash(dol, outdir):
         problems.append(f"symbolize.py's pc is not crash.c:{line}: {pc!r}")
     elif not re.search(r"\bplay_game\s+src/platform/wii/main\.c:\d+", s.stdout):
         problems.append("symbolize.py does not name play_game among the callers")
+    problems += check_crash_screen(os.path.join(base, "crash-shot.yuy2"), outdir)
     if problems:
         return problems
 
@@ -2598,7 +2685,7 @@ def run_crash(dol, outdir):
     if os.path.exists(os.path.join(base, "crash", "2.txt")):
         problems.append("a run without a crash wrote luwii/crash/2.txt")
     return problems or (f"the planted write reported (crash.c:{line}, called by play_game), "
-                        "back to the loader; the next start named the report, the one "
+                        "its screen as test_crash draws it, back to the loader; the next start named the report, the one "
                         "after did not")
 
 
