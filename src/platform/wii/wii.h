@@ -92,6 +92,13 @@ void lw_wii_video_text(void);
  * "-dirty" for uncommitted changes; "unknown" outside git), for --bench's
  * reports. In a file of its own, so that a new commit rebuilds only it. */
 extern const char lw_build_id[];
+/* The core's battery saves, under luwii/saves: "<console>/<core>" (#109:
+ * cores/<core>.mk's CORE_SYSTEM). */
+extern const char lw_core_saves[];
+/* 1: the saves of v0.1.0, all in luwii/saves, are this core's (Gambatte's)
+ * and move to its folder as each game starts (core/battery.h's
+ * lw_battery_adopt). */
+extern const int lw_core_adopts_old_saves;
 
 /* ---- audio.c ---------------------------------------------------------- */
 

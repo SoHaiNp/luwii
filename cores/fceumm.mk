@@ -25,3 +25,13 @@ CORE_TESTS := nes
 # The tests of `make test-dolphin` (local, not CI): each runs the Wii program
 # in Dolphin, as tests/<name>.py --dol.
 CORE_DOLPHIN_TESTS := nes
+
+# The console, one short lowercase word: the Wii program keeps this core's
+# battery saves in luwii/saves/<CORE_SYSTEM>/<core> (#109), so games of
+# different consoles never share one, nor cores of one console whose files
+# might differ.
+CORE_SYSTEM := nes
+
+# No: the saves of v0.1.0 in luwii/saves are the Game Boy's (see
+# cores/gambatte.mk).
+CORE_ADOPTS_OLD_SAVES := no

@@ -63,6 +63,7 @@ static int logged(const char *text)
 
 static bool rename_libfat; /* an existing name refused with EEXIST, as libfat does */
 static int rename_fail;    /* the next renames that would go through fail (EIO) */
+static int rename_pass;    /* ...after this many have gone through */
 
 int __real_rename(const char *from, const char *to);
 int __wrap_rename(const char *from, const char *to);
@@ -75,7 +76,9 @@ int __wrap_rename(const char *from, const char *to)
 		errno = EEXIST;
 		return -1;
 	}
-	if (rename_fail > 0) {
+	if (rename_fail > 0 && rename_pass > 0) {
+		rename_pass--;
+	} else if (rename_fail > 0) {
 		rename_fail--;
 		errno = EIO;
 		return -1;
@@ -658,6 +661,119 @@ static void test_own_io(void)
 	lw_battery_close(&b);
 }
 
+/* #109: the saves of before (one folder) move to the core's. */
+static void test_adopt(void)
+{
+	static const unsigned char a[] = "old save", b[] = "new save", c[] = "clock";
+	const char *got;
+	char old_dir[256], new_dir[256];
+
+	snprintf(old_dir, sizeof old_dir, "%s", path("old"));
+	snprintf(new_dir, sizeof new_dir, "%s", path("new"));
+	mkdir(old_dir, 0777);
+	mkdir(new_dir, 0777);
+
+	/* Both files move; the ROM's folder does not matter. */
+	reset_log();
+	rename_libfat = true;
+	put("old/g.srm", a, sizeof a);
+	put("old/g.rtc", c, sizeof c);
+	got = lw_battery_adopt(old_dir, new_dir, "sd:/luwii/roms/g.gb");
+	CHECK(got == new_dir);
+	CHECK(holds("new/g.srm", a, sizeof a) && holds("new/g.rtc", c, sizeof c));
+	CHECK(file_size("old/g.srm") < 0 && file_size("old/g.rtc") < 0);
+	CHECK(logged("moved ") == 2);
+
+	/* Nothing to move: nothing logged. */
+	reset_log();
+	CHECK(lw_battery_adopt(old_dir, new_dir, "g.zip") == new_dir);
+	CHECK(line_count == 0);
+
+	/* The core's folder has its own: the old one stays, untouched. */
+	reset_log();
+	put("old/g.srm", b, sizeof b);
+	CHECK(lw_battery_adopt(old_dir, new_dir, "g.gb") == new_dir);
+	CHECK(holds("new/g.srm", a, sizeof a) && holds("old/g.srm", b, sizeof b));
+	CHECK(logged("is not moved") == 1);
+	remove(path("old/g.srm"));
+	remove(path("new/g.srm"));
+	remove(path("new/g.rtc"));
+
+	/* The first move fails: nothing moved, the old folder used. */
+	reset_log();
+	put("old/g.srm", a, sizeof a);
+	put("old/g.rtc", c, sizeof c);
+	rename_fail = 1;
+	CHECK(lw_battery_adopt(old_dir, new_dir, "g.gb") == old_dir);
+	CHECK(holds("old/g.srm", a, sizeof a) && holds("old/g.rtc", c, sizeof c));
+	CHECK(file_size("new/g.srm") < 0 && file_size("new/g.rtc") < 0);
+	CHECK(logged("could not move") == 1);
+
+	/* The second fails: the first is moved back, both stay together. */
+	reset_log();
+	rename_pass = 1;
+	rename_fail = 1;
+	CHECK(lw_battery_adopt(old_dir, new_dir, "g.gb") == old_dir);
+	CHECK(holds("old/g.srm", a, sizeof a) && holds("old/g.rtc", c, sizeof c));
+	CHECK(file_size("new/g.srm") < 0 && file_size("new/g.rtc") < 0);
+	CHECK(logged("moved ") == 1 && logged("could not move") == 1 && logged("back to") == 0);
+	CHECK(rename_fail == 0 && rename_pass == 0);
+
+	/* The second fails and so does the undo: the .srm is in the new
+	 * folder, so that one is used (the .rtc left behind, logged). */
+	reset_log();
+	rename_pass = 1;
+	rename_fail = 2;
+	CHECK(lw_battery_adopt(old_dir, new_dir, "g.gb") == new_dir);
+	CHECK(holds("new/g.srm", a, sizeof a) && holds("old/g.rtc", c, sizeof c));
+	CHECK(logged("back to") == 1 && logged("are read from") == 1);
+	rename(path("new/g.srm"), path("old/g.srm"));
+
+	/* The new folder has its .srm, and the .rtc's move fails: the new
+	 * folder is used, where the game's save RAM is. */
+	reset_log();
+	put("new/g.srm", b, sizeof b);
+	rename_fail = 1;
+	CHECK(lw_battery_adopt(old_dir, new_dir, "g.gb") == new_dir);
+	CHECK(holds("new/g.srm", b, sizeof b) && holds("old/g.srm", a, sizeof a));
+	CHECK(holds("old/g.rtc", c, sizeof c) && file_size("new/g.rtc") < 0);
+	CHECK(logged("is not moved") == 1 && logged("could not move") == 1);
+	remove(path("new/g.srm"));
+	remove(path("old/g.srm"));
+	remove(path("old/g.rtc"));
+
+	/* A power cut in v0.1.0 between the delete and the rename left only
+	 * the .tmp: it moves too, and loading in the new folder recovers it. */
+	reset_log();
+	put("old/g.srm.tmp", a, sizeof a);
+	CHECK(lw_battery_adopt(old_dir, new_dir, "g.gb") == new_dir);
+	CHECK(file_size("old/g.srm.tmp") < 0 && holds("new/g.srm.tmp", a, sizeof a));
+	{
+		unsigned char mem[sizeof a];
+
+		CHECK(lw_save_file_load(path("new/g.srm"), mem, sizeof mem, NULL, 0) == LW_SAVE_LOADED);
+		CHECK(memcmp(mem, a, sizeof a) == 0 && holds("new/g.srm", a, sizeof a));
+	}
+	remove(path("new/g.srm"));
+
+	/* The new folder's newest save is its .tmp alone; an old .srm is not
+	 * moved over it (loading would take the old one and drop the .tmp). */
+	reset_log();
+	put("new/g.srm.tmp", b, sizeof b);
+	put("old/g.srm", a, sizeof a);
+	CHECK(lw_battery_adopt(old_dir, new_dir, "g.gb") == new_dir);
+	CHECK(holds("new/g.srm.tmp", b, sizeof b) && holds("old/g.srm", a, sizeof a));
+	CHECK(file_size("new/g.srm") < 0 && logged("is not moved") == 1);
+	remove(path("new/g.srm.tmp"));
+	remove(path("old/g.srm"));
+
+	rename_libfat = false;
+	remove(path("old/g.srm"));
+	remove(path("old/g.rtc"));
+	rmdir(old_dir);
+	rmdir(new_dir);
+}
+
 int main(void)
 {
 	snprintf(dir, sizeof dir, "/tmp/test_battery.XXXXXX");
@@ -678,6 +794,7 @@ int main(void)
 	test_unreadable();
 	test_off();
 	test_own_io();
+	test_adopt();
 	remove_all();
 	rmdir(dir);
 	if (failures) {

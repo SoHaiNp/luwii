@@ -9,10 +9,13 @@
  *                 plays the first in alphabetical order)
  *   last-game.dat the last game picked in the list, where it starts
  *   system/       BIOS files (the core's system directory)
- *   saves/        battery saves (core/battery.h): <game>.srm, and <game>.rtc
+ *   saves/<console>/<core>/
+ *                 battery saves (core/battery.h): <game>.srm, and <game>.rtc
  *                 for a cartridge with a clock, as RetroArch names them;
  *                 written on a thread of their own (save_writer.c) 2 to 3 s
- *                 after the game saves, and at exit
+ *                 after the game saves, and at exit. A folder per console
+ *                 and core (lw_core_saves, #109); Gambatte's own saves of
+ *                 v0.1.0, all in saves/, move there as each game starts
  *   luwii.log     this run's log (also sent to the debug UART: OSREPORT in
  *                 Dolphin, a USB Gecko on the console); the 4 before it are
  *                 luwii.1.log (the last) to luwii.4.log. Each log says
@@ -646,6 +649,22 @@ static void log_memory(const char *when)
 	        (unsigned)(((u32)SYS_GetArena2Hi() - (u32)SYS_GetArena2Lo()) / 1024));
 }
 
+/* Makes path's folders that are missing, after its first skip characters
+ * (a folder that exists already). */
+static void make_folders(char *path, size_t skip)
+{
+	char *p;
+
+	for (p = path + skip + 1; *p; p++) {
+		if (*p != '/')
+			continue;
+		*p = '\0';
+		mkdir(path, 0777);
+		*p = '/';
+	}
+	mkdir(path, 0777);
+}
+
 /* The battery save (core/battery.h): main thread only. */
 static struct lw_battery battery;
 static bool save_thread = true; /* false: --test-save-no-thread */
@@ -780,6 +799,7 @@ static const char usage_text[] =
  * game. */
 struct session {
 	const char *base, *save_dir, *shot, *ra_host;
+	const char *old_save_dir; /* luwii/saves: v0.1.0's, all cores' (#109) */
 	const char *menu_keys, *menu_shot; /* --test-menu: the first game only */
 	unsigned long max_frames, slow_ms, menu_frame;
 	const char *rom; /* the game being played */
@@ -920,7 +940,9 @@ static enum played play_game(struct session *ss, const char *rom)
 	lw_frontend_core_info(&info);
 	LW_LOGI(MOD, "%s %s: %s, %ux%u, %.4f fps, %.0f Hz", info.name, info.version, rom,
 	        av.base_width, av.base_height, av.fps, av.sample_rate);
-	if (!battery_open(ss->save_dir, rom)) {
+	if (!battery_open(lw_core_adopts_old_saves ?
+	                      lw_battery_adopt(ss->old_save_dir, ss->save_dir, rom) : ss->save_dir,
+	                  rom)) {
 		show_error(ss->wait, "Out of memory for the battery save (see the log).");
 		goto out;
 	}
@@ -1406,6 +1428,7 @@ int main(int argc, char **argv)
 {
 	static struct lw_cli_options options;
 	static char rom_path[PATH_MAX_LEN], system_dir[PATH_MAX_LEN], save_dir[PATH_MAX_LEN];
+	static char old_save_dir[PATH_MAX_LEN];
 	static char log_path[PATH_MAX_LEN];
 	char *words[MAX_WORDS];
 	size_t nwords = 0, file_words = 0, i;
@@ -1699,9 +1722,10 @@ int main(int argc, char **argv)
 	 * now, this thread wrote the lines itself. */
 	log_writer_start();
 	snprintf(system_dir, sizeof system_dir, "%s/system", base);
-	snprintf(save_dir, sizeof save_dir, "%s/saves", base);
+	snprintf(old_save_dir, sizeof old_save_dir, "%s/saves", base);
+	snprintf(save_dir, sizeof save_dir, "%s/saves/%s", base, lw_core_saves);
 	mkdir(system_dir, 0777);
-	mkdir(save_dir, 0777);
+	make_folders(save_dir, strlen(base));
 	memset(&config, 0, sizeof config);
 	config.system_dir = system_dir;
 	config.save_dir = save_dir;
@@ -1729,6 +1753,7 @@ int main(int argc, char **argv)
 	memset(&ss, 0, sizeof ss);
 	ss.base = base;
 	ss.save_dir = save_dir;
+	ss.old_save_dir = old_save_dir;
 	ss.shot = shot;
 	ss.ra_host = ra_host;
 	ss.menu_keys = menu_keys;

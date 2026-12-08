@@ -1,8 +1,10 @@
 #include "core/battery.h"
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #include "core/log.h"
 #include "core/osd.h"
@@ -48,6 +50,94 @@ bool lw_battery_path(char *out, size_t size, const char *save_dir, const char *g
 		return false;
 	len = snprintf(out, size, "%s/%.*s%s", save_dir, (int)stem, name, ext);
 	return len > 0 && (size_t)len < size;
+}
+
+static bool exists(const char *path)
+{
+	struct stat st;
+
+	return stat(path, &st) == 0;
+}
+
+/* One move of lw_battery_adopt, to undo. */
+struct adopt_move {
+	char from[LW_SAVE_PATH_MAX], to[LW_SAVE_PATH_MAX];
+};
+
+/* path plus suffix ("" or ".tmp") into out. */
+static bool with_suffix(char *out, size_t size, const char *path, const char *suffix)
+{
+	int len = snprintf(out, size, "%s%s", path, suffix);
+
+	return len > 0 && (size_t)len < size;
+}
+
+const char *lw_battery_adopt(const char *old_dir, const char *dir, const char *game_path)
+{
+	/* A save is the file and its .tmp (save_file.h: the .tmp alone can be
+	 * the only whole copy), so both move together, or neither. */
+	static const char *const suffix[2] = { "", ".tmp" };
+	struct adopt_move moves[LW_BATTERY_KINDS * 2];
+	unsigned n = 0, k, s;
+	bool skipped = false, undone = true;
+
+	for (k = 0; k < LW_BATTERY_KINDS; k++) {
+		char from[LW_SAVE_PATH_MAX], to[LW_SAVE_PATH_MAX];
+		char f[2][LW_SAVE_PATH_MAX], t[2][LW_SAVE_PATH_MAX];
+		bool here = false, there = false;
+
+		if (!lw_battery_path(from, sizeof from, old_dir, game_path, kind_ext[k]) ||
+		    !lw_battery_path(to, sizeof to, dir, game_path, kind_ext[k]))
+			continue;
+		for (s = 0; s < 2; s++) {
+			if (!with_suffix(f[s], sizeof f[s], from, suffix[s]) ||
+			    !with_suffix(t[s], sizeof t[s], to, suffix[s]))
+				goto next_kind;
+			here |= exists(f[s]);
+			there |= exists(t[s]);
+		}
+		if (!here)
+			continue;
+		if (there) {
+			LW_LOGW(MOD, "%s is not moved: %s has the game's %s already (it is used)", from,
+			        dir, kind_name[k]);
+			skipped = true;
+			continue;
+		}
+		for (s = 0; s < 2; s++) {
+			if (!exists(f[s]))
+				continue;
+			if (rename(f[s], t[s]) != 0) {
+				LW_LOGW(MOD, "could not move %s to %s (%s)", f[s], t[s], strerror(errno));
+				goto failed;
+			}
+			snprintf(moves[n].from, sizeof moves[n].from, "%s", f[s]);
+			snprintf(moves[n].to, sizeof moves[n].to, "%s", t[s]);
+			n++;
+			LW_LOGI(MOD, "moved %s to %s (#109: a folder per console and core)", f[s], t[s]);
+		}
+next_kind:;
+	}
+	return dir;
+
+failed:
+	while (n > 0) {
+		n--;
+		if (rename(moves[n].to, moves[n].from) != 0) {
+			LW_LOGE(MOD, "could not move %s back to %s (%s)", moves[n].to, moves[n].from,
+			        strerror(errno));
+			undone = false;
+		}
+	}
+	/* The old folder only if it holds all the game's saves again: else
+	 * some are in dir already (skipped, or not moved back). */
+	if (skipped || !undone) {
+		LW_LOGW(MOD, "the game's saves are read from %s; what is left in %s stays there", dir,
+		        old_dir);
+		return dir;
+	}
+	LW_LOGW(MOD, "the game's saves stay in %s this time", old_dir);
+	return old_dir;
 }
 
 void lw_battery_init(struct lw_battery *b, const struct lw_battery_io *io)

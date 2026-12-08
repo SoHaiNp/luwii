@@ -54,12 +54,18 @@
 CORE ?= gambatte
 # What the build needs to know about the core (#101): CORE_MAKEFILE,
 # CORE_TARGET, CORE_LICENSE, CORE_LICENSE_AS, CORE_APP, CORE_TESTS,
-# CORE_DOLPHIN_TESTS.
+# CORE_DOLPHIN_TESTS, CORE_SYSTEM, CORE_ADOPTS_OLD_SAVES.
 CORE_CONF := cores/$(CORE).mk
 ifeq ($(wildcard $(CORE_CONF)),)
 $(error no $(CORE_CONF): every core needs one (see docs/cores.md))
 endif
 include $(CORE_CONF)
+ifneq ($(words $(CORE_SYSTEM))$(shell printf '%s' "$(subst ",,$(subst ',,$(CORE_SYSTEM)))" | grep -xE '[a-z0-9]+'),1$(CORE_SYSTEM))
+$(error $(CORE_CONF): CORE_SYSTEM must be one lowercase word (the console), not "$(CORE_SYSTEM)")
+endif
+ifneq ($(words $(CORE_ADOPTS_OLD_SAVES))$(filter $(CORE_ADOPTS_OLD_SAVES),yes no),1$(strip $(CORE_ADOPTS_OLD_SAVES)))
+$(error $(CORE_CONF): CORE_ADOPTS_OLD_SAVES must be yes or no, not "$(CORE_ADOPTS_OLD_SAVES)")
+endif
 
 # Sanitizer builds go to their own folders, so they never mix with the normal
 # objects. tools/build-core.sh gets the same flags through LUWII_SAN_FLAGS.
@@ -441,7 +447,9 @@ $(WII_LIB) $(WII_COMMON_LIB) &: $(CORE_OVERRIDES) $(CORE_HEAD) $(CORE_CONF)
 	tools/build-core.sh $(CORE) wii
 
 # The commit the program is built from (lw_build_id, platform/wii/wii.h), for
-# --bench's reports. Rewritten only when it changes, so only its object is
+# --bench's reports, and the core's saves folder (lw_core_saves,
+# lw_core_adopts_old_saves: #109). Rewritten only when it changes (a new
+# commit, another CORE), so only its object is
 # rebuilt; compiled by the rule of every Wii object (its .d file names it for
 # check-licenses).
 WII_BUILD_ID_C := build/wii/gen/build_id.c
@@ -451,7 +459,9 @@ $(WII_BUILD_ID_C): FORCE
 	@id=$$(git describe --always --dirty --abbrev=12 2>/dev/null || echo unknown); \
 	printf '%s\n' '/* SPDX-License-Identifier: MIT */' \
 	  '/* Made by the Makefile: the commit of this build (LuWii, LICENSE). */' \
-	  "const char lw_build_id[] = \"$$id\";" > $@.new; \
+	  "const char lw_build_id[] = \"$$id\";" \
+	  'const char lw_core_saves[] = "$(CORE_SYSTEM)/$(CORE)";' \
+	  'const int lw_core_adopts_old_saves = $(if $(filter yes,$(CORE_ADOPTS_OLD_SAVES)),1,0);' > $@.new; \
 	if cmp -s $@.new $@; then rm -f $@.new; else mv $@.new $@; fi
 
 FORCE:
