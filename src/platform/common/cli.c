@@ -106,8 +106,6 @@ static bool file_read(void *user, size_t offset, void *buf, size_t n)
 	       fread(buf, 1, n, f) == n;
 }
 
-/* The zip at path, opened: game NULL asks lw_zip_has_game (problems at
- * debug level), else lw_zip_find_game. */
 /* Opens the zip at path for its game (game) or only its kinds (kinds,
  * logged at debug level: for the game list, #114). */
 static enum lw_zip_result open_zip(const char *path, const char *extensions,

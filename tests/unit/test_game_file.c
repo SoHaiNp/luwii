@@ -26,7 +26,7 @@ static char dir[64];
 #define GB "gb|gbc|dmg"
 #define NES "nes|fds|unf|unif"
 
-static unsigned char zb[256];
+static unsigned char zb[1024];
 static size_t zlen;
 
 static void p16(unsigned v)
@@ -98,7 +98,8 @@ static bool listed(const char *name, const char *ext, bool *other)
 int main(void)
 {
 	static const char *const names[] = { "Game.gb", "NES game.zip", "GB game.zip", "Readme.zip",
-	                                     "Broken.zip", "Game.GBC", ".hidden.zip", "notes.txt" };
+	                                     "Broken.zip", "Game.GBC", ".hidden.zip", "notes.txt",
+	                                     "Long name.zip" };
 	char path[128];
 	bool other;
 	size_t i;
@@ -116,6 +117,17 @@ int main(void)
 	put_zip("Readme.zip", "readme.txt");
 	put_zip(".hidden.zip", "Game.gb");
 	put("Broken.zip", "PK\x03\x04 a zip cut short, longer than an end record");
+	{
+		/* Its only file's name is too long to read (over 255 bytes):
+		 * it might be a game, so it stays in every list. */
+		char inner[300] = "";
+		int k;
+
+		for (k = 0; k < 130; k++)
+			strcat(inner, "d/");
+		strcat(inner, "Game.nes");
+		put_zip("Long name.zip", inner);
+	}
 	snprintf(path, sizeof path, "%s/Folder.zip", dir);
 	mkdir(path, 0777);
 
@@ -129,6 +141,8 @@ int main(void)
 	CHECK(listed("Broken.zip", GB, &other) && !other);
 	CHECK(listed("Folder.zip", GB, &other) && !other);
 	CHECK(listed("Missing.zip", GB, &other) && !other);
+	CHECK(listed("Long name.zip", GB, &other) && !other);
+	CHECK(listed("Long name.zip", NES, &other) && !other);
 	/* By name: never opened. */
 	CHECK(!listed(".hidden.zip", GB, &other) && !other);
 	CHECK(!listed("notes.txt", GB, &other) && !other);

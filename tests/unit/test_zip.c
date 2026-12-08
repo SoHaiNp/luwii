@@ -23,7 +23,7 @@ static int failures;
 	} while (0)
 
 #define EXT "gb|gbc|dmg"
-#define MAX_FILES 4
+#define MAX_FILES 12
 
 struct file {
 	const char *name;
@@ -83,6 +83,8 @@ static void make_zip(struct zip *z, const struct file *files, int count, const c
 	size_t central_len = 0;
 	int i;
 
+	if (count > MAX_FILES)
+		abort(); /* the arrays above hold MAX_FILES */
 	memset(z, 0, sizeof *z);
 	for (i = 0; i < count; i++) {
 		const struct file *f = &files[i];
@@ -196,6 +198,20 @@ static bool counted_read(void *user, size_t offset, void *buf, size_t n)
 	return true;
 }
 
+/* As the game list decides (platform/common/cli.c's lw_cli_zip_listed):
+ * OK, NO_GAME, UNSUPPORTED for "may hold anything", or why it is unread. */
+static enum lw_zip_result game_for(const struct lw_zip_source *src, const char *ext)
+{
+	struct lw_zip_kinds k;
+	enum lw_zip_result r = lw_zip_kinds(src, &k);
+
+	if (r != LW_ZIP_OK)
+		return r;
+	if (lw_zip_kinds_have(&k, ext))
+		return LW_ZIP_OK;
+	return k.unknown ? LW_ZIP_UNSUPPORTED : LW_ZIP_NO_GAME;
+}
+
 static enum lw_zip_result has(const struct zip *z, const char *ext, struct counted *c)
 {
 	struct lw_zip_source src;
@@ -206,7 +222,7 @@ static enum lw_zip_result has(const struct zip *z, const char *ext, struct count
 	src.user = c;
 	src.size = z->len;
 	src.read = counted_read;
-	return lw_zip_has_game(&src, ext);
+	return game_for(&src, ext);
 }
 
 static enum lw_zip_result probe(const struct zip *z, const char *ext)
@@ -437,7 +453,7 @@ int main(void)
 		CHECK(lw_zip_find_game(&src, EXT, LW_ZIP_GAME_MAX, &g) == LW_ZIP_READ_ERROR && !g.data);
 	}
 
-	/* lw_zip_has_game (#114): the directory only, quiet. */
+	/* lw_zip_kinds (#114): the directory only, quiet. */
 	{
 		static const unsigned char nes[100] = { 'N', 'E', 'S', 0x1a };
 		struct counted c;
@@ -461,6 +477,49 @@ int main(void)
 		f[2] = file("Game.gb", rom, sizeof rom, 8);
 		make_zip(&z, f, 3, NULL);
 		CHECK(has(&z, EXT, &c) == LW_ZIP_OK && has(&z, "nes|fds", &c) == LW_ZIP_OK);
+		/* The kinds themselves: every file's extension, once, lower
+		 * case, in the directory's order; hidden files, __MACOSX/,
+		 * folders and extensions no core has (not 1 to 8 letters or
+		 * digits) left out. */
+		{
+			struct file fs[8];
+			struct lw_zip_kinds k;
+			struct lw_zip_source src;
+
+			fs[0] = file("readme.txt", readme, sizeof readme, 0);
+			fs[1] = file("roms/", readme, 0, 0);
+			fs[2] = file("roms/Game.NES", rom, sizeof rom, 8);
+			fs[3] = file("__MACOSX/roms/._Game.gb", rom, sizeof rom, 0);
+			fs[4] = file("roms/.hidden.gbc", rom, sizeof rom, 0);
+			fs[5] = file("roms/Other.nes", rom, sizeof rom, 0);
+			fs[6] = file("notes.a-b", readme, sizeof readme, 0);
+			fs[7] = file("long.abcdefghi", readme, sizeof readme, 0);
+			make_zip(&z, fs, 8, NULL);
+			src.user = &c;
+			src.size = z.len;
+			src.read = counted_read;
+			c.z = &z;
+			CHECK(lw_zip_kinds(&src, &k) == LW_ZIP_OK && strcmp(k.exts, "txt|nes") == 0 &&
+			      !k.unknown);
+			CHECK(lw_zip_kinds_have(&k, "nes|fds") && lw_zip_kinds_have(&k, "NES") &&
+			      !lw_zip_kinds_have(&k, EXT) && !lw_zip_kinds_have(&k, "ne"));
+			/* More kinds than LW_ZIP_KINDS_MAX holds: may hold anything. */
+			{
+				static char names[12][16];
+				struct file many[12];
+				int n;
+
+				for (n = 0; n < 12; n++) {
+					snprintf(names[n], sizeof names[n], "f.ext%03d", n);
+					many[n] = file(names[n], readme, sizeof readme, 0);
+				}
+				make_zip(&z, many, 12, NULL);
+				src.size = z.len;
+				CHECK(lw_zip_kinds(&src, &k) == LW_ZIP_OK && k.unknown &&
+				      strlen(k.exts) <= LW_ZIP_KINDS_MAX);
+				CHECK(game_for(&src, "nes") == LW_ZIP_UNSUPPORTED);
+			}
+		}
 		/* A comment: the long way, and the same answer. */
 		make_zip(&z, f, 3, "a comment after the end record");
 		CHECK(has(&z, "nes|fds", &c) == LW_ZIP_OK && c.reads == 3);

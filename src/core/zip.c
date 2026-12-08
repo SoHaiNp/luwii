@@ -440,20 +440,6 @@ bool lw_zip_kinds_have(const struct lw_zip_kinds *k, const char *extensions)
 	return false;
 }
 
-enum lw_zip_result lw_zip_has_game(const struct lw_zip_source *src, const char *extensions)
-{
-	struct lw_zip_kinds k;
-	enum lw_zip_result r = lw_zip_kinds(src, &k);
-
-	if (r != LW_ZIP_OK)
-		return r;
-	if (lw_zip_kinds_have(&k, extensions))
-		return LW_ZIP_OK;
-	/* A name too long to read might be the game: not "no game", so the
-	 * zip stays listed and opening it says what is wrong. */
-	return k.unknown ? LW_ZIP_UNSUPPORTED : LW_ZIP_NO_GAME;
-}
-
 static bool memory_read(void *user, size_t offset, void *buf, size_t n)
 {
 	memcpy(buf, ((struct memory *)user)->bytes + offset, n);
