@@ -1532,7 +1532,7 @@ def run_game_list(dol, outdir):
 
 
 def run_zip_game(dol, outdir):
-    # Three games, sorted: Broken.zip (damaged), cgb-acid2.gbc,
+    # Three games, sorted: Broken.zip (cut in half), cgb-acid2.gbc,
     # dmg-acid2.zip; left out (#114), two zips without a Game Boy game: a
     # NES game's, and one with only a readme. The list starts on
     # cgb-acid2.gbc (last-game.dat): up, A picks Broken.zip, which stays
@@ -1544,8 +1544,13 @@ def run_zip_game(dol, outdir):
     for name in os.listdir(os.path.join(base, "roms")):
         os.remove(os.path.join(base, "roms", name))
     roms = os.path.join(base, "roms")
-    with open(os.path.join(roms, "Broken.zip"), "wb") as f:
-        f.write(b"PK\x03\x04 not a whole zip")
+    # A real zip cut in half (longer than an end record: the end record is
+    # looked for in its last 22 bytes, then in the last 64 KB).
+    broken = os.path.join(roms, "Broken.zip")
+    with zipfile.ZipFile(broken, "w", zipfile.ZIP_DEFLATED) as z:
+        z.write(os.path.join(acid2.ROMS, "dmg-acid2", "dmg-acid2.gb"), "dmg-acid2.gb")
+    with open(broken, "r+b") as f:
+        f.truncate(os.path.getsize(broken) // 2)
     with zipfile.ZipFile(os.path.join(roms, "Readme.zip"), "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr("readme.txt", "No game in this zip.\n")
     with zipfile.ZipFile(os.path.join(roms, "Another console.zip"), "w") as z:
@@ -1567,6 +1572,10 @@ def run_zip_game(dol, outdir):
         return [f"run-dolphin.sh failed ({proc.returncode}) or the program did not exit"]
     problems = []
     said = "Broken.zip: The zip file is damaged."
+    # Each zip left out is named (in the folder's order).
+    for name in ("Another console.zip", "Readme.zip"):
+        if f"left out: {name} (no game for this core inside)" not in log:
+            problems.append(f"no 'left out: {name}' line")
     for line in ("2 zips left out: no game for this core inside",
                  "game list: 3 games, starting on cgb-acid2.gbc", "game list: picked Broken.zip",
                  said, "error screen closed by HOME",

@@ -508,11 +508,11 @@ static bool first_rom(const char *base, const char *extensions, char *out, size_
 	while ((e = readdir(d)) != NULL) {
 		bool other;
 
-		if (strlen(e->d_name) >= sizeof best ||
+		/* The name first: only a zip that would come first is read. */
+		if (strlen(e->d_name) >= sizeof best || (best[0] && strcasecmp(e->d_name, best) >= 0) ||
 		    !lw_cli_is_game_file(dir, e->d_name, extensions, &other))
 			continue;
-		if (!best[0] || strcasecmp(e->d_name, best) < 0)
-			strcpy(best, e->d_name);
+		strcpy(best, e->d_name);
 	}
 	closedir(d);
 	if (!best[0])

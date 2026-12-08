@@ -209,6 +209,13 @@ static enum lw_zip_result has(const struct zip *z, const char *ext, struct count
 	return lw_zip_has_game(&src, ext);
 }
 
+static enum lw_zip_result probe(const struct zip *z, const char *ext)
+{
+	struct counted c;
+
+	return has(z, ext, &c);
+}
+
 static bool failing_read(void *user, size_t offset, void *buf, size_t n)
 {
 	(void)user;
@@ -292,6 +299,9 @@ int main(void)
 		f[0] = file(long_name, other, sizeof other, 0);
 		make_zip(&z, f, 1, NULL);
 		CHECK(find(&z, LW_ZIP_GAME_MAX, &g) == LW_ZIP_NO_GAME && !g.data);
+		/* For the game list, a name too long to read might be the game:
+		 * not "no game", so the zip stays listed (#114). */
+		CHECK(probe(&z, EXT) == LW_ZIP_UNSUPPORTED);
 		f[1] = file("Game.gb", rom, sizeof rom, 8);
 		make_zip(&z, f, 2, NULL);
 		CHECK(find(&z, LW_ZIP_GAME_MAX, &g) == LW_ZIP_OK && same(&g, rom, sizeof rom) &&
@@ -442,6 +452,11 @@ int main(void)
 		/* No comment: the end record and the directory, two reads, no
 		 * file data. */
 		CHECK(c.reads == 2 && c.bytes == 22 + (z.eocd - z.central));
+		/* The reverse: a Game Boy game's zip is not the NES's. */
+		f[0] = file("Game.gbc", rom, sizeof rom, 8);
+		make_zip(&z, f, 1, NULL);
+		CHECK(has(&z, "nes|fds", &c) == LW_ZIP_NO_GAME && has(&z, EXT, &c) == LW_ZIP_OK);
+		f[0] = file("readme.txt", readme, sizeof readme, 0);
 		/* Both consoles' games: in both lists. */
 		f[2] = file("Game.gb", rom, sizeof rom, 8);
 		make_zip(&z, f, 3, NULL);

@@ -29,6 +29,7 @@ struct entry {
 	char name[LW_ZIP_NAME_MAX + 1];
 	unsigned flags, method;
 	uint32_t crc, packed, size, local;
+	unsigned too_long; /* files skipped: a name over LW_ZIP_NAME_MAX bytes */
 };
 
 static unsigned get16(const unsigned char *p)
@@ -221,13 +222,15 @@ static enum lw_zip_result find_entry(const struct lw_zip_source *src, const char
 		r = LW_ZIP_OK;
 		break;
 	}
+	out->too_long = too_long;
 	if (r == LW_ZIP_NO_GAME && too_long)
 		lw_log(MOD, lvl, "no file with an extension of %s among its %u files (%u skipped: name "
 		             "over %d bytes)", extensions, files, too_long, LW_ZIP_NAME_MAX);
 	else if (r == LW_ZIP_NO_GAME)
 		lw_log(MOD, lvl, "no file with an extension of %s among its %u files", extensions, files);
 	else if (too_long)
-		lw_log(MOD, lvl == 'E' ? 'W' : lvl, "%u file(s) before %s skipped: name over %d bytes", too_long, out->name,
+		lw_log(MOD, lvl == 'E' ? 'W' : lvl, "%u file(s) before %s skipped: name over %d bytes",
+		       too_long, out->name,
 		        LW_ZIP_NAME_MAX);
 	free(dir);
 	return r;
@@ -379,8 +382,13 @@ struct memory {
 enum lw_zip_result lw_zip_has_game(const struct lw_zip_source *src, const char *extensions)
 {
 	struct entry e;
+	enum lw_zip_result r;
 
-	return find_entry(src, extensions, &e, 'D');
+	e.too_long = 0;
+	r = find_entry(src, extensions, &e, 'D');
+	/* A name too long to read might be the game: not "no game", so the
+	 * zip stays listed and opening it says what is wrong. */
+	return r == LW_ZIP_NO_GAME && e.too_long ? LW_ZIP_UNSUPPORTED : r;
 }
 
 static bool memory_read(void *user, size_t offset, void *buf, size_t n)

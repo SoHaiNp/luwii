@@ -22,12 +22,14 @@
 #include "core/log.h"
 #include "core/save_file.h"
 #include "core/test_keys.h"
+#include "core/zip.h"
 #include "platform/common/cli.h"
 
 #define MOD "list"
 #define LAST_FILE "last-game.dat"
 #define LAST_BYTES (LW_GAME_LIST_NAME_MAX + 1)
 #define PATH_LEN 512
+#define LEFT_OUT_NAMED 10 /* zips left out named in the log, each time the list is read */
 
 /* --test-list (core/test_keys.h: one script each time the list shows):
  * the screenshot at this refresh; without a pick by TEST_LIMIT refreshes,
@@ -38,6 +40,53 @@
 bool lw_wii_list_test_valid(const char *keys)
 {
 	return lw_test_keys_valid(keys);
+}
+
+/* What each zip in roms/ holds, for the whole run (#114): reading a zip's
+ * directory costs a few milliseconds on a card, and the list comes back
+ * after every game. A name's answer stands until the program exits. */
+#define ZIP_CACHE_SLOTS 4096 /* a power of two, over twice LW_GAME_LIST_MAX */
+static struct {
+	char *name;
+	bool game, other;
+} zip_cache[ZIP_CACHE_SLOTS];
+static unsigned zip_cached;
+
+static unsigned zip_slot(const char *key)
+{
+	uint32_t h = 2166136261u; /* FNV-1a */
+	const char *p;
+	unsigned i;
+
+	for (p = key; *p; p++)
+		h = (h ^ (unsigned char)*p) * 16777619u;
+	for (i = h & (ZIP_CACHE_SLOTS - 1); zip_cache[i].name; i = (i + 1) & (ZIP_CACHE_SLOTS - 1))
+		if (strcmp(zip_cache[i].name, key) == 0)
+			break;
+	return i;
+}
+
+static bool is_listed(const char *dir, const char *name, const char *extensions, bool *other)
+{
+	unsigned i;
+	bool game;
+
+	*other = false;
+	if (!lw_zip_is_zip_name(name))
+		return lw_cli_is_game_file(dir, name, extensions, other);
+	i = zip_slot(name);
+	if (zip_cache[i].name) {
+		*other = zip_cache[i].other;
+		return zip_cache[i].game;
+	}
+	game = lw_cli_is_game_file(dir, name, extensions, other);
+	/* Kept while there is room (half the table: probes stay short). */
+	if (zip_cached < ZIP_CACHE_SLOTS / 2 && (zip_cache[i].name = strdup(name)) != NULL) {
+		zip_cache[i].game = game;
+		zip_cache[i].other = *other;
+		zip_cached++;
+	}
+	return game;
 }
 
 static bool scan(const char *base, const char *extensions, struct lw_game_list *list)
@@ -54,17 +103,24 @@ static bool scan(const char *base, const char *extensions, struct lw_game_list *
 	if (!d)
 		return false;
 	while ((e = readdir(d)) != NULL) {
-		if (lw_cli_is_game_file(dir, e->d_name, extensions, &other))
+		/* A full list takes no more: nothing to read for it. */
+		if (list->count >= LW_GAME_LIST_MAX) {
+			if (lw_game_list_is_game(e->d_name, extensions))
+				lw_game_list_add(list, e->d_name); /* counted as left out */
+			continue;
+		}
+		if (is_listed(dir, e->d_name, extensions, &other))
 			lw_game_list_add(list, e->d_name);
-		others += other;
+		if (other && ++others <= LEFT_OUT_NAMED)
+			LW_LOGI(MOD, "left out: %s (no game for this core inside)", e->d_name);
 	}
 	closedir(d);
-	/* Each zip's directory read (#114): the time it takes, for a big card. */
+	/* Each zip's directory read once a run (#114): the time it takes. */
 	LW_LOGI(MOD, "%s read in %lu ms: %lu games", dir,
 	        (unsigned long)(lw_log_now_ms() - start), (unsigned long)list->count);
 	if (others)
-		LW_LOGI(MOD, "%lu zip%s left out: no game for this core inside",
-		        others, others == 1 ? "" : "s");
+		LW_LOGI(MOD, "%lu zip%s left out: no game for this core inside%s", others,
+		        others == 1 ? "" : "s", others > LEFT_OUT_NAMED ? " (the first named above)" : "");
 	if (list->left_out)
 		LW_LOGW(MOD, "%lu games in %s left out of the list (more than %d, or a name too long)",
 		        (unsigned long)list->left_out, dir, LW_GAME_LIST_MAX);

@@ -111,10 +111,16 @@ const char *lw_battery_adopt(const char *old_dir, const char *dir, const char *g
 				LW_LOGW(MOD, "could not move %s to %s (%s)", f[s], t[s], strerror(errno));
 				goto failed;
 			}
-			/* Arrays of one size: a plain copy (snprintf made GCC warn of
-			 * a truncation that cannot happen). */
-			memcpy(moves[n].from, f[s], sizeof moves[n].from);
-			memcpy(moves[n].to, t[s], sizeof moves[n].to);
+			/* Arrays of one size (checked below at compile time): a
+			 * plain copy (snprintf made GCC warn of a truncation that
+			 * cannot happen). */
+			{
+				typedef char same_size[sizeof moves[0].from == sizeof f[0] &&
+				                       sizeof moves[0].to == sizeof t[0] ? 1 : -1];
+				(void)sizeof(same_size);
+			}
+			memcpy(moves[n].from, f[s], sizeof f[s]);
+			memcpy(moves[n].to, t[s], sizeof t[s]);
 			n++;
 			LW_LOGI(MOD, "moved %s to %s (#109: a folder per console and core)", f[s], t[s]);
 		}

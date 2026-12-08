@@ -135,12 +135,6 @@ static enum lw_zip_result open_zip(const char *path, const char *extensions,
 	return r;
 }
 
-static enum lw_zip_result read_zip(const char *path, const char *extensions,
-                                   struct lw_zip_game *game)
-{
-	return open_zip(path, extensions, game);
-}
-
 bool lw_cli_is_game_file(const char *dir, const char *name, const char *extensions,
                          bool *zip_without_game)
 {
@@ -181,7 +175,7 @@ bool lw_cli_read_rom(const char *path, const char *extensions, struct lw_cli_rom
 		}
 		return true;
 	}
-	r = read_zip(path, extensions, &game);
+	r = open_zip(path, extensions, &game);
 	if (r != LW_ZIP_OK) {
 		LW_LOGE(MOD, "%s: %s", path, lw_zip_result_text(r));
 		snprintf(err, err_size, "%s", lw_zip_result_text(r));
