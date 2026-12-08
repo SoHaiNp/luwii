@@ -193,8 +193,7 @@ tool objcopy --redefine-syms="$SYMS" "$LIB_NAME" luwii-prefixed-core.a
 tool objcopy --redefine-syms="$SYMS" "$COMMON_LIB" luwii-prefixed-common.a
 # Checked, not assumed: no name of the core's left unprefixed.
 left=$(tool nm -g --defined-only -P luwii-prefixed-core.a luwii-prefixed-common.a |
-	awk -v p="${CORE}_" 'NF >= 2 && $2 ~ /^[A-Za-z]$/ && index($1, p) != 1 { print $1 }' |
-	head -5)
+	awk -v p="${CORE}_" 'NF >= 2 && $2 ~ /^[A-Za-z]$/ && index($1, p) != 1 && n++ < 5 { print $1 }')
 [ -z "$left" ] || {
 	echo "$CORE: names left without the prefix: $left" >&2
 	exit 1

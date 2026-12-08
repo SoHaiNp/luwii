@@ -1561,7 +1561,8 @@ int main(int argc, char **argv)
 	struct lw_frontend_config config;
 	struct lw_platform platform;
 	const char *extensions; /* every core's: what the program plays */
-	/* "No game found: put a .gb, .gbc, .dmg or .zip file in luwii/roms." */
+	/* "No game found: put a .gb, .gbc, .dmg, .fds, .nes, .unf, .unif or .zip
+	 * file in luwii/roms." */
 	static char no_game[160];
 	char kinds[96];
 	/* The health overlay's text (each second) and the log's (#13). */
@@ -1854,8 +1855,8 @@ int main(int argc, char **argv)
 	log_writer_start();
 	snprintf(system_dir, sizeof system_dir, "%s/system", base);
 	snprintf(old_save_dir, sizeof old_save_dir, "%s/saves", base);
-	/* Each core's own folder in it (save_dir_per_core): made as its game
-	 * starts. */
+	/* Each core's own folder in it (save_dir_per_core): made for every
+	 * core once the cores are up, below. */
 	snprintf(save_dir, sizeof save_dir, "%s/saves", base);
 	mkdir(system_dir, 0777);
 	memset(&config, 0, sizeof config);

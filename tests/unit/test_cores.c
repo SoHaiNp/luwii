@@ -6,8 +6,8 @@
  *
  *   test_cores <gb rom> <nes rom>
  *
- * Built with every core of CORES (the generated table); the ROMs come from
- * tests/cores.py (dmg-acid2 and tests/nes_rom.py's). */
+ * Built with the default CORES (the generated table); the Makefile gives
+ * it tests/roms/dmg-acid2/dmg-acid2.gb and a ROM tests/nes_rom.py writes. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

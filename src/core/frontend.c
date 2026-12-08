@@ -548,7 +548,7 @@ bool lw_frontend_init(const struct lw_platform *platform,
 		if (c->api->api_version() != RETRO_API_VERSION) {
 			LW_LOGE(MOD, "core %s: API version %u, frontend expects %u", c->api->id,
 			        c->api->api_version(), (unsigned)RETRO_API_VERSION);
-			return false;
+			goto fail;
 		}
 		fill_info(c, &info);
 		LW_LOGI(MOD, "core %s %s (%s: %s)", info.name, info.version, info.system,
@@ -558,7 +558,7 @@ bool lw_frontend_init(const struct lw_platform *platform,
 		if (n && used + (used ? 1 : 0) + n >= sizeof fe.extensions) {
 			LW_LOGE(MOD, "the cores' extensions do not fit in %u characters",
 			        (unsigned)sizeof fe.extensions - 1);
-			return false;
+			goto fail;
 		}
 		if (n) {
 			if (used)
@@ -572,17 +572,14 @@ bool lw_frontend_init(const struct lw_platform *platform,
 		    snprintf(c->save_dir, sizeof c->save_dir, "%s/%s/%s", fe.config.save_dir,
 		             info.system, info.id) >= (int)sizeof c->save_dir) {
 			LW_LOGE(MOD, "the saves folder's path is too long: %s", fe.config.save_dir);
-			return false;
+			goto fail;
 		}
 		/* Cores declare their options here. */
 		fe.cur = c;
 		c->api->set_environment(environment);
 	}
-	if (!apply_option_settings()) {
-		deinit_cores();
-		memset(&fe, 0, sizeof fe);
-		return false;
-	}
+	if (!apply_option_settings())
+		goto fail;
 	for (k = 0; k < fe.count; k++) {
 		fe.cur = &fe.cores[k];
 		fe.cur->api->set_video_refresh(video_refresh);
@@ -596,6 +593,12 @@ bool lw_frontend_init(const struct lw_platform *platform,
 	fe.cur = &fe.cores[0];
 	fe.initialized = true;
 	return true;
+
+fail:
+	/* No core was initialized yet: only the options some declared. */
+	deinit_cores();
+	memset(&fe, 0, sizeof fe);
+	return false;
 }
 
 size_t lw_frontend_core_count(void)

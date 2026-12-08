@@ -63,7 +63,7 @@
 # builds a program named after it: luwii-fceumm, apps/luwii-fceumm.
 DEFAULT_CORES := gambatte fceumm
 CORES ?= $(DEFAULT_CORES)
-ifneq ($(origin CORE),undefined)
+ifeq ($(origin CORE),command line)
 $(error CORE= is gone (#115): the program holds every core of CORES (default: $(DEFAULT_CORES)); \
   CORES=$(CORE) builds one with that core alone)
 endif
@@ -373,8 +373,11 @@ cores_c = printf '%s\n' '/* SPDX-License-Identifier: MIT */' \
 	  'const struct lw_core_api lw_cores[] = {' \
 	  $(foreach c,$(CORES),'	LW_CORE_ENTRY($(c), "$($(c)_SYSTEM)", $(if $(filter yes,$($(c)_ADOPTS_OLD_SAVES)),true,false)),') \
 	  '};' 'const size_t lw_core_count = sizeof lw_cores / sizeof lw_cores[0];'
+# FORCE: CORES' order may change with nothing else (it decides which core
+# gets an extension two take); cmp keeps the file, and its object, when the
+# text is the same.
 define cores_c_rule
-$(1): $$(CORE_CONFS) Makefile
+$(1): $$(CORE_CONFS) Makefile FORCE
 	@mkdir -p $$(dir $$@)
 	@$$(cores_c) > $$@.new; if cmp -s $$@.new $$@; then rm -f $$@.new; else mv $$@.new $$@; fi
 endef
@@ -643,7 +646,7 @@ clean:
 
 -include $(sort $(LINUX_OBJ:.o=.d) $(SDL2_OBJ:.o=.d) $(WII_OBJ:.o=.d) $(WII_PLAT_OBJ:.o=.d) \
                 $(HTTP_CORE_OBJ:.o=.d) \
-                $(RC_OBJ:.o=.d) $(WII_RC_OBJ:.o=.d)) \
+                $(RC_OBJ:.o=.d) $(WII_RC_OBJ:.o=.d) $(WII_CORES_O:.o=.d)) \
          $(wildcard $(OUT)/obj/tests/*.d $(OUT)/obj/tests/unit/*.d \
                     $(OUT)/obj/src/platform/common/http_posix.d $(OUT)/obj/src/platform/wii/*.d \
                     build/wii/obj/tests/*.d $(WII_NET_OBJ:.o=.d))
