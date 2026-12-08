@@ -322,7 +322,6 @@ int main(int argc, char **argv)
 	struct lw_ra_options ra;
 	static struct lw_battery battery;
 	const char *save_dir = NULL;
-	struct lw_core_info core;
 	struct lw_cli_rom game = { NULL, 0, "", NULL };
 	char load_error[160];
 	int status = 1;
@@ -457,8 +456,8 @@ int main(int argc, char **argv)
 		status = lw_ra_login_command(ra_login, &ra, "Linux");
 		goto out;
 	}
-	lw_frontend_core_info(&core);
-	if (!lw_cli_read_rom(rom, core.extensions, &game, load_error, sizeof load_error) ||
+	/* Any core's game: it goes to the core that takes it (#115). */
+	if (!lw_cli_read_rom(rom, lw_frontend_extensions(), &game, load_error, sizeof load_error) ||
 	    !lw_frontend_load(rom, game.archive_file, game.data, game.size))
 		goto out;
 	{

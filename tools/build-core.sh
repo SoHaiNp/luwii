@@ -35,8 +35,10 @@
 #                                and string helpers). Static cores leave it
 #                                out because RetroArch provides its own copy;
 #                                we build the core's copy with the core's
-#                                flags, so each binary gets the version its
-#                                core was written against.
+#                                flags, so each core gets the version it
+#                                was written against.
+# Every name the two define is prefixed with the core's (retro_run becomes
+# <core>_retro_run, #115), so several cores share one program: see below.
 set -euo pipefail
 # When called from make, MAKEFLAGS would carry the caller's variables (e.g.
 # CFLAGS=...) into the core's make and override its own "+=" assignments.
@@ -156,6 +158,48 @@ esac
 	echo "no libretro-common objects found for $CORE (LIBRETRO_COMM_DIR?)" >&2
 	exit 1
 }
-cp "$LIB" "$OUT/lib${CORE}_libretro.a"
-cp "$WORK/$COMMON_LIB" "$OUT/lib${CORE}_libretro_common.a"
-echo "built $OUT/lib${CORE}_libretro.a and lib${CORE}_libretro_common.a ($CORE $VERSION, $PLATFORM)"
+
+# Every name the two libraries define for the rest of the program gets the
+# core's prefix (#115): retro_run becomes <core>_retro_run, and so do the
+# core's own globals and its libretro-common's. Several cores then live in
+# one program, each calling only its own functions (two cores share
+# hundreds of names: the libretro API, libretro-common, option tables;
+# FCEUmm's md5_finish met rcheevos', #101). The member objects keep their
+# names, so the link map still traces each one to its source file
+# (tools/check-licenses.py). Undefined names (the C library, libstdc++) are
+# not touched.
+case "$PLATFORM" in
+wii)
+	# shellcheck disable=SC2016 # expanded in the image
+	BIN='"$DEVKITPPC"/bin/powerpc-eabi-'
+	tool() { run_wii sh -c "$BIN$1 \"\$@\"" "$1" "${@:2}"; }
+	LIB_NAME=$(basename "$LIB")
+	;;
+*)
+	tool() { (cd "$WORK" && "$@"); }
+	LIB_NAME=$(basename "$LIB")
+	;;
+esac
+SYMS=.luwii-prefix.syms
+# nm -P: "name type value size" per symbol, "lib.a[member.o]:" per member.
+tool nm -g --defined-only -P "$LIB_NAME" "$COMMON_LIB" |
+	awk -v p="${CORE}_" 'NF >= 2 && $2 ~ /^[A-Za-z]$/ && !seen[$1]++ { print $1, p $1 }' \
+		> "$WORK/$SYMS"
+grep -q "^retro_run ${CORE}_retro_run\$" "$WORK/$SYMS" || {
+	echo "$CORE: retro_run not found among the libraries' symbols" >&2
+	exit 1
+}
+tool objcopy --redefine-syms="$SYMS" "$LIB_NAME" luwii-prefixed-core.a
+tool objcopy --redefine-syms="$SYMS" "$COMMON_LIB" luwii-prefixed-common.a
+# Checked, not assumed: no name of the core's left unprefixed.
+left=$(tool nm -g --defined-only -P luwii-prefixed-core.a luwii-prefixed-common.a |
+	awk -v p="${CORE}_" 'NF >= 2 && $2 ~ /^[A-Za-z]$/ && index($1, p) != 1 { print $1 }' |
+	head -5)
+[ -z "$left" ] || {
+	echo "$CORE: names left without the prefix: $left" >&2
+	exit 1
+}
+cp "$WORK/luwii-prefixed-core.a" "$OUT/lib${CORE}_libretro.a"
+cp "$WORK/luwii-prefixed-common.a" "$OUT/lib${CORE}_libretro_common.a"
+echo "built $OUT/lib${CORE}_libretro.a and lib${CORE}_libretro_common.a ($CORE $VERSION, $PLATFORM;" \
+	"$(wc -l < "$WORK/$SYMS") names prefixed ${CORE}_)"

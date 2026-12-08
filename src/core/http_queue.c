@@ -37,28 +37,45 @@ static struct lw_http_slot *oldest(struct lw_http_queue *q, int state)
 	return best;
 }
 
-bool lw_http_queue_init(struct lw_http_queue *q, const struct lw_http_sync *sync,
-                        const struct lw_http_config *config)
+static bool agent_ok(const char *agent)
 {
 	size_t i, n;
 
-	memset(q, 0, sizeof *q);
-	if (!sync || !config || !config->user_agent)
+	if (!agent)
 		return false;
-	n = strlen(config->user_agent);
+	n = strlen(agent);
 	if (n == 0 || n >= LW_HTTP_QUEUE_AGENT_MAX)
 		return false;
 	for (i = 0; i < n; i++) {
-		unsigned char c = (unsigned char)config->user_agent[i];
+		unsigned char c = (unsigned char)agent[i];
 
 		if (c < 0x20 || c == 0x7f)
 			return false;
 	}
+	return true;
+}
+
+bool lw_http_queue_init(struct lw_http_queue *q, const struct lw_http_sync *sync,
+                        const struct lw_http_config *config)
+{
+	memset(q, 0, sizeof *q);
+	if (!sync || !config || !agent_ok(config->user_agent))
+		return false;
 	q->sync = *sync;
-	memcpy(q->user_agent, config->user_agent, n + 1);
+	memcpy(q->user_agent, config->user_agent, strlen(config->user_agent) + 1);
 	q->idle_timeout_ms = config->idle_timeout_ms;
 	q->total_timeout_ms = config->total_timeout_ms;
 	q->max_response = config->max_response;
+	return true;
+}
+
+bool lw_http_queue_set_user_agent(struct lw_http_queue *q, const char *user_agent)
+{
+	if (!agent_ok(user_agent))
+		return false;
+	lock(q);
+	memcpy(q->user_agent, user_agent, strlen(user_agent) + 1);
+	unlock(q);
 	return true;
 }
 
@@ -233,6 +250,7 @@ void lw_http_queue_run(struct lw_http_queue *q, const struct lw_net_ops *net)
 	struct lw_http_slot *s;
 	struct lw_http_request req;
 	struct lw_http_response res;
+	char agent[LW_HTTP_QUEUE_AGENT_MAX]; /* the main thread may change q's */
 
 	for (;;) {
 		s = NULL;
@@ -244,6 +262,7 @@ void lw_http_queue_run(struct lw_http_queue *q, const struct lw_net_ops *net)
 			return;
 		}
 		s->state = SLOT_RUNNING;
+		memcpy(agent, q->user_agent, sizeof agent);
 		unlock(q);
 
 		/* A running slot belongs to the worker: the main thread only
@@ -260,7 +279,7 @@ void lw_http_queue_run(struct lw_http_queue *q, const struct lw_net_ops *net)
 		req.body = s->is_post ? s->body : NULL;
 		req.body_len = s->body_len;
 		req.content_type = s->content_type[0] ? s->content_type : NULL;
-		req.user_agent = q->user_agent;
+		req.user_agent = agent;
 		req.idle_timeout_ms = q->idle_timeout_ms;
 		req.total_timeout_ms = q->total_timeout_ms;
 		req.max_response = q->max_response;

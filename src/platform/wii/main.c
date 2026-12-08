@@ -14,8 +14,9 @@
  *                 for a cartridge with a clock, as RetroArch names them;
  *                 written on a thread of their own (save_writer.c) 2 to 3 s
  *                 after the game saves, and at exit. A folder per console
- *                 and core (lw_core_saves, #109); Gambatte's own saves of
- *                 v0.1.0, all in saves/, move there as each game starts
+ *                 and core: the game's core's (#109; one program holds
+ *                 several cores, #115, core/cores.h); Gambatte's own saves
+ *                 of v0.1.0, all in saves/, move there as each game starts
  *   states/<console>/<core>/
  *                 save states (#103, core/savestate.h): <game>.state1 to
  *                 .state10 and each one's picture, <game>.stateN.png, as
@@ -835,7 +836,10 @@ static const char usage_text[] =
 /* What main hands play_game: the arguments, and what lasts from game to
  * game. */
 struct session {
-	const char *base, *save_dir, *states_dir, *shot, *ra_host;
+	const char *base, *shot, *ra_host;
+	/* The game's core's folders (luwii/saves/<console>/<core>, and states/
+	 * the same), set as each game loads. */
+	char save_dir[PATH_MAX_LEN], states_dir[PATH_MAX_LEN];
 	const char *old_save_dir; /* luwii/saves: v0.1.0's, all cores' (#109) */
 	const char *menu_keys, *menu_shot; /* --test-menu: the first game only */
 	unsigned menu_scripts, menu_opens; /* its scripts ('|'), the menus opened so far */
@@ -1022,8 +1026,7 @@ static enum played play_game(struct session *ss, const char *rom)
 	lw_health_init(ss->health_log, ss->health_log->period_ms);
 	/* A zip's game comes out of it here (core/zip.h): the core, the
 	 * battery save and the log name the zip; the achievements, the game. */
-	lw_frontend_core_info(&info);
-	if (!lw_cli_read_rom(rom, info.extensions, &game, why, sizeof why)) {
+	if (!lw_cli_read_rom(rom, lw_frontend_extensions(), &game, why, sizeof why)) {
 		snprintf(error, sizeof error, "%s: %s", name, why);
 		show_error_then(ss->wait, error, ss->from_list);
 		return PLAYED_UNREADABLE;
@@ -1045,7 +1048,12 @@ static enum played play_game(struct session *ss, const char *rom)
 	lw_frontend_core_info(&info);
 	LW_LOGI(MOD, "%s %s: %s, %ux%u, %.4f fps, %.0f Hz", info.name, info.version, rom,
 	        av.base_width, av.base_height, av.fps, av.sample_rate);
-	if (!battery_open(lw_core_adopts_old_saves ?
+	/* The game's core's folders (#109, #115). */
+	snprintf(ss->save_dir, sizeof ss->save_dir, "%s/saves/%s/%s", ss->base, info.system, info.id);
+	snprintf(ss->states_dir, sizeof ss->states_dir, "%s/states/%s/%s", ss->base, info.system,
+	         info.id);
+	lw_wii_ra_follow_core(); /* the User-Agent names the game's core */
+	if (!battery_open(info.adopts_old_saves ?
 	                      lw_battery_adopt(ss->old_save_dir, ss->save_dir, rom) : ss->save_dir,
 	                  rom)) {
 		show_error(ss->wait, "Out of memory for the battery save (see the log).");
@@ -1423,8 +1431,7 @@ static enum played bench_game(struct session *ss, const char *rom, unsigned long
 
 	memset(&last, 0, sizeof last);
 	memset(&about, 0, sizeof about);
-	lw_frontend_core_info(&info);
-	if (!lw_cli_read_rom(rom, info.extensions, &game, why, sizeof why)) {
+	if (!lw_cli_read_rom(rom, lw_frontend_extensions(), &game, why, sizeof why)) {
 		snprintf(error, sizeof error, "%s: %s", strrchr(rom, '/') ? strrchr(rom, '/') + 1 : rom,
 		         why);
 		show_error(ss->wait, error);
@@ -1547,13 +1554,13 @@ int main(int argc, char **argv)
 {
 	static struct lw_cli_options options;
 	static char rom_path[PATH_MAX_LEN], system_dir[PATH_MAX_LEN], save_dir[PATH_MAX_LEN];
-	static char old_save_dir[PATH_MAX_LEN], states_dir[PATH_MAX_LEN];
+	static char old_save_dir[PATH_MAX_LEN];
 	static char log_path[PATH_MAX_LEN];
 	char *words[MAX_WORDS];
 	size_t nwords = 0, file_words = 0, i;
 	struct lw_frontend_config config;
 	struct lw_platform platform;
-	struct lw_core_info core;
+	const char *extensions; /* every core's: what the program plays */
 	/* "No game found: put a .gb, .gbc, .dmg or .zip file in luwii/roms." */
 	static char no_game[160];
 	char kinds[96];
@@ -1847,13 +1854,14 @@ int main(int argc, char **argv)
 	log_writer_start();
 	snprintf(system_dir, sizeof system_dir, "%s/system", base);
 	snprintf(old_save_dir, sizeof old_save_dir, "%s/saves", base);
-	snprintf(save_dir, sizeof save_dir, "%s/saves/%s", base, lw_core_saves);
-	snprintf(states_dir, sizeof states_dir, "%s/states/%s", base, lw_core_saves);
+	/* Each core's own folder in it (save_dir_per_core): made as its game
+	 * starts. */
+	snprintf(save_dir, sizeof save_dir, "%s/saves", base);
 	mkdir(system_dir, 0777);
-	make_folders(save_dir, strlen(base));
 	memset(&config, 0, sizeof config);
 	config.system_dir = system_dir;
 	config.save_dir = save_dir;
+	config.save_dir_per_core = true;
 	config.options = options.settings;
 	config.option_count = options.count;
 	memset(&platform, 0, sizeof platform);
@@ -1865,10 +1873,21 @@ int main(int argc, char **argv)
 		show_error(wait, "The emulator did not start (see the log).");
 		goto out;
 	}
-	/* The games the list shows and the "no game" message follow the core
-	 * (#101). */
-	lw_frontend_core_info(&core);
-	if (lw_extensions_describe(core.extensions, kinds, sizeof kinds))
+	/* Each core's saves folder, luwii/saves/<console>/<core> (#109, #115),
+	 * before any of its games: what GET_SAVE_DIRECTORY answered. */
+	for (i = 0; i < lw_frontend_core_count(); i++) {
+		struct lw_core_info core;
+		char dir[PATH_MAX_LEN];
+
+		lw_frontend_core_info_of(i, &core);
+		if (snprintf(dir, sizeof dir, "%s/saves/%s/%s", base, core.system, core.id) <
+		    (int)sizeof dir)
+			make_folders(dir, strlen(base));
+	}
+	/* The games the list shows and the "no game" message follow the
+	 * cores (#101, #115). */
+	extensions = lw_frontend_extensions();
+	if (lw_extensions_describe(extensions, kinds, sizeof kinds))
 		snprintf(no_game, sizeof no_game, "No game found: put a %s file in luwii/roms.", kinds);
 	else /* too many to name: never one cut in the middle */
 		snprintf(no_game, sizeof no_game, "No game found: put a game in luwii/roms.");
@@ -1877,8 +1896,6 @@ int main(int argc, char **argv)
 
 	memset(&ss, 0, sizeof ss);
 	ss.base = base;
-	ss.save_dir = save_dir;
-	ss.states_dir = states_dir;
 	ss.old_save_dir = old_save_dir;
 	ss.shot = shot;
 	ss.ra_host = ra_host;
@@ -1902,7 +1919,7 @@ int main(int argc, char **argv)
 	from_list = !rom && (wait || list_keys);
 	for (;;) {
 		if (from_list) {
-			switch (video_ok ? lw_wii_game_list(base, core.extensions, stop_requested,
+			switch (video_ok ? lw_wii_game_list(base, extensions, stop_requested,
 			                                    list_keys, games ? NULL : list_shot, rom_path,
 			                                    sizeof rom_path)
 			                 : LW_WII_LIST_FAILED) {
@@ -1925,7 +1942,7 @@ int main(int argc, char **argv)
 			 * game's health overlay. */
 			(void)lw_wii_input_overlay_toggle();
 		} else if (!rom) {
-			if (!first_rom(base, core.extensions, rom_path, sizeof rom_path)) {
+			if (!first_rom(base, extensions, rom_path, sizeof rom_path)) {
 				show_error(wait, no_game);
 				goto out;
 			}

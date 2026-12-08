@@ -591,6 +591,25 @@ static void test_queue(void)
 	CHECK(answer_count == 2 && answers[0].order == 0 && answers[1].order == 1);
 	CHECK(strcmp(answers[0].error, "cancelled") == 0 && strcmp(answers[1].error, "cancelled") == 0);
 
+	/* The User-Agent changes with the game's core (#115): a bad one is
+	 * refused and changes nothing; a good one goes in the next request. */
+	answer_count = 0;
+	CHECK(lw_http_queue_init(&q, &sync, &config));
+	CHECK(!lw_http_queue_set_user_agent(&q, NULL));
+	CHECK(!lw_http_queue_set_user_agent(&q, ""));
+	CHECK(!lw_http_queue_set_user_agent(&q, "UA\r\nX-Evil: 1"));
+	memset(long_url, 'u', sizeof long_url);
+	long_url[LW_HTTP_QUEUE_AGENT_MAX] = '\0'; /* one too many */
+	CHECK(!lw_http_queue_set_user_agent(&q, long_url));
+	CHECK(strcmp(q.user_agent, "LuWii/0 (test)") == 0);
+	CHECK(lw_http_queue_set_user_agent(&q, "LuWii/0 (test) fceumm_libretro/SVN-fb919fb"));
+	CHECK(lw_http_queue_submit(&q, "http://h/ua", NULL, 0, NULL, on_done, (void *)0));
+	fake_serve(&f, OK_11, strlen(OK_11));
+	ops = fake_ops(&f);
+	lw_http_queue_run(&q, &ops);
+	CHECK(strstr(f.sent, "User-Agent: LuWii/0 (test) fceumm_libretro/SVN-fb919fb\r\n") != NULL);
+	CHECK(lw_http_queue_poll(&q) == 1 && answers[0].status == 200);
+
 	lw_log_init(NULL, NULL, NULL);
 }
 

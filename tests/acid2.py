@@ -533,8 +533,8 @@ def run_case(case, runner, sdl2, outdir, tmpdir):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("--runner", required=True, help="path to luwii-headless-gambatte")
-    parser.add_argument("--sdl2", help="path to luwii-sdl2-gambatte: also test its window")
+    parser.add_argument("--runner", required=True, help="path to luwii-headless")
+    parser.add_argument("--sdl2", help="path to luwii-sdl2: also test its window")
     parser.add_argument("--out", default=os.path.join(REPO, "build", "test-output"),
                         help="folder for the output images (default: build/test-output)")
     args = parser.parse_args()

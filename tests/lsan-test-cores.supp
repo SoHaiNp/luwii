@@ -1,0 +1,12 @@
+# LeakSanitizer suppressions for build/linux-san/test_cores only (#115),
+# instead of tests/lsan.supp (LeakSanitizer reads one file: that one's
+# lines would go here too; it has none, and test_cores links no SDL).
+# Never for another test or program.
+#
+# Gambatte's retro_load_game makes its audio resampler (two blipper
+# filters and an output buffer, about 10.8 KB) without freeing the last
+# game's, and retro_unload_game keeps it: each Game Boy game after the
+# first in one process leaks one, on the Wii too (the game list plays
+# several in one run). test_cores is the first test to load a GB game
+# twice. Remove this line once the core frees it.
+leak:audio_resampler_init

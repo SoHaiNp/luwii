@@ -313,6 +313,27 @@ void lw_wii_ra_game_started(void)
 	lw_osd_push_cheevos(&msg);
 }
 
+void lw_wii_ra_follow_core(void)
+{
+	char agent[LW_HTTP_QUEUE_AGENT_MAX];
+
+	if (!started)
+		return; /* lw_wii_ra_start makes it from the game's core */
+	if (lw_cheevos_user_agent(agent, sizeof agent, "Wii") >= sizeof agent) {
+		LW_LOGE(MOD, "User-Agent too long: the last one stays");
+		return;
+	}
+	if (strcmp(agent, user_agent) == 0)
+		return;
+	/* The network not up yet takes it from http_config when it starts. */
+	if (net_started && !lw_http_queue_set_user_agent(&http.queue, agent)) {
+		LW_LOGE(MOD, "User-Agent refused: %s", agent);
+		return;
+	}
+	memcpy(user_agent, agent, sizeof user_agent);
+	LW_LOGI(MOD, "User-Agent: %s", user_agent);
+}
+
 const char *lw_wii_ra_last_user(void)
 {
 	return last_user;

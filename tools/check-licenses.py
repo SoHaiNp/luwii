@@ -3,9 +3,11 @@
 map (#54). Made after #50, where Gambatte's GPL-3.0 cc_resampler.c and .h
 were found inside a GPL-2.0-only core only by reading headers by hand.
 
-    tools/check-licenses.py --map build/wii/luwii-gambatte.elf.map --core gambatte
-    tools/check-licenses.py --map build/linux/luwii-sdl2-gambatte.map --core gambatte \\
-        --sources-only --warn-only
+    tools/check-licenses.py --map build/wii/luwii.elf.map --core gambatte --core fceumm
+    tools/check-licenses.py --map build/linux/luwii-sdl2.map --core gambatte \\
+        --core fceumm --sources-only --warn-only
+
+One program holds several cores (#115): give --core once for each.
 
 What it does:
   - reads the GNU ld map (-Wl,-Map): the objects given on the command line
@@ -30,16 +32,17 @@ What it does:
     the code or next to an SPDX tag. A file with no class found takes its
     project's license (`default` lines) only if it has no license-like word
     at all; otherwise it fails as "license notice not recognised";
-  - compares the classes with the core's allow-list,
-    dist/wii/licenses/<core>.allow: a class not listed fails, naming the
-    file and the text found. Two notices need both allowed; an SPDX
+  - compares the classes with the cores' allow-lists,
+    dist/wii/licenses/<core>.allow: a class is allowed only if every
+    core's list has it (the program must meet each core's license); a class
+    not allowed fails, naming the file and the text found. Two notices need both allowed; an SPDX
     "A OR B" needs one;
   - system archives and objects must be under $DEVKITPRO (default
     /opt/devkitpro), each matched by its path there to an `archive` line
     naming its license text in dist/wii/licenses/, and the text must be
     there. A new one, or one from anywhere else, fails.
 
-The core's copy is read, not the submodule: it is what was compiled.
+Each core's copy is read, not the submodule: it is what was compiled.
 Files are named by where they come from (cores/<core>/...,
 cores/overrides/<core>/..., src/...); a copied file that matches neither is
 named by its path in build/.
@@ -389,15 +392,24 @@ def _snippet(text, m):
 # ---- The allow-list ---------------------------------------------------------
 
 class AllowList:
-    """dist/wii/licenses/<core>.allow (format in that file)."""
+    """dist/wii/licenses/<core>.allow (format in that file), one per core of
+    the program (#115): a class is allowed only if every core's list allows
+    it (the program meets each core's license); the other lines add up."""
 
-    def __init__(self, path):
-        self.path = path
-        self.classes = set()
+    def __init__(self, paths):
+        self.paths = list(paths)
+        self.classes = None
         self.defaults = []  # (path prefix, class), longest first
         self.archives = []  # (regex of the path under $DEVKITPRO, text or None)
         self.files = {}     # source path -> class, decided one by one
         self.files_used = set()
+        for path in self.paths:
+            self._read(path)
+        self.classes = self.classes or set()
+        self.defaults.sort(key=lambda d: -len(d[0]))
+
+    def _read(self, path):
+        classes = set()
         for n, raw in enumerate(read_text(path).splitlines(), 1):
             line = raw.split("#", 1)[0].split()
             if not line:
@@ -411,7 +423,7 @@ class AllowList:
                 raise UsageError(f"check-licenses: {path}:{n}: cannot read (see the format at "
                                  f"the top of gambatte.allow): {raw.strip()}")
             if kind == "allow":
-                self.classes.update(args)
+                classes.update(args)
             elif kind == "default":
                 self.defaults.append((args[0], args[1]))
             elif kind == "file":
@@ -420,7 +432,7 @@ class AllowList:
                 # "*" stands for one folder name (a GCC version), never a "/".
                 rx = re.compile("^" + "[^/]*".join(re.escape(p) for p in args[0].split("*")) + "$")
                 self.archives.append((rx, None if args[1] == "none" else args[1]))
-        self.defaults.sort(key=lambda d: -len(d[0]))
+        self.classes = classes if self.classes is None else self.classes & classes
 
     def file_for(self, name):
         """The class a `file` line gives this source file, or None."""
@@ -469,29 +481,42 @@ class Tree:
 class Checker:
     def __init__(self, args):
         self.root = os.path.abspath(args.root)
-        self.core = args.core
+        self.cores = args.core or ["gambatte"]
         self.map = args.map
         self.platform = args.platform or os.path.basename(
             os.path.dirname(os.path.abspath(args.map)))
-        self.allow = AllowList(args.allow or os.path.join(
-            self.root, "dist/wii/licenses", f"{args.core}.allow"))
+        self.allow = AllowList(args.allow or [os.path.join(
+            self.root, "dist/wii/licenses", f"{c}.allow") for c in self.cores])
         self.licenses = args.licenses or os.path.join(self.root, "dist/wii/licenses")
         self.devkitpro = os.path.normpath(
             args.devkitpro or os.environ.get("DEVKITPRO") or "/opt/devkitpro")
         self.sources_only = args.sources_only
         self.verbose = args.verbose
         self.problems = []
-        self.copy = os.path.join(self.root, "build/cores", self.core, self.platform)
+        # Each core's copy, where its objects were compiled.
+        self.copies = {c: os.path.join(self.root, "build/cores", c, self.platform)
+                       for c in self.cores}
         self.obj_dir = os.path.join(self.root, "build", self.platform, "obj")
         self.repo_tree = Tree(self.root, [d for d in ("src", "third_party")
                                           if os.path.isdir(os.path.join(self.root, d))])
-        self.copy_tree = Tree(self.copy) if os.path.isdir(self.copy) else None
+        self.copy_trees = {c: Tree(d) if os.path.isdir(d) else None
+                           for c, d in self.copies.items()}
         self.obj_tree = None  # build/<platform>/obj, made when first needed
         self.checked = {}  # absolute path -> (name, requirements)
         self.system = {}   # system archive or object -> its text
 
     def rel(self, path):
         return os.path.relpath(path, self.root)
+
+    def allow_names(self):
+        return ", ".join(self.rel(p) for p in self.allow.paths)
+
+    def copy_of(self, path):
+        """The core whose copy holds path, or None."""
+        for c, d in self.copies.items():
+            if self.inside(path, d):
+                return c
+        return None
 
     @staticmethod
     def inside(path, folder):
@@ -503,9 +528,10 @@ class Checker:
     def name_of(self, path):
         """Where a file comes from: for the core's copy, the override or the
         submodule file it was copied from; otherwise its path in the repo."""
-        if self.inside(path, self.copy):
-            sub = os.path.relpath(path, self.copy)
-            for origin in (f"cores/overrides/{self.core}/{sub}", f"cores/{self.core}/{sub}"):
+        core = self.copy_of(path)
+        if core:
+            sub = os.path.relpath(path, self.copies[core])
+            for origin in (f"cores/overrides/{core}/{sub}", f"cores/{core}/{sub}"):
                 full = os.path.join(self.root, origin)
                 if os.path.isfile(full) and _same(full, path):
                     return origin
@@ -550,16 +576,18 @@ class Checker:
         repository fails (None). Two objects of the same name are both
         checked."""
         rel = self.rel(archive)
-        core_libs = [f"build/lib/{self.platform}/lib{self.core}_libretro.a",
-                     f"build/lib/{self.platform}/lib{self.core}_libretro_common.a"]
-        if rel in core_libs:
-            return self.copy_tree.find(member) if self.copy_tree else []
+        for core in self.cores:
+            if rel in (f"build/lib/{self.platform}/lib{core}_libretro.a",
+                       f"build/lib/{self.platform}/lib{core}_libretro_common.a"):
+                tree = self.copy_trees[core]
+                return tree.find(member) if tree else []
         if rel == f"build/{self.platform}/libluwii_core.a":
             if self.obj_tree is None:
                 self.obj_tree = Tree(self.obj_dir)
             return self.obj_tree.find(member)
         self.problems.append(Problem(where, "an archive of the repository the check does not "
-                                     "know: only the core's libraries and libluwii_core.a are "
+                                     "know: only the cores' libraries (of --core) and "
+                                     "libluwii_core.a are "
                                      "traced to their sources"))
         return None
 
@@ -606,7 +634,7 @@ class Checker:
             self.system[full] = "unknown"
             self.problems.append(Problem(
                 where, f"system archive or object {rel} (under $DEVKITPRO) is not in "
-                f"{self.rel(self.allow.path)}: add its license text to dist/wii/licenses/ "
+                f"{self.allow_names()}: add its license text to dist/wii/licenses/ "
                 "and an `archive` line"))
         elif text is None:
             self.system[full] = "no text needed (see the allow-list)"
@@ -653,7 +681,7 @@ class Checker:
                 self.problems.append(Problem(
                     name, f"{' or '.join(sorted(choices))} is not allowed in this program "
                     f"(linked via {via}); text found: \"{snippet}\""))
-        in_copy = self.inside(path, self.copy)
+        in_copy = self.copy_of(path) is not None
         for kind, inc in INCLUDE_RE.findall(text):
             # <...> only in the core's copy, which has no .d files: cores put
             # their own folders on the include path (libretro-common's
@@ -667,7 +695,8 @@ class Checker:
         """Next to the including file or in a folder above it (how -Isrc and
         the core's include folders find them), else anywhere in its tree by
         name. Not found: a system header, or one for another platform."""
-        tree_root = self.copy if self.inside(path, self.copy) else self.root
+        core = self.copy_of(path)
+        tree_root = self.copies[core] if core else self.root
         d = os.path.dirname(path)
         while not angle:
             cand = os.path.normpath(os.path.join(d, inc))
@@ -676,14 +705,14 @@ class Checker:
             if d == tree_root or not d.startswith(tree_root):
                 break
             d = os.path.dirname(d)
-        tree = self.copy_tree if tree_root == self.copy else self.repo_tree
+        tree = self.copy_trees[core] if core else self.repo_tree
         return tree.find(inc) if tree else []
 
     def run(self):
         self.link_units()
         for name in sorted(set(self.allow.files) - self.allow.files_used):
             self.problems.append(Problem(
-                name, f"a `file` line in {self.rel(self.allow.path)} names a file this program "
+                name, f"a `file` line in {self.allow_names()} names a file this program "
                 "does not link: remove it"))
         if self.verbose:
             for path, (name, reqs) in sorted(self.checked.items(), key=lambda x: x[1][0]):
@@ -705,8 +734,11 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0],
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--map", required=True, help="the GNU ld map (-Wl,-Map)")
-    ap.add_argument("--core", default="gambatte")
-    ap.add_argument("--allow", help="the allow-list (default dist/wii/licenses/<core>.allow)")
+    ap.add_argument("--core", action="append",
+                    help="a core linked into the program, once per core (default: gambatte)")
+    ap.add_argument("--allow", action="append",
+                    help="an allow-list, once per list (default: dist/wii/licenses/<core>.allow "
+                    "for each --core)")
     ap.add_argument("--licenses", help="the license texts (default dist/wii/licenses)")
     ap.add_argument("--platform", help="build/<platform>/ (default: the map's folder name)")
     ap.add_argument("--devkitpro", help="where system libraries may come from "

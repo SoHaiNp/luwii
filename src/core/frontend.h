@@ -1,22 +1,27 @@
-/* Minimal libretro frontend: drives one core that is linked statically into
- * the same binary (one core per .dol, see docs/architecture.md).
+/* Minimal libretro frontend: drives the cores linked statically into the
+ * same binary (every core that may share one program, #115; their
+ * names prefixed at build, core/cores.h; see docs/architecture.md). Every
+ * core is initialized at the start and stays so until the end; a game goes
+ * to the core that takes its extension, and only one game is loaded at a
+ * time.
  *
  * Platform independent: no libogc or SDL here. A platform backend fills in
  * struct lw_platform and receives video, audio and input requests through it.
  *
- * libretro callbacks carry no user pointer and a binary holds a single core,
- * so the frontend is a singleton.
+ * libretro callbacks carry no user pointer, so the frontend is a singleton;
+ * only the main thread calls the cores, so the one being called is known
+ * and the environment answers it.
  *
  * Lifecycle (main thread only):
  *
- *   lw_frontend_init(platform, config)    declare options, apply overrides,
- *                                         retro_init
- *   lw_frontend_load(path, file, data, n) retro_load_game
+ *   lw_frontend_init(platform, config)    every core: declare options, apply
+ *                                         overrides, retro_init
+ *   lw_frontend_load(path, file, data, n) the game's core: retro_load_game
  *   lw_frontend_run_frame()               one retro_run, repeatedly
  *   lw_frontend_reset()                   retro_reset (the HOME menu's Reset)
  *   lw_frontend_state_save/load(...)      retro_serialize, retro_unserialize
  *   lw_frontend_unload()                  retro_unload_game
- *   lw_frontend_deinit()                  retro_deinit
+ *   lw_frontend_deinit()                  every core: retro_deinit
  *
  * init and load may allocate and log; run_frame does neither on its own
  * (whatever the core and the platform callbacks do is up to them).
@@ -58,6 +63,9 @@ struct lw_option_setting {
 struct lw_frontend_config {
 	const char *system_dir; /* BIOS and similar files; NULL = none */
 	const char *save_dir;   /* NULL = none */
+	/* true: each core gets save_dir/<system>/<id> (the Wii's
+	 * luwii/saves/gb/gambatte, #109); false: save_dir itself. */
+	bool save_dir_per_core;
 	/* Applied before retro_init. An unknown key, or a value the core does
 	 * not list for that key, makes lw_frontend_init fail: a typo must not
 	 * silently fall back to the default. */
@@ -74,6 +82,9 @@ struct lw_av_info {
 };
 
 struct lw_core_info {
+	const char *id;         /* the folder under cores/: "gambatte" */
+	const char *system;     /* the console: "gb" (cores/<core>.mk's CORE_SYSTEM) */
+	bool adopts_old_saves;  /* v0.1.0's saves are its (CORE_ADOPTS_OLD_SAVES) */
 	const char *name;       /* e.g. "Gambatte" */
 	const char *version;    /* e.g. "v0.5.0 b14881d" */
 	const char *extensions; /* e.g. "gb|gbc|dmg" */
@@ -83,8 +94,21 @@ struct lw_core_info {
 /* All functions log the reason when they return false. */
 bool lw_frontend_init(const struct lw_platform *platform,
                       const struct lw_frontend_config *config);
+/* The cores linked in, in their order (core/cores.h); any time. */
+size_t lw_frontend_core_count(void);
+void lw_frontend_core_info_of(size_t index, struct lw_core_info *out);
+/* The current core: the loaded game's (or the last game's); before any
+ * game, the first. */
 void lw_frontend_core_info(struct lw_core_info *out);
-/* path: the game's file (for a game in a zip, the zip), or NULL if the core
+/* Every core's extensions, "gb|gbc|dmg|nes|..." (after init): what the
+ * program can play. */
+const char *lw_frontend_extensions(void);
+/* The core that takes a file of this name (its extension; for a game in a
+ * zip, give the file's name inside), or -1; any time. */
+int lw_frontend_core_for(const char *name);
+/* The game goes to the core that takes its extension (archive_file's for a
+ * zipped game; with a single core, to that core whatever its name).
+ * path: the game's file (for a game in a zip, the zip), or NULL if the core
  * does not need it; archive_file: the game's name inside the zip, NULL for
  * a loose game. data is copied by the core or must stay valid until
  * unload, as the core requires. A core that takes its games in memory
