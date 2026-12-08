@@ -3,6 +3,7 @@
 card (or a USB drive), it gives
 
     apps/luwii/boot.dol, meta.xml, icon.png, licenses/, luwii-source.tar.gz
+                         (one program, with every core: GB and NES, #115)
     luwii/roms/          (empty: the games go here)
 
 The Homebrew Channel lists apps/luwii; LuWii lists luwii/roms.
@@ -49,10 +50,11 @@ def png_size(path):
     return struct.unpack(">II", head[16:24])
 
 
-def check(app, version, release):
-    """The problems found, in plain words; an empty list when all is well."""
+def check(app, version, release, require=()):
+    """The problems found, in plain words; an empty list when all is well.
+    require: more files the app must hold (each core's license, #115)."""
     problems = []
-    for rel in REQUIRED:
+    for rel in REQUIRED + tuple(require):
         if not os.path.isfile(os.path.join(app, rel)):
             problems.append("%s: missing (run `make wii`)" % os.path.join(app, rel))
     if problems:
@@ -124,11 +126,14 @@ def main(argv):
     ap.add_argument("--out", required=True, help="the zip to write")
     ap.add_argument("--release", action="store_true",
                     help="also require a clean build (CI, from the tag)")
+    ap.add_argument("--require", action="append", default=[], metavar="FILE",
+                    help="another file the app must hold, e.g. licenses/FCEUmm-GPL-2.0.txt "
+                    "(once per file: the Makefile gives each core's license)")
     args = ap.parse_args(argv)
     if not os.path.isdir(args.app):
         print("make-release: %s: no such folder (run `make wii`)" % args.app, file=sys.stderr)
         return 1
-    problems = check(args.app, args.version, args.release)
+    problems = check(args.app, args.version, args.release, args.require)
     for p in problems:
         print("make-release: " + p, file=sys.stderr)
     if problems:

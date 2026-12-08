@@ -509,8 +509,8 @@ int main(int argc, char **argv)
 	platform.input_state = lw_sdl_input_state;
 	if (!lw_frontend_init(&platform, &config))
 		goto out_sdl;
-	lw_frontend_core_info(&info);
-	if (!lw_cli_read_rom(rom, info.extensions, &game, load_error, sizeof load_error) ||
+	/* Any core's game: it goes to the core that takes it (#115). */
+	if (!lw_cli_read_rom(rom, lw_frontend_extensions(), &game, load_error, sizeof load_error) ||
 	    !lw_frontend_load(rom, game.archive_file, game.data, game.size))
 		goto out;
 	{

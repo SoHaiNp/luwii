@@ -29,7 +29,7 @@ On Linux (make test, CORE_TESTS of cores/fceumm.mk):
     core in memory), and shares the loose game's save. Negative control:
     with --test-no-game-info-ext (as before #107) it fails to load.
 
-In Dolphin (--dol, make test-dolphin CORE=fceumm): the Wii program runs the
+In Dolphin (--dol, make test-dolphin): the Wii program runs the
 ROM twice from the card, then the same ROM in a zip: the framebuffer's
 picture against the reference (as above), at 8:7 on the Wii's pixels
 (640x448 at (0,16), the log's 'picture:' line saying so; not at the width
@@ -40,10 +40,10 @@ kept the Game Boy's, and in luwii/saves/gb/gambatte stay untouched and
 unread, the
 same last frame each time, and every run ends by itself.
 
-    python3 tests/nes.py --runner build/linux/luwii-headless-fceumm \\
-        --sdl2 build/linux/luwii-sdl2-fceumm --out build/test-output/nes
-    python3 tests/nes.py --dol build/wii/luwii-fceumm.dol \\
-        --runner build/linux/luwii-headless-fceumm --out build/test-output/dolphin-nes
+    python3 tests/nes.py --runner build/linux/luwii-headless \\
+        --sdl2 build/linux/luwii-sdl2 --out build/test-output/nes
+    python3 tests/nes.py --dol build/wii/luwii.dol \\
+        --runner build/linux/luwii-headless --out build/test-output/dolphin-nes
 
 Python standard library only.
 """
@@ -583,8 +583,8 @@ def run_dolphin_cases(opts):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--runner", required=True, help="build/linux/luwii-headless-fceumm")
-    ap.add_argument("--sdl2", help="build/linux/luwii-sdl2-fceumm")
+    ap.add_argument("--runner", required=True, help="build/linux/luwii-headless")
+    ap.add_argument("--sdl2", help="build/linux/luwii-sdl2")
     ap.add_argument("--dol", help="the Wii program: run the Dolphin cases instead")
     ap.add_argument("--out", required=True, help="a folder for the test's files")
     opts = ap.parse_args()

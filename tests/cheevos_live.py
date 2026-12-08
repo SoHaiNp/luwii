@@ -49,7 +49,7 @@ stored account is never used. Nothing leaves the machine.
 
 Run by `make test`; by hand:
 
-    python3 tests/cheevos_live.py --runner build/linux/luwii-headless-gambatte --out build/test-output/cheevos
+    python3 tests/cheevos_live.py --runner build/linux/luwii-headless --out build/test-output/cheevos
 """
 import argparse
 import hashlib

@@ -30,7 +30,7 @@ On the TV the picture tears (frames are copied out whatever the TV is showing) a
 **One run.** With the Homebrew Channel open:
 
 ```sh
-WII_IP=<wii-ip> tools/send-wii.sh build/wii/luwii-gambatte.dol --bench 3600 "sd:/luwii/roms/<game>"
+WII_IP=<wii-ip> tools/send-wii.sh build/wii/luwii.dol --bench 3600 "sd:/luwii/roms/<game>"
 ```
 
 Or put the arguments in `luwii/args.txt`. Without a game it takes the first in `luwii/roms` (as a test run does): name it, so runs compare. Reset or Power stop it (no report then).
@@ -38,7 +38,7 @@ Or put the arguments in `luwii/args.txt`. Without a game it takes the first in `
 **Several runs.** `tools/bench-wii.sh` sends each `.dol` with each game, waiting for the Homebrew Channel between runs:
 
 ```sh
-WII_IP=<wii-ip> tools/bench-wii.sh -f 3600 -r 3 build/wii/luwii-gambatte.dol other.dol -- \
+WII_IP=<wii-ip> tools/bench-wii.sh -f 3600 -r 3 build/wii/luwii.dol other.dol -- \
   "sd:/luwii/roms/<game 1>" "sd:/luwii/roms/<game 2>"
 ```
 

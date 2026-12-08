@@ -14,10 +14,6 @@ CORE_TARGET := gambatte
 CORE_LICENSE := COPYING
 CORE_LICENSE_AS := Gambatte-GPL-2.0.txt
 
-# The Homebrew Channel folder: apps/<CORE_APP>. Only "luwii" goes into the
-# release zip; another core's app is for testing, until the launcher (M7).
-CORE_APP := luwii
-
 # The tests of `make test` that need this core (tests/<name>.py, run with
 # the headless runner and the SDL2 program built with it).
 CORE_TESTS := cheevos_live acid2 battery

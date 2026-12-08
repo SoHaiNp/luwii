@@ -93,13 +93,6 @@ void lw_wii_video_text(void);
  * "-dirty" for uncommitted changes; "unknown" outside git), for --bench's
  * reports. In a file of its own, so that a new commit rebuilds only it. */
 extern const char lw_build_id[];
-/* The core's battery saves, under luwii/saves: "<console>/<core>" (#109:
- * cores/<core>.mk's CORE_SYSTEM). */
-extern const char lw_core_saves[];
-/* 1: the saves of v0.1.0, all in luwii/saves, are this core's (Gambatte's)
- * and move to its folder as each game starts (core/battery.h's
- * lw_battery_adopt). */
-extern const int lw_core_adopts_old_saves;
 
 /* ---- audio.c ---------------------------------------------------------- */
 
@@ -221,6 +214,10 @@ bool lw_wii_ra_logout(void);
 /* After a game's achievements were asked for: with achievements on and
  * nobody logged in, a popup saying so (Luiz, 07-12-2026). */
 void lw_wii_ra_game_started(void);
+/* After a game loaded, before its achievements are asked for: the
+ * User-Agent names the game's core (one program holds several, #115:
+ * "LuWii/0.2.0 (Wii) fceumm_libretro/..."), from the next request on. */
+void lw_wii_ra_follow_core(void);
 /* The last account's user name ("" for none), kept after a log out. */
 const char *lw_wii_ra_last_user(void);
 /* The network is up. */

@@ -87,6 +87,12 @@ struct lw_http_queue {
 bool lw_http_queue_init(struct lw_http_queue *q, const struct lw_http_sync *sync,
                         const struct lw_http_config *config);
 
+/* Main thread: the user agent of the requests the worker starts from now
+ * on (one program holds several cores, #115: it names the game's). false,
+ * and nothing changes, if it is missing, too long or holds a control
+ * character. */
+bool lw_http_queue_set_user_agent(struct lw_http_queue *q, const char *user_agent);
+
 /* Main thread. body NULL: GET; otherwise POST of body_len bytes, of
  * content_type (NULL: application/x-www-form-urlencoded).
  *

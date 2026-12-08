@@ -23,8 +23,8 @@
 The policy (when to write while the game runs) is unit tested in
 tests/unit/test_battery.c; the Wii's writer thread in tests/dolphin.py.
 
-    python3 tests/battery.py --runner build/linux/luwii-headless-gambatte \\
-        --sdl2 build/linux/luwii-sdl2-gambatte --out build/test-output/battery
+    python3 tests/battery.py --runner build/linux/luwii-headless \\
+        --sdl2 build/linux/luwii-sdl2 --out build/test-output/battery
 
 Python standard library only.
 """
@@ -271,8 +271,8 @@ CASES = [case_counter, case_clock, case_reset_clock, case_no_dir, case_wrong_siz
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--runner", required=True, help="build/linux/luwii-headless-gambatte")
-    ap.add_argument("--sdl2", help="build/linux/luwii-sdl2-gambatte")
+    ap.add_argument("--runner", required=True, help="build/linux/luwii-headless")
+    ap.add_argument("--sdl2", help="build/linux/luwii-sdl2")
     ap.add_argument("--out", required=True, help="a folder for the test's files")
     opts = ap.parse_args()
     os.makedirs(opts.out, exist_ok=True)

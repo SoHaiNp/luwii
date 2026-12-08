@@ -7,7 +7,7 @@ Three places run the same frontend: Linux (SDL2, the fastest to test on), Dolphi
 With a ROM of your own in the git-ignored `roms/` folder:
 
 ```sh
-build/linux/luwii-sdl2-gambatte roms/<game>.gb
+build/linux/luwii-sdl2 roms/<game>.gb
 ```
 
 `--help` lists every option. The ones used most:
@@ -43,9 +43,9 @@ These are RetroArch's default keys (plus Backspace as a second Select), by physi
 - LuWii reads the first file inside with an extension the core takes (Gambatte: `.gb`, `.gbc`, `.dmg`); a readme before it does not matter.
 - Its battery save is named after the zip (`<game>.srm`, as RetroArch names it), so a game zipped or not shares the same save. RetroAchievements knows it by the game inside, as the loose ROM.
 - A zip that is damaged, holds no game, or holds a game over 8 MiB is refused with a message saying which. `.7z` is not read.
-- On the Wii, the game list shows a zip only if it holds a game for that program's core (#114): a NES game's zip is not in the Game Boy list, nor the reverse. Only the zip's directory is read (no game is decompressed), and only once: `luwii/cache/zips.txt` keeps the extensions of the files in each zip, with the zip's size and time, and a zip the same size and time is not opened again. Both programs share it. The file is rebuilt if it is deleted or damaged. The log says how long reading `luwii/roms` took, how many zips were known and how many read, and names the zips left out (the first 10). A zip that cannot be read stays in the list, so that opening it says why, and so does one whose files have names too long to read. The size and time come with the folder's listing, so a list of known zips opens no file. The SD card is mounted with a 2 MB cache (libfat's own is 128 KB), so that opening many zips the first time does not read the folder again for each: on a USB drive, which keeps libfat's cache, building the file is slower. Measured on a Wii with 706 zips on the SD card: 3.0 s the first time, 0.33 s after (11.9 s before the index and the larger cache).
+- On the Wii, the game list shows a zip only if it holds a game one of the program's cores plays (#114; Game Boy or NES since #115): a SNES game's zip is left out. Only the zip's directory is read (no game is decompressed), and only once: `luwii/cache/zips.txt` keeps the extensions of the files in each zip, with the zip's size and time, and a zip the same size and time is not opened again. The file is rebuilt if it is deleted or damaged. The log says how long reading `luwii/roms` took, how many zips were known and how many read, and names the zips left out (the first 10). A zip that cannot be read stays in the list, so that opening it says why, and so does one whose files have names too long to read. The size and time come with the folder's listing, so a list of known zips opens no file. The SD card is mounted with a 2 MB cache (libfat's own is 128 KB), so that opening many zips the first time does not read the folder again for each: on a USB drive, which keeps libfat's cache, building the file is slower. Measured on a Wii with 706 zips on the SD card: 3.0 s the first time, 0.33 s after (11.9 s before the index and the larger cache).
 
-**The headless runner** (`build/linux/luwii-headless-gambatte`) runs a game without a window, for tests: see [Testing](testing.md#the-headless-runner-by-hand). It talks to RetroAchievements only with `--achievements`, saves only with `--save-dir DIR`, and writes save states only with `--state-dir DIR` (`--test-state`, see [Save states](#save-states)).
+**The headless runner** (`build/linux/luwii-headless`) runs a game without a window, for tests: see [Testing](testing.md#the-headless-runner-by-hand). It talks to RetroAchievements only with `--achievements`, saves only with `--save-dir DIR`, and writes save states only with `--state-dir DIR` (`--test-state`, see [Save states](#save-states)).
 
 ## Battery saves
 
@@ -87,9 +87,9 @@ This is an **unofficial, unapproved** client. Until RetroAchievements approves i
 Log in once. The password is asked for in the terminal (not shown, never stored), and only the token is kept, in `$XDG_CONFIG_HOME/luwii/retroachievements.cfg` (by default `~/.config/luwii/`; `--ra-account FILE` picks another; mode 0600; delete it to log out):
 
 ```sh
-build/linux/luwii-sdl2-gambatte --ra-login YourTestAccount
-build/linux/luwii-sdl2-gambatte roms/game.gb          # achievements on (casual) when logged in
-build/linux/luwii-sdl2-gambatte --no-achievements roms/game.gb
+build/linux/luwii-sdl2 --ra-login YourTestAccount
+build/linux/luwii-sdl2 roms/game.gb          # achievements on (casual) when logged in
+build/linux/luwii-sdl2 --no-achievements roms/game.gb
 ```
 
 **Use only a test account.** The connection is plain HTTP, as on the Wii (no TLS there). The password (once, at `--ra-login`) and then the token travel unencrypted, readable by anyone on the network path. TLS on Linux is not planned (#44, closed: the Linux build is a development tool).
@@ -111,9 +111,9 @@ Flatpak `org.DolphinEmu.dolphin-emu`. Put a game in the virtual SD card's `luwii
 mkdir -p ~/.var/app/org.DolphinEmu.dolphin-emu/data/luwii-dev/sd/luwii/roms
 cp roms/<game>.gb ~/.var/app/org.DolphinEmu.dolphin-emu/data/luwii-dev/sd/luwii/roms/
 tools/build.sh . wii
-tools/run-dolphin.sh build/wii/luwii-gambatte.dol 600     # at most 10 minutes (default 60 s)
+tools/run-dolphin.sh build/wii/luwii.dol 600     # at most 10 minutes (default 60 s)
 tools/run-dolphin.sh spikes/m0-hello/m0-hello.dol 40
-LUWII_GDB_PORT=2345 tools/run-dolphin.sh build/wii/luwii-gambatte.dol 600   # wait for gdb
+LUWII_GDB_PORT=2345 tools/run-dolphin.sh build/wii/luwii.dol 600   # wait for gdb
 ```
 
 - **Its own profile.** The script uses a Dolphin profile of its own (`LUWII_DOLPHIN_PROFILE` picks another folder) and a virtual SD card backed by a folder. It prints the program's log (OSREPORT) when Dolphin closes.
@@ -126,10 +126,10 @@ LUWII_GDB_PORT=2345 tools/run-dolphin.sh build/wii/luwii-gambatte.dol 600   # wa
 With the Homebrew Channel open (needs Docker: `wiiload` comes from the devkitPPC image):
 
 ```sh
-WII_IP=<wii-ip> tools/send-wii.sh build/wii/luwii-gambatte.dol [arguments...]
+WII_IP=<wii-ip> tools/send-wii.sh build/wii/luwii.dol [arguments...]
 ```
 
-The program's log then says it was started from `wiiload:luwii-gambatte.dol` (the script sends that first: the Homebrew Channel takes wiiload's first word for the program's path).
+The program's log then says it was started from `wiiload:luwii.dol` (the script sends that first: the Homebrew Channel takes wiiload's first word for the program's path).
 
 Or copy `build/wii/apps/luwii/` to `apps/luwii/` on the SD card: it shows up in the Homebrew Channel. The player's side (installing, controls, the menus, files on the card) is in the [Wiki](https://github.com/SoHaiNp/luwii/wiki).
 
@@ -183,7 +183,7 @@ It starts on with `--overlay`, and is turned on or off in game by holding L + R 
 - writes `build/release/luwii-<version>-wii.zip`;
 - with `RELEASE=1`, it also requires a clean checkout.
 
-**What the app carries.** `build/wii/apps/luwii/` also holds `licenses/` and `luwii-source.tar.gz` (the exact source, about 3 MB: every core's sources, as one checkout builds them all). The program is GPL-2.0 (Gambatte), and whoever passes it on passes on the whole folder. Another core's app (`make wii CORE=fceumm`: `build/wii/apps/luwii-fceumm/`) carries the same, with its own `licenses/README.txt`.
+**What the app carries.** `build/wii/apps/luwii/` also holds `licenses/` and `luwii-source.tar.gz` (the exact source, about 3 MB: every core's sources, as one checkout builds them all). The program is GPL-2.0 (Gambatte), and whoever passes it on passes on the whole folder. It holds every core (#115), so `licenses/` holds every core's texts. A test build of other cores (`make wii CORES=fceumm`: `build/wii/apps/luwii-fceumm/`) carries the same, its `licenses/README.txt` saying which cores it holds.
 
 **CI** uploads the app as the `luwii-wii` artifact and the SD card zip as `luwii-sd-card-zip`, on every pull request and every push to `main`.
 

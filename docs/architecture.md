@@ -9,14 +9,16 @@
 ## Shape
 
 ```
-frontend (ours, MIT)  ──  libretro API (libretro.h)  ──  core (e.g. Gambatte)
+frontend (ours, MIT)  ──  libretro API (libretro.h)  ──  cores (Gambatte, FCEUmm),
+        │                   through core/cores.h's table     names prefixed per core
         │
         └── rcheevos (rc_client): login, game hash, per-frame checks, unlocks
 ```
 
-- **One `.dol` per core.** Each binary is our frontend plus one core, linked statically, and carries that core's license (`CORE=` in the Makefile). Today there is one in the release: `luwii-gambatte.dol`, with its own game list and HOME menu; `luwii-fceumm.dol` (NES, #15) is built and tested the same way, for testing until the launcher.
+- **One `.dol` with every core (#115).** `luwii.dol` is our frontend plus the cores of `CORES` in the Makefile (Gambatte for the Game Boy, FCEUmm for the NES), linked statically, and carries every core's license. `tools/build-core.sh` prefixes each core's names with the core's (`gambatte_retro_run`), so two cores never meet, and `src/core/frontend.c` calls them through a table the Makefile generates (`src/core/cores.h`). Every core is initialized at the start and stays so; each game goes to the core that takes its extension, with its own saves folder (`luwii/saves/<console>/<core>`). Switching between a GB and a NES game is a game ending and another loading, within one program: the Wii Remote, the network and the RetroAchievements login stay as they are.
+- **Cores that cannot share it.** All the cores of one program must be under licenses that may be combined: the program is GPL-2.0-only (Gambatte), so GPL-2.0-or-later and permissive cores join it; a GPL-3.0-only or non-commercial core cannot. Such a core would be a second program, started by this one: not built yet (M8).
 - **One frontend, two platforms.** The same frontend code builds for the Wii (libogc) and for Linux (SDL2), so most logic can be tested on a PC.
-- **Planned:** a launcher `.dol` (coverflow, playlists) that starts the per-core binaries.
+- **Planned:** screens to pick a console, then a game (#115's next steps), within the same program.
 
 ## Source layout
 

@@ -202,7 +202,7 @@ static bool scan(const char *base, const char *extensions, struct lw_game_list *
 		if (game)
 			lw_game_list_add(list, e->d_name); /* past the limit, counted as left out */
 		if (other && ++others <= LEFT_OUT_NAMED)
-			LW_LOGI(MOD, "left out: %s (no game for this core inside)", e->d_name);
+			LW_LOGI(MOD, "left out: %s (no game for any core inside)", e->d_name);
 	}
 	closedir(d);
 	if (ix) {
@@ -214,7 +214,7 @@ static bool scan(const char *base, const char *extensions, struct lw_game_list *
 	        (unsigned long)(lw_log_now_ms() - start), (unsigned long)list->count, zips_known,
 	        zips_read);
 	if (others)
-		LW_LOGI(MOD, "%lu zip%s left out: no game for this core inside%s", others,
+		LW_LOGI(MOD, "%lu zip%s left out: no game for any core inside%s", others,
 		        others == 1 ? "" : "s", others > LEFT_OUT_NAMED ? " (the first named above)" : "");
 	if (list->left_out)
 		LW_LOGW(MOD, "%lu games in %s left out of the list (more than %d, or a name too long)",

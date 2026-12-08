@@ -34,8 +34,10 @@ jobs:
           test "${GITHUB_REF_NAME}" = "v${version}" || {
             echo "::error::tag ${GITHUB_REF_NAME} but src/core/version.h says ${version}"; exit 1; }
           python3 tools/release-notes.py --version "${version}" > /dev/null
-      - name: Build the Gambatte core for Wii
-        run: tools/build-core.sh gambatte wii
+      - name: Build the cores for Wii (Gambatte, FCEUmm; #115)
+        run: |
+          tools/build-core.sh gambatte wii
+          tools/build-core.sh fceumm wii
       - name: Build the Wii program, its licenses and its source
         run: make wii
       - name: Check the licenses of everything linked into the .dol

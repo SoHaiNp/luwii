@@ -126,6 +126,17 @@ def main():
         p = run(app, out, *extra)
         check(p.returncode == 1 and expected in p.stderr and not os.path.exists(out),
               "%s stops it, saying '%s' (exit %d: %s)" % (what, expected, p.returncode, p.stderr.strip()))
+    # A core's license the Makefile requires (--require, #115).
+    make_app(app)
+    out = os.path.join(opts.out, "bad.zip")
+    p = run(app, out, "--require", "licenses/FCEUmm-GPL-2.0.txt")
+    check(p.returncode == 1 and "licenses/FCEUmm-GPL-2.0.txt: missing" in p.stderr
+          and not os.path.exists(out),
+          "a core's license missing (--require) stops it (exit %d: %s)"
+          % (p.returncode, p.stderr.strip()))
+    make_app(app, **{"licenses/FCEUmm-GPL-2.0.txt": b"GPL\n"})
+    p = run(app, os.path.join(opts.out, "cores.zip"), "--require", "licenses/FCEUmm-GPL-2.0.txt")
+    check(p.returncode == 0, "with the core's license there, --require passes (%s)" % p.stderr.strip())
     make_app(app, **{"licenses/SOURCE.txt": (COMMIT.strip() + " (with uncommitted changes)\n").encode()})
     p = run(app, os.path.join(opts.out, "dev.zip"))
     check(p.returncode == 0, "without --release, a build with uncommitted changes is zipped (local tests)")

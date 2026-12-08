@@ -133,8 +133,8 @@ is emptied for each case, so nothing of the development profile (or of
 yours) is touched. Not part of `make test` (it needs Dolphin and takes several
 minutes): run it with `make test-dolphin`, or
 
-    python3 tests/dolphin.py --dol build/wii/luwii-gambatte.dol \\
-        --runner build/linux/luwii-headless-gambatte --out build/test-output/dolphin
+    python3 tests/dolphin.py --dol build/wii/luwii.dol \\
+        --runner build/linux/luwii-headless --out build/test-output/dolphin
 
 Python standard library only.
 """
@@ -995,9 +995,12 @@ def run_battery(dol, outdir):
                        {"counter.srm", "counter.rtc"})
     if leftovers:
         problems.append(f"files left over in {SAVES}: {leftovers}")
-    if sorted(os.listdir(flat)) != ["gb", "other.srm"]:
-        problems.append(f"luwii/saves holds {sorted(os.listdir(flat))}, expected gb/ and the "
-                        f"other game's other.srm")
+    # Every core's folder is made at the start (#115): gb/ and nes/.
+    if sorted(os.listdir(flat)) != ["gb", "nes", "other.srm"]:
+        problems.append(f"luwii/saves holds {sorted(os.listdir(flat))}, expected gb/, nes/ and "
+                        f"the other game's other.srm")
+    elif os.listdir(os.path.join(flat, "nes", "fceumm")):
+        problems.append("a Game Boy game wrote to luwii/saves/nes/fceumm")
     elif open(other, "rb").read() != b"another game":
         problems.append("the other game's save in luwii/saves was changed")
     if problems:
@@ -1560,7 +1563,8 @@ def run_zip_game(dol, outdir):
     with zipfile.ZipFile(os.path.join(roms, "Readme.zip"), "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr("readme.txt", "No game in this zip.\n")
     with zipfile.ZipFile(os.path.join(roms, "Another console.zip"), "w") as z:
-        z.writestr("Another console.nes", b"NES\x1a" + bytes(16 + 16384 + 8192 - 4))
+        # A console no core of the program plays (the NES is one since #115).
+        z.writestr("Another console.sfc", bytes(512 * 1024))
     with zipfile.ZipFile(os.path.join(roms, "dmg-acid2.zip"), "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr("readme.txt", "dmg-acid2, zipped by tests/dolphin.py.\n")
         z.write(os.path.join(acid2.ROMS, "dmg-acid2", "dmg-acid2.gb"), "dmg-acid2.gb")
@@ -1580,9 +1584,9 @@ def run_zip_game(dol, outdir):
     said = "Broken.zip: The zip file is damaged."
     # Each zip left out is named (in the folder's order).
     for name in ("Another console.zip", "Readme.zip"):
-        if f"left out: {name} (no game for this core inside)" not in log:
+        if f"left out: {name} (no game for any core inside)" not in log:
             problems.append(f"no 'left out: {name}' line")
-    for line in ("2 zips left out: no game for this core inside",
+    for line in ("2 zips left out: no game for any core inside",
                  "game list: 3 games, starting on cgb-acid2.gbc", "game list: picked Broken.zip",
                  said, "error screen closed by HOME",
                  "game list: 3 games, starting on cgb-acid2.gbc",
@@ -1622,7 +1626,8 @@ def run_zip_game(dol, outdir):
             problems.append(f"the zipped game differs from the dmg-acid2 case's framebuffer "
                             f"({len(off)} pixels; first {off[:1]})")
     problems += zip_index_problems(dol, base, outdir, log)
-    return problems or ("zips without a Game Boy game (a NES one, a readme) left out of the list "
+    return problems or ("zips without a game the program plays (a SNES one, a readme) left out "
+                        "of the list "
                         "(#114); a damaged zip, kept and picked, says so on the error screen; "
                         "the HOME that closes it, still held, does not leave the list, which "
                         "comes back on the last game loaded; dmg-acid2.zip, shown in the list, "
@@ -1650,7 +1655,7 @@ def zip_index_problems(dol, base, outdir, log):
     if not os.path.isfile(path):
         return problems + [f"{ZIP_INDEX} was not written"]
     lines = open(path).read().splitlines()
-    want = {"Another console.zip": "- nes", "Readme.zip": "- txt", "Broken.zip": "? -",
+    want = {"Another console.zip": "- sfc", "Readme.zip": "- txt", "Broken.zip": "? -",
             "dmg-acid2.zip": "- txt|gb"}
     for name, kinds in want.items():
         if not any(l.endswith(" " + name) and l.split(" ", 4)[2:4] == kinds.split() for l in lines):
@@ -1668,7 +1673,7 @@ def zip_index_problems(dol, base, outdir, log):
     if proc.returncode != 0 or "timed out" in proc.stderr:
         return problems + [f"second run: run-dolphin.sh failed ({proc.returncode}) or did not exit"]
     for line in (f"sd:/luwii/{ZIP_INDEX}: 4 zips", "game list: 4 games",
-                 "1 zip left out: no game for this core inside"):
+                 "1 zip left out: no game for any core inside"):
         if line not in again:
             problems.append(f"second run: no '{line}' line")
     if not any(l.endswith(" Readme.zip") and l.split(" ", 4)[3] == "txt|gb"
@@ -2343,8 +2348,8 @@ def run_null_read(dol, outdir):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--dol", required=True, help="build/wii/luwii-gambatte.dol")
-    ap.add_argument("--runner", required=True, help="build/linux/luwii-headless-gambatte")
+    ap.add_argument("--dol", required=True, help="build/wii/luwii.dol")
+    ap.add_argument("--runner", required=True, help="build/linux/luwii-headless")
     ap.add_argument("--out", required=True, help="folder for logs and pictures")
     ap.add_argument("--only", help="these cases only, comma-separated (while working on one; "
                     "the menu cases need dmg-acid2's picture: name it too)")

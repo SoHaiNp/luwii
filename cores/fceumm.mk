@@ -14,10 +14,6 @@ CORE_TARGET := fceumm
 CORE_LICENSE := Copying
 CORE_LICENSE_AS := FCEUmm-GPL-2.0.txt
 
-# The Homebrew Channel folder: apps/<CORE_APP>. Only "luwii" goes into the
-# release zip; this core's app is for testing, until the launcher (M7).
-CORE_APP := luwii-fceumm
-
 # The tests of `make test` that need this core (tests/<name>.py, run with
 # the headless runner and the SDL2 program built with it).
 CORE_TESTS := nes

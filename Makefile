@@ -1,11 +1,12 @@
 # Frontend builds.
 #
-#   make             Linux programs -> build/linux/luwii-headless-gambatte (no
-#                    window, for tests) and build/linux/luwii-sdl2-gambatte
-#                    (window, sound, keyboard and controller; needs libsdl2-dev)
+#   make             Linux programs -> build/linux/luwii-headless (no
+#                    window, for tests) and build/linux/luwii-sdl2
+#                    (window, sound, keyboard and controller; needs libsdl2-dev);
+#                    each holds every core of CORES (#115)
 #   make test        build them and run the automated tests (no network: the
 #                    HTTP test talks to a server it starts on 127.0.0.1)
-#   make wii         the Wii program -> build/wii/luwii-gambatte.dol, and the
+#   make wii         the Wii program -> build/wii/luwii.dol, and the
 #                    same as a Homebrew Channel app in build/wii/apps/luwii/
 #                    with its licenses/ and luwii-source.tar.gz, the source
 #                    it was built from, submodules included, which ship with
@@ -21,7 +22,7 @@
 #                    included, in build/linux-san/: any memory error or
 #                    undefined behaviour stops the program with a report
 #   make check-licenses  check the licenses of everything linked into the Wii
-#                    program, from its link map, against
+#                    program, from its link map, against each core's
 #                    dist/wii/licenses/<core>.allow (after make wii; CI runs
 #                    it); check-licenses-linux: the same for the Linux
 #                    programs, warnings only (tools/check-licenses.py)
@@ -36,36 +37,72 @@
 # or LUWII_CFLAGS, or installing SDL2). Without Python 3 it is skipped with a
 # warning: it never fails the build.
 #
-#   CORE=<name>      core to link (default: gambatte); each core has
-#                    cores/<name>.mk (its build, license, app folder and
-#                    tests; docs/cores.md)
+#   CORES="<names>"  the cores linked into the program (default: gambatte
+#                    fceumm, every core); each core has cores/<name>.mk
+#                    (its build, license, console and tests; docs/cores.md).
+#                    Another list (CORES=fceumm, for a benchmark of one core
+#                    alone) names the programs after it: luwii-fceumm
 #   LUWII_CFLAGS     extra compiler and linker flags (for sanitizers, use
 #                    SANITIZE=1 instead: it keeps them out of build/linux)
 #
 # Changing SANITIZE's flags, LUWII_CFLAGS or rcheevos' RC_DEFS rebuilds the
-# objects and the core (a stamp file in build/<platform>/ records them).
+# objects and the cores (a stamp file in build/<platform>/ records them).
 #
-# The core library comes from tools/build-core.sh, which this Makefile runs
-# when the library is missing or out of date (the flags, cores/overrides/,
-# cores/<core>.mk or the submodule's commit changed).
+# Each core's libraries come from tools/build-core.sh (names prefixed with
+# the core's), which this Makefile runs when they are missing or out of date
+# (the flags, cores/overrides/, cores/<core>.mk, the script or the
+# submodule's commit changed).
 #
 # Needs GNU make 4.3 or newer (grouped targets, "&:").
 
-CORE ?= gambatte
-# What the build needs to know about the core (#101): CORE_MAKEFILE,
-# CORE_TARGET, CORE_LICENSE, CORE_LICENSE_AS, CORE_APP, CORE_TESTS,
-# CORE_DOLPHIN_TESTS, CORE_SYSTEM, CORE_ADOPTS_OLD_SAVES.
-CORE_CONF := cores/$(CORE).mk
-ifeq ($(wildcard $(CORE_CONF)),)
-$(error no $(CORE_CONF): every core needs one (see docs/cores.md))
+# The cores linked into the program (#115: one program holds every core of
+# a license family, each core's names prefixed by tools/build-core.sh; the
+# frontend reaches them through the table core/cores.h, generated below).
+# In this order: a game whose extension two cores take goes to the first.
+# Another list (e.g. CORES=fceumm, for a benchmark against one core alone)
+# builds a program named after it: luwii-fceumm, apps/luwii-fceumm.
+DEFAULT_CORES := gambatte fceumm
+CORES ?= $(DEFAULT_CORES)
+ifeq ($(origin CORE),command line)
+$(error CORE= is gone (#115): the program holds every core of CORES (default: $(DEFAULT_CORES)); \
+  CORES=$(CORE) builds one with that core alone)
 endif
-include $(CORE_CONF)
-ifneq ($(words $(CORE_SYSTEM))$(shell printf '%s' "$(subst ",,$(subst ',,$(CORE_SYSTEM)))" | grep -xE '[a-z0-9]+'),1$(CORE_SYSTEM))
-$(error $(CORE_CONF): CORE_SYSTEM must be one lowercase word (the console), not "$(CORE_SYSTEM)")
+ifeq ($(strip $(CORES)),)
+$(error CORES is empty)
 endif
-ifneq ($(words $(CORE_ADOPTS_OLD_SAVES))$(filter $(CORE_ADOPTS_OLD_SAVES),yes no),1$(strip $(CORE_ADOPTS_OLD_SAVES)))
-$(error $(CORE_CONF): CORE_ADOPTS_OLD_SAVES must be yes or no, not "$(CORE_ADOPTS_OLD_SAVES)")
+ifneq ($(words $(CORES)),$(words $(sort $(CORES))))
+$(error CORES names a core twice: $(CORES))
 endif
+EMPTY :=
+SPACE := $(EMPTY) $(EMPTY)
+PROGRAM := luwii$(if $(filter-out $(DEFAULT_CORES),$(CORES))$(filter-out $(CORES),$(DEFAULT_CORES)),-$(subst $(SPACE),-,$(strip $(CORES))))
+
+# What the build needs to know about each core (#101), from cores/<core>.mk:
+# CORE_MAKEFILE, CORE_TARGET, CORE_LICENSE, CORE_LICENSE_AS, CORE_TESTS,
+# CORE_DOLPHIN_TESTS, CORE_SYSTEM, CORE_ADOPTS_OLD_SAVES; kept per core as
+# <core>_LICENSE, <core>_SYSTEM and so on.
+CORE_VARS := MAKEFILE TARGET LICENSE LICENSE_AS TESTS DOLPHIN_TESTS SYSTEM ADOPTS_OLD_SAVES
+define read_core
+ifeq ($$(wildcard cores/$(1).mk),)
+$$(error no cores/$(1).mk: every core needs one (see docs/cores.md))
+endif
+$$(foreach v,$$(CORE_VARS),$$(eval CORE_$$(v) :=))
+include cores/$(1).mk
+ifneq ($$(words $$(CORE_SYSTEM))$$(shell printf '%s' "$$(subst ",,$$(subst ',,$$(CORE_SYSTEM)))" | grep -xE '[a-z0-9]+'),1$$(CORE_SYSTEM))
+$$(error cores/$(1).mk: CORE_SYSTEM must be one lowercase word (the console), not "$$(CORE_SYSTEM)")
+endif
+ifneq ($$(words $$(CORE_ADOPTS_OLD_SAVES))$$(filter $$(CORE_ADOPTS_OLD_SAVES),yes no),1$$(strip $$(CORE_ADOPTS_OLD_SAVES)))
+$$(error cores/$(1).mk: CORE_ADOPTS_OLD_SAVES must be yes or no, not "$$(CORE_ADOPTS_OLD_SAVES)")
+endif
+$$(foreach v,$$(CORE_VARS),$$(eval $(1)_$$(v) := $$(CORE_$$(v))))
+endef
+$(foreach c,$(CORES),$(eval $(call read_core,$(c))))
+ifneq ($(word 2,$(filter yes,$(foreach c,$(CORES),$($(c)_ADOPTS_OLD_SAVES)))),)
+$(error more than one core of CORES adopts v0.1.0's saves (CORE_ADOPTS_OLD_SAVES = yes))
+endif
+CORE_TESTS := $(foreach c,$(CORES),$($(c)_TESTS))
+CORE_DOLPHIN_TESTS := $(foreach c,$(CORES),$($(c)_DOLPHIN_TESTS))
+CORE_CONFS := $(foreach c,$(CORES),cores/$(c).mk)
 
 # Sanitizer builds go to their own folders, so they never mix with the normal
 # objects. tools/build-core.sh gets the same flags through LUWII_SAN_FLAGS.
@@ -109,13 +146,17 @@ SDL2_SRC     := $(wildcard src/platform/sdl2/*.c) $(CLI_SRC)
 
 # ---- Linux ---------------------------------------------------------------
 
-LINUX_BIN := $(OUT)/luwii-headless-$(CORE)
-SDL2_BIN  := $(OUT)/luwii-sdl2-$(CORE)
-LINUX_LIB := build/lib/$(PLATFORM)/lib$(CORE)_libretro.a
-LINUX_COMMON_LIB := build/lib/$(PLATFORM)/lib$(CORE)_libretro_common.a
-LINUX_OBJ := $(patsubst %.c,$(OUT)/obj/%.o,$(CORE_SRC) $(HEADLESS_SRC))
-SDL2_OBJ  := $(patsubst %.c,$(OUT)/obj/%.o,$(CORE_SRC) $(SDL2_SRC))
-CORE_LIBS := $(LINUX_LIB) $(LINUX_COMMON_LIB)
+LINUX_BIN := $(OUT)/$(PROGRAM)-headless
+SDL2_BIN  := $(OUT)/$(PROGRAM)-sdl2
+# The table of cores (core/cores.h), generated from CORES and their .mk
+# files; rewritten only when it changes.
+LINUX_CORES_C := $(OUT)/gen/$(PROGRAM)-cores.c
+LINUX_CORES_O := $(OUT)/obj/$(LINUX_CORES_C:.c=.o)
+LINUX_OBJ := $(patsubst %.c,$(OUT)/obj/%.o,$(CORE_SRC) $(HEADLESS_SRC)) $(LINUX_CORES_O)
+SDL2_OBJ  := $(patsubst %.c,$(OUT)/obj/%.o,$(CORE_SRC) $(SDL2_SRC)) $(LINUX_CORES_O)
+# Each core and its libretro-common, names prefixed (tools/build-core.sh).
+core_libs = $(foreach c,$(CORES),build/lib/$(1)/lib$(c)_libretro.a build/lib/$(1)/lib$(c)_libretro_common.a)
+CORE_LIBS := $(call core_libs,$(PLATFORM))
 
 # rcheevos (third_party/rcheevos, pinned release): built with its own
 # flags (gnu99 for strdup and strcasecmp; no project warnings), without
@@ -161,10 +202,10 @@ UNIT_TESTS := $(OUT)/test_audio_ring $(OUT)/test_log $(OUT)/test_http $(OUT)/tes
               $(OUT)/test_zip_index $(OUT)/test_state_file
 
 # Files of ours that tools/build-core.sh copies over the core's own (see
-# cores/overrides/), and the submodule's checked-out commit: the core is
-# rebuilt when either changes.
-CORE_OVERRIDES := $(shell find cores/overrides/$(CORE) -type f 2>/dev/null)
-CORE_HEAD      := $(wildcard .git/modules/cores/$(CORE)/HEAD)
+# cores/overrides/), the submodule's checked-out commit, its .mk and the
+# script: a core is rebuilt when one changes.
+core_deps = $(shell find cores/overrides/$(1) -type f 2>/dev/null) \
+            $(wildcard .git/modules/cores/$(1)/HEAD) cores/$(1).mk tools/build-core.sh
 HTTP_LIVE  := $(OUT)/test_http_live
 HTTP_CORE_OBJ := $(patsubst %.c,$(OUT)/obj/%.o,src/core/http.c src/core/http_client.c \
                    src/core/http_queue.c src/core/log.c)
@@ -302,13 +343,45 @@ $(HTTP_LIVE): $(OUT)/obj/tests/http_live.o $(OUT)/obj/src/platform/common/http_p
 $(OUT)/obj/src/platform/common/http_posix.o $(OUT)/obj/src/platform/common/ra_account.o \
 $(OUT)/obj/tests/http_live.o: CFLAGS += -pthread
 
+# Several cores in one process (#115): GB, NES, GB, NES, each game the same
+# after the other core ran. Needs the default CORES (a GB and a NES core).
+# Its own leak suppressions (tests/lsan-test-cores.supp): Gambatte leaks
+# its audio resampler at each game after the first, as it does on the Wii.
+TEST_CORES_LSAN := $(if $(SAN_FLAGS),LSAN_OPTIONS=$(LSAN_OPTIONS):suppressions=$(CURDIR)/tests/lsan-test-cores.supp)
+$(OUT)/test_cores: $(OUT)/obj/tests/unit/test_cores.o $(OUT)/obj/src/core/frontend.o \
+  $(OUT)/obj/src/core/extensions.o $(OUT)/obj/src/core/frame_hash.o $(OUT)/obj/src/core/log.o \
+  $(LINUX_CORES_O) $(CORE_LIBS)
+	$(CXX) $(LINK_FLAGS) -o $@ $^ -lm
+
 $(OUT)/obj/%.o: %.c $(FLAGS_STAMP)
 	@mkdir -p $(dir $@)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
-# Both libraries come from one run of the script.
-$(LINUX_LIB) $(LINUX_COMMON_LIB) &: $(FLAGS_STAMP) $(CORE_OVERRIDES) $(CORE_HEAD) $(CORE_CONF)
-	tools/build-core.sh $(CORE) $(PLATFORM)
+# Both libraries of a core come from one run of the script.
+define core_lib_rule
+build/lib/$(2)/lib$(1)_libretro.a build/lib/$(2)/lib$(1)_libretro_common.a &: $(3) $$(call core_deps,$(1))
+	tools/build-core.sh $(1) $(2)
+endef
+$(foreach c,$(CORES),$(eval $(call core_lib_rule,$(c),$(PLATFORM),$(FLAGS_STAMP))))
+
+# The table of cores (core/cores.h): each core's prefixed functions, its
+# console and whether it adopts v0.1.0's saves, in CORES' order.
+cores_c = printf '%s\n' '/* SPDX-License-Identifier: MIT */' \
+	  '/* Made by the Makefile from CORES (LuWii, LICENSE). */' \
+	  '\#include "core/cores.h"' \
+	  $(foreach c,$(CORES),'LW_CORE_DECLARE($(c))') \
+	  'const struct lw_core_api lw_cores[] = {' \
+	  $(foreach c,$(CORES),'	LW_CORE_ENTRY($(c), "$($(c)_SYSTEM)", $(if $(filter yes,$($(c)_ADOPTS_OLD_SAVES)),true,false)),') \
+	  '};' 'const size_t lw_core_count = sizeof lw_cores / sizeof lw_cores[0];'
+# FORCE: CORES' order may change with nothing else (it decides which core
+# gets an extension two take); cmp keeps the file, and its object, when the
+# text is the same.
+define cores_c_rule
+$(1): $$(CORE_CONFS) Makefile FORCE
+	@mkdir -p $$(dir $$@)
+	@$$(cores_c) > $$@.new; if cmp -s $$@.new $$@; then rm -f $$@.new; else mv $$@.new $$@; fi
+endef
+$(eval $(call cores_c_rule,$(LINUX_CORES_C)))
 
 # The tests that need the core (CORE_TESTS in cores/<core>.mk), each with
 # the programs built with it. Their output folders are kept as they were.
@@ -321,13 +394,17 @@ CORE_TEST = python3 tests/$(1).py --runner $(LINUX_BIN) --sdl2 $(SDL2_BIN) \
 # opens and no sound plays; the picture goes through SDL's software renderer
 # and is read back from the window. Images go to build/test-output (or
 # build/test-output-san), so the two kinds of run do not overwrite each other.
-test: $(LINUX_BIN) $(SDL2_BIN) $(UNIT_TESTS) $(OUT)/test_osd $(OUT)/test_game_list $(OUT)/test_menu $(HTTP_LIVE)
+test: $(LINUX_BIN) $(SDL2_BIN) $(UNIT_TESTS) $(if $(filter luwii,$(PROGRAM)),$(OUT)/test_cores) $(OUT)/test_osd $(OUT)/test_game_list $(OUT)/test_menu $(HTTP_LIVE)
 	@for t in $(UNIT_TESTS); do $$t || exit 1; done
 	@mkdir -p $(TEST_OUT)/osd && $(OUT)/test_osd tests/osd $(TEST_OUT)/osd
 	@$(OUT)/test_game_list tests/osd $(TEST_OUT)/osd
 	@$(OUT)/test_menu tests/osd $(TEST_OUT)/osd
 	python3 tests/http_live.py --bin $(HTTP_LIVE) --out $(TEST_OUT)/http
 	$(foreach t,$(CORE_TESTS),$(call CORE_TEST,$(t)) && )true
+ifeq ($(PROGRAM),luwii)
+	@mkdir -p $(TEST_OUT)/cores && python3 tests/nes_rom.py $(TEST_OUT)/cores/nestest.nes
+	$(TEST_CORES_LSAN) $(OUT)/test_cores tests/roms/dmg-acid2/dmg-acid2.gb $(TEST_OUT)/cores/nestest.nes
+endif
 	python3 tests/check_licenses.py --out $(TEST_OUT)/licenses
 	python3 tests/release.py --out $(TEST_OUT)/release
 
@@ -335,8 +412,8 @@ test: $(LINUX_BIN) $(SDL2_BIN) $(UNIT_TESTS) $(OUT)/test_osd $(OUT)/test_game_li
 # link maps: warnings only, as they are not distributed, and the PC's own
 # libraries are not checked (--sources-only).
 check-licenses-linux: $(LINUX_BIN) $(SDL2_BIN)
-	python3 tools/check-licenses.py --map $(LINUX_BIN).map --core $(CORE) --sources-only --warn-only
-	python3 tools/check-licenses.py --map $(SDL2_BIN).map --core $(CORE) --sources-only --warn-only
+	python3 tools/check-licenses.py --map $(LINUX_BIN).map $(addprefix --core ,$(CORES)) --sources-only --warn-only
+	python3 tools/check-licenses.py --map $(SDL2_BIN).map $(addprefix --core ,$(CORES)) --sources-only --warn-only
 
 # ---- Editor support ----------------------------------------------------------
 
@@ -384,11 +461,12 @@ WII_NET_OBJ  := $(patsubst %.c,build/wii/obj/%.o,$(WII_NET_SRC))
 WII_HTTP_TEST := build/wii/test_http_live.dol
 # src/core as a library: only the modules the program uses are linked.
 WII_CORE_A := build/wii/libluwii_core.a
-WII_LIB    := build/lib/wii/lib$(CORE)_libretro.a
-WII_COMMON_LIB := build/lib/wii/lib$(CORE)_libretro_common.a
-WII_ELF    := build/wii/luwii-$(CORE).elf
-WII_DOL    := build/wii/luwii-$(CORE).dol
-WII_APP    := build/wii/apps/$(CORE_APP)
+WII_CORE_LIBS := $(call core_libs,wii)
+WII_ELF    := build/wii/$(PROGRAM).elf
+WII_DOL    := build/wii/$(PROGRAM).dol
+WII_APP    := build/wii/apps/$(PROGRAM)
+WII_CORES_C := build/wii/gen/$(PROGRAM)-cores.c
+WII_CORES_O := build/wii/obj/$(WII_CORES_C:.c=.o)
 # zlib (games in .zip files, #81) from devkitPro's portlibs (ppc-zlib).
 WII_PORTLIBS := $(DEVKITPRO)/portlibs/ppc
 WII_SYSLIBS := -L$(WII_PORTLIBS)/lib -lz -L$(DEVKITPRO)/libogc/lib/wii -laesnd -lfat -lwiiuse \
@@ -400,18 +478,29 @@ wii: $(WII_DOL) $(WII_APP)/boot.dol $(WII_APP)/meta.xml $(WII_APP)/icon.png wii-
      $(WII_HTTP_TEST)
 
 # Everything shipped with the .dol must carry these (see licenses/README.txt
-# and THIRD_PARTY.md, #50): the texts shared by every core's program
-# (dist/wii/licenses/*.txt: ours, the system libraries') and the core's own
-# (dist/wii/licenses/<core>/: its README.txt and its parts', #15). SOURCE.txt names the commit, the submodules and
+# and THIRD_PARTY.md, #50): the program's README.txt and the texts every
+# program carries (dist/wii/licenses/*.txt: ours, the system libraries'),
+# and each core's own (dist/wii/licenses/<core>/: its parts', #15; names
+# that differ between cores, as every core goes in the one folder, #115).
+# A program of other CORES says so at the top of its README.txt, which
+# describes the default program. SOURCE.txt names the commit, the submodules and
 # the toolchain it was built from; it also goes into the source archive,
 # where tools/build-core.sh reads the core's version without git.
 # (Our own .git, not that of a folder this one was unpacked into.)
 IN_GIT := $(if $(wildcard .git),yes)
 wii-licenses:
 	rm -rf $(WII_APP)/licenses && mkdir -p $(WII_APP)/licenses
-	cp dist/wii/licenses/*.txt dist/wii/licenses/$(CORE)/*.txt $(WII_APP)/licenses/
+	cp dist/wii/licenses/*.txt $(foreach c,$(CORES),dist/wii/licenses/$(c)/*.txt) $(WII_APP)/licenses/
+	@test $$(ls $(WII_APP)/licenses | wc -l) -eq $$(ls dist/wii/licenses/*.txt \
+	  $(foreach c,$(CORES),dist/wii/licenses/$(c)/*.txt) | wc -l) || \
+	  { echo "two cores' license texts share a name: one would hide the other" >&2; exit 1; }
+ifneq ($(PROGRAM),luwii)
+	{ echo "This test build holds only these cores: $(CORES). Of the cores below, the"; \
+	  echo "others are not in it, and their texts are not in this folder."; echo; \
+	  cat dist/wii/licenses/README.txt; } > $(WII_APP)/licenses/README.txt
+endif
 	cp LICENSE $(WII_APP)/licenses/LuWii-MIT.txt
-	cp cores/$(CORE)/$(CORE_LICENSE) $(WII_APP)/licenses/$(CORE_LICENSE_AS)
+	$(foreach c,$(CORES),cp cores/$(c)/$($(c)_LICENSE) $(WII_APP)/licenses/$($(c)_LICENSE_AS) && )true
 	cp $(RC_DIR)/LICENSE $(WII_APP)/licenses/rcheevos-MIT.txt
 ifeq ($(IN_GIT),yes)
 	{ echo "Built from https://github.com/SoHaiNp/luwii"; \
@@ -441,13 +530,14 @@ else
 	@echo "not a git checkout: no source archive made" >&2
 endif
 
-# Everything linked into the .dol against dist/wii/licenses/$(CORE).allow
+# Everything linked into the .dol against each core's
+# dist/wii/licenses/<core>.allow
 # (#54): a file whose notice names a license not allowed there, or a system
 # archive without its text in dist/wii/licenses/, fails. Reads the map the
 # link writes (make wii first: an out-of-date .elf is relinked, which needs
 # devkitPPC). Needs Python 3 only; without a map it exits with status 2.
 check-licenses: $(WII_ELF)
-	python3 tools/check-licenses.py --map $(WII_ELF).map --core $(CORE)
+	python3 tools/check-licenses.py --map $(WII_ELF).map $(addprefix --core ,$(CORES))
 
 build/wii/obj/src/platform/wii/%.o build/wii/obj/tests/%.o: CPPFLAGS += -isystem $(DEVKITPRO)/libogc/include
 build/wii/obj/src/core/zip.o: CPPFLAGS += -isystem $(WII_PORTLIBS)/include
@@ -458,14 +548,12 @@ build/wii/obj/src/platform/wii/main.o: CPPFLAGS += -isystem $(WII_PORTLIBS)/incl
 $(WII_CORE_A): $(WII_OBJ)
 	rm -f $@ && $(WII_AR) rcs $@ $^
 
-$(WII_LIB) $(WII_COMMON_LIB) &: $(CORE_OVERRIDES) $(CORE_HEAD) $(CORE_CONF)
-	tools/build-core.sh $(CORE) wii
+$(foreach c,$(CORES),$(eval $(call core_lib_rule,$(c),wii,)))
+$(eval $(call cores_c_rule,$(WII_CORES_C)))
 
 # The commit the program is built from (lw_build_id, platform/wii/wii.h), for
-# --bench's reports, and the core's saves folder (lw_core_saves,
-# lw_core_adopts_old_saves: #109). Rewritten only when it changes (a new
-# commit, another CORE), so only its object is
-# rebuilt; compiled by the rule of every Wii object (its .d file names it for
+# --bench's reports. Rewritten only when it changes (a new commit), so only
+# its object is rebuilt; compiled by the rule of every Wii object (its .d file names it for
 # check-licenses).
 WII_BUILD_ID_C := build/wii/gen/build_id.c
 WII_BUILD_ID_O := build/wii/obj/$(WII_BUILD_ID_C:.c=.o)
@@ -474,18 +562,16 @@ $(WII_BUILD_ID_C): FORCE
 	@id=$$(git describe --always --dirty --abbrev=12 2>/dev/null || echo unknown); \
 	printf '%s\n' '/* SPDX-License-Identifier: MIT */' \
 	  '/* Made by the Makefile: the commit of this build (LuWii, LICENSE). */' \
-	  "const char lw_build_id[] = \"$$id\";" \
-	  'const char lw_core_saves[] = "$(CORE_SYSTEM)/$(CORE)";' \
-	  'const int lw_core_adopts_old_saves = $(if $(filter yes,$(CORE_ADOPTS_OLD_SAVES)),1,0);' > $@.new; \
+	  "const char lw_build_id[] = \"$$id\";" > $@.new; \
 	if cmp -s $@.new $@; then rm -f $@.new; else mv $@.new $@; fi
 
 FORCE:
 .PHONY: FORCE
 
 # Linked with the C++ driver: the core is C++.
-$(WII_ELF): $(WII_PLAT_OBJ) $(WII_BUILD_ID_O) $(WII_CORE_A) $(WII_RC_OBJ) $(WII_LIB) $(WII_COMMON_LIB)
-	$(WII_CXX) $(WII_FLAGS) -Wl,-Map,$@.map -o $@ $(WII_PLAT_OBJ) $(WII_BUILD_ID_O) $(WII_CORE_A) \
-	  $(WII_RC_OBJ) $(WII_LIB) $(WII_COMMON_LIB) $(WII_SYSLIBS)
+$(WII_ELF): $(WII_PLAT_OBJ) $(WII_BUILD_ID_O) $(WII_CORES_O) $(WII_CORE_A) $(WII_RC_OBJ) $(WII_CORE_LIBS)
+	$(WII_CXX) $(WII_FLAGS) -Wl,-Map,$@.map -o $@ $(WII_PLAT_OBJ) $(WII_BUILD_ID_O) $(WII_CORES_O) \
+	  $(WII_CORE_A) $(WII_RC_OBJ) $(WII_CORE_LIBS) $(WII_SYSLIBS)
 
 $(WII_DOL): $(WII_ELF)
 	$(DEVKITPRO)/tools/bin/elf2dol $< $@
@@ -500,17 +586,17 @@ $(WII_APP)/boot.dol: $(WII_DOL)
 	@mkdir -p $(dir $@)
 	cp $< $@
 
-# Another core's app (for testing) says which core it is in the Homebrew
-# Channel, and its description no longer speaks of the Game Boy.
-$(WII_APP)/meta.xml: dist/wii/meta.xml $(CORE_CONF) Makefile
+# A program of other CORES (for testing) says which cores it holds in the
+# Homebrew Channel.
+$(WII_APP)/meta.xml: dist/wii/meta.xml $(CORE_CONFS) Makefile
 	@mkdir -p $(dir $@)
-ifeq ($(CORE_APP),luwii)
+ifeq ($(PROGRAM),luwii)
 	cp $< $@
 else
-	sed -e 's|<name>LuWii</name>|<name>LuWii ($(CORE))</name>|' \
-	    -e 's|^This version plays .*|This test build runs the $(CORE) core: its games go in luwii/roms on the SD card or a USB drive, loose or inside a .zip, with battery saves.|' \
+	sed -e 's|<name>LuWii</name>|<name>LuWii ($(CORES))</name>|' \
+	    -e 's|^This version plays .*|This test build runs the $(CORES) core(s) only: games go in luwii/roms on the SD card or a USB drive, loose or inside a .zip, with battery saves.|' \
 	    $< > $@
-	@grep -q 'This test build runs the $(CORE) core' $@ || { echo "meta.xml: the description was not replaced" >&2; exit 1; }
+	@grep -q 'This test build runs the' $@ || { echo "meta.xml: the description was not replaced" >&2; exit 1; }
 endif
 
 # The Homebrew Channel's icon (128x48, drawn in the Spleen font and the HOME
@@ -529,16 +615,17 @@ VERSION := $(shell sed -n 's/^\#define LW_VERSION "\(.*\)"/\1/p' src/core/versio
 RELEASE_ZIP := build/release/luwii-$(VERSION)-wii.zip
 
 release: wii check-licenses
-	@test "$(CORE_APP)" = luwii || { \
-	  echo "the release zip carries apps/luwii only: $(CORE)'s app ($(CORE_APP))" \
-	       "is for testing, until the launcher (M7)" >&2; exit 1; }
+	@test "$(PROGRAM)" = luwii || { \
+	  echo "the release zip carries apps/luwii only, with every core ($(DEFAULT_CORES)):" \
+	       "CORES=$(CORES) is for testing" >&2; exit 1; }
 	python3 tools/make-release.py --app $(WII_APP) --version $(VERSION) --out $(RELEASE_ZIP) \
+	  $(foreach c,$(CORES),--require licenses/$($(c)_LICENSE_AS)) \
 	  $(if $(filter 1,$(RELEASE)),--release)
 
 # Local only: needs the Dolphin Flatpak and builds the Wii program through
 # Docker (tools/build.sh), so it is not part of `make test`.
 test-dolphin: $(LINUX_BIN)
-	tools/build.sh . wii CORE=$(CORE)
+	tools/build.sh . wii CORES="$(CORES)"
 	$(foreach t,$(CORE_DOLPHIN_TESTS),python3 tests/$(t).py --dol $(WII_DOL) --runner $(LINUX_BIN) \
 	  --out $(TEST_OUT)/$(if $(filter dolphin,$(t)),dolphin,dolphin-$(t)) && )true
 	python3 tests/http_live.py --wii $(WII_HTTP_TEST) --out $(TEST_OUT)/http-wii
@@ -559,7 +646,7 @@ clean:
 
 -include $(sort $(LINUX_OBJ:.o=.d) $(SDL2_OBJ:.o=.d) $(WII_OBJ:.o=.d) $(WII_PLAT_OBJ:.o=.d) \
                 $(HTTP_CORE_OBJ:.o=.d) \
-                $(RC_OBJ:.o=.d) $(WII_RC_OBJ:.o=.d)) \
+                $(RC_OBJ:.o=.d) $(WII_RC_OBJ:.o=.d) $(WII_CORES_O:.o=.d)) \
          $(wildcard $(OUT)/obj/tests/*.d $(OUT)/obj/tests/unit/*.d \
                     $(OUT)/obj/src/platform/common/http_posix.d $(OUT)/obj/src/platform/wii/*.d \
                     build/wii/obj/tests/*.d $(WII_NET_OBJ:.o=.d))

@@ -18,17 +18,22 @@ jobs:
         run: git config --global --add safe.directory '*'
       - name: Build the M0 diagnostic spike
         run: make -C spikes/m0-hello
-      - name: Build the Gambatte core for Wii
-        run: tools/build-core.sh gambatte wii
+      # Every core goes into the one program (#115), each with its names
+      # prefixed by the script.
+      - name: Build the cores for Wii (Gambatte, FCEUmm)
+        run: |
+          tools/build-core.sh gambatte wii
+          tools/build-core.sh fceumm wii
       - name: Compile the platform-independent frontend for Wii
         run: make core-wii
       # The .dol, its licenses and the exact source go out together: the
-      # program is GPL-2.0 (Gambatte), which libogc's wiiuse exception
-      # allows (#50, THIRD_PARTY.md). Never upload the .dol without them.
+      # program is GPL-2.0 (Gambatte; FCEUmm is GPL-2.0-or-later), which
+      # libogc's wiiuse exception allows (#50, #15, THIRD_PARTY.md). Never
+      # upload the .dol without them.
       - name: Build the Wii program (.dol), its licenses and its source
         run: make wii
       # Every file and library linked into the .dol, from its link map,
-      # against dist/wii/licenses/gambatte.allow (#54).
+      # against every core's dist/wii/licenses/<core>.allow (#54, #115).
       - name: Check the licenses of everything linked into the .dol
         run: make check-licenses
       # The SD card zip (#82), exactly as a release makes it (RELEASE=1: the
@@ -36,14 +41,6 @@ jobs:
       # can (the files, the version, the icon).
       - name: Make the SD card zip
         run: make release RELEASE=1
-      # The NES program (#15): FCEUmm, GPL-2.0-or-later, shipped as GPL-2.0
-      # with its own licenses (dist/wii/licenses/fceumm/). Its app,
-      # apps/luwii-fceumm, is for testing; the release zip carries apps/luwii
-      # only.
-      - name: Build the NES program (FCEUmm) and check its licenses
-        run: |
-          make wii CORE=fceumm
-          make check-licenses CORE=fceumm
       - uses: actions/upload-artifact@v4
         with:
           name: luwii-wii
@@ -68,21 +65,19 @@ jobs:
           submodules: recursive
       - name: Install SDL2
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libsdl2-dev zlib1g-dev
-      - name: Build the Gambatte core for Linux
-        run: tools/build-core.sh gambatte linux
+      - name: Build the cores for Linux (Gambatte, FCEUmm)
+        run: |
+          tools/build-core.sh gambatte linux
+          tools/build-core.sh fceumm linux
       - name: Build the headless runner and the SDL2 program
         run: make
       # Warnings only: the Linux programs are not distributed.
       - name: Check the licenses of what the Linux programs link (warnings only)
         run: make check-licenses-linux
-      - name: Test against the acid2 reference images
+      # Both cores' tests (acid2, battery, achievements, NES) and test_cores:
+      # GB, NES, GB, NES in one process (#115).
+      - name: Run the tests
         run: make test
-      # The NES core (#15): its programs, then make test with tests/nes.py.
-      - name: Build and test the NES programs (FCEUmm)
-        run: |
-          make CORE=fceumm
-          make CORE=fceumm check-licenses-linux
-          make CORE=fceumm test
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -101,12 +96,10 @@ jobs:
           submodules: recursive
       - name: Install SDL2
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libsdl2-dev zlib1g-dev
-      - name: Build the core and the programs with ASan and UBSan
+      - name: Build the cores and the programs with ASan and UBSan
         run: make SANITIZE=1
       - name: Test with the sanitizers on
         run: make SANITIZE=1 test
-      - name: Test the NES core (FCEUmm) with the sanitizers on
-        run: make SANITIZE=1 CORE=fceumm test
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
