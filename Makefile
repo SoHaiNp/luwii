@@ -60,10 +60,10 @@ ifeq ($(wildcard $(CORE_CONF)),)
 $(error no $(CORE_CONF): every core needs one (see docs/cores.md))
 endif
 include $(CORE_CONF)
-ifeq ($(shell printf '%s' '$(CORE_SYSTEM)' | grep -xE '[a-z0-9]+'),)
+ifneq ($(words $(CORE_SYSTEM))$(shell printf '%s' "$(subst ",,$(subst ',,$(CORE_SYSTEM)))" | grep -xE '[a-z0-9]+'),1$(CORE_SYSTEM))
 $(error $(CORE_CONF): CORE_SYSTEM must be one lowercase word (the console), not "$(CORE_SYSTEM)")
 endif
-ifeq ($(filter $(CORE_ADOPTS_OLD_SAVES),yes no),)
+ifneq ($(words $(CORE_ADOPTS_OLD_SAVES))$(filter $(CORE_ADOPTS_OLD_SAVES),yes no),1$(strip $(CORE_ADOPTS_OLD_SAVES)))
 $(error $(CORE_CONF): CORE_ADOPTS_OLD_SAVES must be yes or no, not "$(CORE_ADOPTS_OLD_SAVES)")
 endif
 

@@ -32,7 +32,7 @@ Python scripts use the standard library only. Output goes to `build/test-output/
 | `test_args` | `luwii/args.txt` parsing on the Wii (`src/platform/wii/args.c`, pure C) |
 | `test_audio_ring` | the audio ring buffer shared with the DSP interrupt |
 | `test_bench` | the benchmark bench (#18): average, median, p99 (nearest rank) and worst whatever the frames' order, the passes over the budget (one on it is not), the report and its file name (characters a FAT card refuses), the button script, the mistakes it refuses and the buttons the core reads from it |
-| `test_battery` | when battery saves are written (2 s quiet, 30 s at most, retries, the first write of a new save) and `save_file`'s recovery, with a fake clock and a fake card whose rename acts like libfat's; the saves of v0.1.0 moved to the core's folder (#109): both files, none when the folder has its own, and none if one move fails (the first undone) |
+| `test_battery` | when battery saves are written (2 s quiet, 30 s at most, retries, the first write of a new save) and `save_file`'s recovery, with a fake clock and a fake card whose rename acts like libfat's; the saves of v0.1.0 moved to the core's folder (#109): both files and their `.tmp` (a `.tmp` alone is moved and recovered there), none over a file or `.tmp` of the same kind, and none if one move fails (the first undone; the new folder used if an undo fails or a kind was skipped) |
 | `test_cc_resampler` | our replacement for Gambatte's GPL-3.0 resampler |
 | `test_cheevos_account` | the account file's `user=` and `token=` lines |
 | `test_extensions` | the core's extensions: which files are games (`.zip` always, hidden files never) and the "No game found" message's list, cut short safely |
@@ -141,7 +141,7 @@ The SDL2 program is checked for where it saves: next to the ROM, or in `--save-d
 
 **Negative controls:** the reference shifted by one tile, and one cell changed, must not match; with `--test-no-game-info-ext` (the frontend refuses `SET_CONTENT_INFO_OVERRIDE` and `GET_GAME_INFO_EXT`), the zipped game must fail to load.
 
-**In Dolphin** (`tests/nes.py --dol`, `make test-dolphin CORE=fceumm`): the Wii program runs the ROM twice from the virtual SD card, then the same ROM in a zip. The framebuffer's picture against the reference, the count 1, 2, 3 in `luwii/saves/nes/fceumm/` (the zip shares the loose game's save; #109) while a save of the same name in `luwii/saves/`, where v0.1.0 kept the Game Boy's, stays untouched, the same last frame each time, and every run ending by itself.
+**In Dolphin** (`tests/nes.py --dol`, `make test-dolphin CORE=fceumm`): the Wii program runs the ROM twice from the virtual SD card, then the same ROM in a zip. The framebuffer's picture against the reference, the count 1, 2, 3 in `luwii/saves/nes/fceumm/` (the zip shares the loose game's save; #109) while saves of the same name in `luwii/saves/`, where v0.1.0 kept the Game Boy's, and in `luwii/saves/gb/gambatte/` stay untouched, the same last frame each time, and every run ending by itself.
 
 ### The license script's test
 

@@ -99,10 +99,12 @@ bool lw_battery_path(char *out, size_t size, const char *save_dir, const char *g
 
 /* The saves of before #109 (v0.1.0 kept them all in one folder,
  * luwii/saves, so a Game Boy and a NES game of the same name shared one):
- * the game's .srm and .rtc still in old_dir move to dir, unless dir holds
- * a file of that name already (then the old one stays, logged). If a move
- * fails, those already made are undone and old_dir is returned, so the
- * game keeps its saves where they are this time; else dir. Logged. */
+ * the game's .srm and .rtc still in old_dir move to dir, each with its
+ * .tmp (save_file.h), unless dir holds that kind already (file or .tmp:
+ * then the old one stays, logged). If a move fails, those made are undone
+ * and old_dir is returned, so the game keeps its saves where they are this
+ * time; dir instead if a kind was skipped or an undo failed (some of the
+ * game's saves are in dir then). Else dir. Logged. */
 const char *lw_battery_adopt(const char *old_dir, const char *dir, const char *game_path);
 
 /* io NULL: written at once, on the calling thread. */

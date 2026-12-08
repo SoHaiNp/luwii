@@ -35,8 +35,9 @@ picture against the reference (as above), at 8:7 on the Wii's pixels
 (640x448 at (0,16), the log's 'picture:' line saying so; not at the width
 before #106), the counter 1, 2, 3 in
 luwii/saves/nes/fceumm (#109; the writer thread; the zip shares the loose
-game's save) while a save of the same name in luwii/saves, where v0.1.0
-kept the Game Boy's, stays untouched and unread, the
+game's save) while saves of the same name in luwii/saves, where v0.1.0
+kept the Game Boy's, and in luwii/saves/gb/gambatte stay untouched and
+unread, the
 same last frame each time, and every run ends by itself.
 
     python3 tests/nes.py --runner build/linux/luwii-headless-fceumm \\
@@ -486,11 +487,14 @@ def run_dolphin_cases(opts):
     # same name where v0.1.0 kept the Game Boy's (luwii/saves) is not its
     # own: it must stay there, untouched, and not be loaded.
     srm = os.path.join(base, "saves", "nes", "fceumm", "nestest.srm")
+    # Nor is the Game Boy program's own, in luwii/saves/gb/gambatte.
     gb_srm = os.path.join(base, "saves", "nestest.srm")
+    gb_new = os.path.join(base, "saves", "gb", "gambatte", "nestest.srm")
     gb_save = bytes([0x5A]) * 8192
-    os.makedirs(os.path.dirname(gb_srm), exist_ok=True)
-    with open(gb_srm, "wb") as f:
-        f.write(gb_save)
+    for p in (gb_srm, gb_new):
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "wb") as f:
+            f.write(gb_save)
     frames = {}
     for n in (1, 2, 3):
         if n == 3:
@@ -505,8 +509,10 @@ def run_dolphin_cases(opts):
         problems += got
         if counter_in(srm) != n:
             problems.append(f"run {n}: counter {counter_in(srm)} in luwii/saves/nes/fceumm/nestest.srm")
-        if not os.path.isfile(gb_srm) or open(gb_srm, "rb").read() != gb_save:
-            problems.append(f"run {n}: the Game Boy's luwii/saves/nestest.srm was moved or changed")
+        for p in (gb_srm, gb_new):
+            if not os.path.isfile(p) or open(p, "rb").read() != gb_save:
+                problems.append(f"run {n}: the Game Boy's {os.path.relpath(p, base)} was moved "
+                                f"or changed")
         if "sd:/luwii/saves/nestest.srm" in log:
             problems.append(f"run {n}: the log names luwii/saves/nestest.srm (the Game Boy's)")
         m = re.search(r"\] I frame (\d+ \S+)", log)
@@ -534,8 +540,8 @@ def run_dolphin_cases(opts):
     result = "PASS" if not problems else "FAIL"
     print(f"{result} nes dolphin: " + ("the picture at 8:7 on the Wii's pixels (640x448) as drawn, not at the "
                                        "width before #106; the counter 1, 2 "
-                                       "in luwii/saves/nes/fceumm (a Game Boy save of the same "
-                                       "name in luwii/saves left alone), 3 from the game in a "
+                                       "in luwii/saves/nes/fceumm (Game Boy saves of the same "
+                                       "name in luwii/saves and saves/gb/gambatte left alone), 3 from the game in a "
                                        "zip, the same last "
                                        "frame; every run ended by itself"
                                        if not problems else ""))
