@@ -6,6 +6,7 @@
  *   lw_game_list_init(&list)
  *   lw_game_list_add(&list, name) for each file (lw_game_list_is_game)
  *   lw_game_list_sort(&list)
+ *   lw_game_list_set_console(&list, "Game Boy")  optional (#115)
  *   lw_game_list_select(&list, last_played)      optional: start on it
  *   each refresh:
  *     switch (lw_game_list_input(&list, buttons, now_ms)) ...
@@ -40,6 +41,7 @@
 
 #define LW_GAME_LIST_MAX 2000 /* games kept; the rest of a bigger folder (in its order) is left out */
 #define LW_GAME_LIST_NAME_MAX 255 /* bytes of a file name (FAT's long names) */
+#define LW_GAME_LIST_TITLE_MAX 47
 #define LW_GAME_LIST_REPEAT_DELAY_MS LW_NAV_REPEAT_DELAY_MS
 #define LW_GAME_LIST_REPEAT_MS LW_NAV_REPEAT_MS
 
@@ -65,6 +67,7 @@ struct lw_game_list {
 	size_t selected;
 	size_t top;    /* the first name shown */
 	size_t rows;   /* names a screen shows: set by lw_game_list_draw */
+	char title[LW_GAME_LIST_TITLE_MAX + 1]; /* "" until lw_game_list_set_console */
 	struct lw_nav nav;
 };
 
@@ -86,6 +89,12 @@ bool lw_game_list_add(struct lw_game_list *l, const char *name);
 /* By name, case ignored (ties in byte order); the selection goes back to
  * the first. */
 void lw_game_list_sort(struct lw_game_list *l);
+
+/* The console whose games these are, from the consoles screen (#115): the
+ * title names it ("GAME BOY: CHOOSE A GAME", cut if too long) and the
+ * footer says HOME goes back to the consoles. Without it, "CHOOSE A GAME"
+ * and "HOME: back" (a program with one console has no consoles screen). */
+void lw_game_list_set_console(struct lw_game_list *l, const char *console);
 
 /* Selects the game of that file name, if there is one. */
 bool lw_game_list_select(struct lw_game_list *l, const char *name);

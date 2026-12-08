@@ -239,37 +239,73 @@ bool lw_wii_settings_save(const char *base, const struct lw_settings *s);
 
 /* ---- list.c ----------------------------------------------------------- */
 
-/* The game list (#78, core/game_list.h): the games in base/roms (files
- * with one of the core's extensions, "gb|gbc|dmg", or .zip) on the
- * screen, starting on the last one picked, until one is picked (A; 2 on
- * the sideways Wii Remote), the way out (HOME, or Start + Z held on the
- * GameCube controller), or stop() (the console's Reset or Power). On a pick, rom
- * receives its path; base/last-game.dat gets its name only once the game
- * has loaded (lw_wii_list_remember), so a zip that cannot be read is not
- * the one the list starts on next time. HOME counts only once it has been
- * up during this showing: the HOME that closed an error screen, still
- * held, does not leave the list. After lw_wii_video_init; the list's
- * screen is gone when it returns.
+/* A console of the program (#115): one of its cores (core/cores.h). */
+struct lw_wii_console {
+	const char *system;     /* "gb" (CORE_SYSTEM): base/last-game/<system>.dat */
+	const char *name;       /* "Game Boy" (CORE_CONSOLE) */
+	const char *subtitle;   /* "Game Boy and Game Boy Color" (CORE_CONSOLE_SUBTITLE) */
+	const char *extensions; /* its core's: "gb|gbc|dmg" */
+};
+
+enum lw_wii_list {
+	LW_WII_LIST_PICKED,
+	LW_WII_LIST_EMPTY,  /* no game in base/roms (or no folder) */
+	LW_WII_LIST_BACK,   /* HOME (or Start + Z held on the GameCube controller) */
+	LW_WII_LIST_QUIT,   /* Reset or Power */
+	LW_WII_LIST_FAILED  /* logged */
+};
+
+/* The consoles screen (#115, core/console_list.h): a card for each of the
+ * n consoles with its number of games in base/roms (all: every console's
+ * extensions together), starting on *console (lw_wii_last_console's, or
+ * the one whose list HOME left; one without games is passed over), until
+ * one with games is picked (A; 2 on the sideways Wii Remote: *console
+ * receives it), the way out (HOME: BACK), or stop() (the console's Reset
+ * or Power: QUIT). EMPTY if no console has a game. HOME counts only once
+ * it has been up during this showing. After lw_wii_video_init; the screen
+ * is gone when it returns.
+ *
+ * test_keys (--test-consoles, else NULL) and test_shot as the game
+ * list's. */
+enum lw_wii_list lw_wii_consoles(const char *base, const struct lw_wii_console *consoles, size_t n,
+                                 const char *all, size_t *console, bool (*stop)(void),
+                                 const char *test_keys, const char *test_shot);
+/* The console of the last game picked in a list (base/last-console.dat),
+ * or 0. */
+size_t lw_wii_last_console(const char *base, const struct lw_wii_console *consoles, size_t n);
+
+/* The game list (#78, core/game_list.h) of console (of n): the games in
+ * base/roms its core plays (files with one of its extensions, or a .zip
+ * holding one) on the screen, starting on the last one picked for it,
+ * until one is picked (A; 2 on the sideways Wii Remote), the way out
+ * (HOME, or Start + Z held on the GameCube controller: BACK), or stop()
+ * (the console's Reset or Power: QUIT). With more than one console, the
+ * title names it and HOME goes back to the consoles (the caller's). On a
+ * pick, rom receives its path; base/last-game/<system>.dat and
+ * base/last-console.dat get it only once the game has loaded
+ * (lw_wii_list_remember), so a zip that cannot be read is not the one the
+ * list starts on next time. HOME counts only once it has been up during
+ * this showing: the HOME that closed an error screen, still held, does not
+ * leave the list. After lw_wii_video_init; the list's screen is gone when
+ * it returns.
  *
  * test_keys (--test-list, else NULL): core/test_keys.h's scripts, the
- * first for the list's first showing, the next after a "Quit game", e.g.
+ * first for the list's first showing, the next for the next showing (after
+ * a "Quit game", or HOME and a console picked again), e.g.
  * "held-a,down,a|a"; no script for a showing is a failure. test_shot (or
  * NULL): the screen at the 10th refresh of the first showing, as
  * lw_wii_video_screenshot. With test_keys, nothing picked in 600 refreshes
  * is a failure. */
-enum lw_wii_list {
-	LW_WII_LIST_PICKED,
-	LW_WII_LIST_EMPTY,  /* no game in base/roms (or no folder) */
-	LW_WII_LIST_QUIT,   /* HOME, Reset or Power */
-	LW_WII_LIST_FAILED  /* logged */
-};
-enum lw_wii_list lw_wii_game_list(const char *base, const char *extensions, bool (*stop)(void),
+enum lw_wii_list lw_wii_game_list(const char *base, const struct lw_wii_console *consoles,
+                                  size_t n, size_t console, const char *all, bool (*stop)(void),
                                   const char *test_keys, const char *test_shot, char *rom,
                                   size_t size);
-/* The game last picked in the list loaded: its name goes to
- * base/last-game.dat (once; nothing if none was picked since). */
+/* The game last picked in the list loaded: its name goes to its console's
+ * base/last-game/<system>.dat and the console to base/last-console.dat
+ * (once; nothing if none was picked since, and no write if they hold it
+ * already). */
 void lw_wii_list_remember(const char *base);
-/* A --test-list value that lw_wii_game_list takes. */
+/* A --test-list or --test-consoles value that the screens take. */
 bool lw_wii_list_test_valid(const char *keys);
 
 /* ---- home.c ----------------------------------------------------------- */

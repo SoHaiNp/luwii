@@ -66,18 +66,30 @@ and the acid2 references:
     baseline measurement). Then a loader made slow on purpose
     (--test-slow-set, a busy wait longer than the run): the game misses no
     refresh while it works, and the exit waits for it and ends cleanly;
-  - the game list (#78), started with no game and three on the card, the
-    last one picked written in last-game.dat: it starts on that game, its
-    screen is pixel for pixel test_game_list's
-    (tests/osd/list-640x480.ppm), the A held at start (as from the
-    Homebrew Channel) picks nothing, a press moves it, and the game picked
+  - the game list (#78), started with no game, three Game Boy games and
+    a NES one on the card, the last one picked written in v0.1.0's
+    last-game.dat: the consoles screen comes first, pixel for pixel
+    test_console_list's (tests/osd/consoles-640x480.ppm), the A held at
+    start (as from the Homebrew Channel) picks nothing there; the Game Boy
+    list starts on that game, its screen pixel for pixel test_game_list's
+    (tests/osd/list-640x480.ppm), a press moves it, and the game picked
     runs, its picture as in the dmg-acid2 case (the GPU started by the
-    list, then the game's texture), and is remembered. A second run with
-    20 games and no last-game.dat starts on the first and takes down,
-    down, right (a page), up, left (a page): any key that did nothing
-    would pick another game. A ROM in args.txt starts directly, without
-    the list, and leaves last-game.dat alone. With no game on the card,
-    the list says "No game found" as before.
+    list, then the game's texture), and is remembered in
+    last-game/gb.dat and last-console.dat (#115). A second run with 20
+    games and no last game starts on the first and takes down, down,
+    right (a page), up, left (a page): any key that did nothing would pick
+    another game. A ROM in args.txt starts directly, without the screens,
+    and writes no last game. With no game on the card, the error screen
+    says "No game found" as before, the consoles screen never shown.
+  - the consoles (#115): consoles -> NES -> its game -> Quit game -> the
+    NES list -> HOME -> the consoles, on the NES -> Game Boy -> its game,
+    each step in the log in order, each game in its core, and each
+    console's last game and the last console written. A second run with
+    no NES game and last-console.dat naming the NES: it starts on the Game
+    Boy, picking the NES says why and opens nothing, and HOME on the
+    consoles leaves the program. A third with a NES game, last-console.dat
+    naming the NES and both last-game/gb.dat and v0.1.0's last-game.dat:
+    it starts on the NES, and the Game Boy list on its own record's game.
   - the HOME menu (#79), opened by --test-menu after frame 30: over the
     paused game, pixel for pixel test_menu's
     (tests/osd/menu-dmg-acid2-640x480.ppm) where opaque and the game
@@ -155,6 +167,7 @@ sys.path.insert(0, os.path.join(REPO, "tests"))
 import acid2  # noqa: E402  (read_ppm, read_png, find_shaped, shrink, compare)
 import battery_rom  # noqa: E402  (the counter ROM, #30)
 import cheevos_live  # noqa: E402  (the fake RetroAchievements server)
+import nes_rom  # noqa: E402  (a NES game of ours, #15)
 from http.server import ThreadingHTTPServer  # noqa: E402
 
 APP = "org.DolphinEmu.dolphin-emu"
@@ -180,6 +193,7 @@ POPUP_LEFT, POPUP_BOTTOM, POPUP_H = 40, 32, 66  # core/osd.h on 640x480
 LIST_FRAMES = 90
 LIST_SHOT_FRAMES = 240  # the achievements case's: the picture still by then
 LIST_LAST_BYTES = 256  # list.c's LAST_BYTES: the name, NUL-padded
+LIST_CONSOLE_BYTES = 32  # list.c's CONSOLE_BYTES: the console's system, NUL-padded
 MENU_FRAMES = 90
 MENU_FRAME = 30  # main.c's MENU_TEST_FRAME
 MENU_DIM = (36, 36, 36)  # test_menu's dimming over its grey stand-in (0x80)
@@ -1279,15 +1293,15 @@ def run_no_game(dol, outdir):
     # The same through the game list (what a player gets).
     base = fresh_card()
     with open(os.path.join(base, "args.txt"), "w") as f:
-        f.write(f"--frames {FRAMES} --test-list a\n")
+        f.write(f"--frames {FRAMES} --test-consoles a --test-list a\n")
     proc, log = run_dolphin(dol)
     with open(os.path.join(outdir, "no-game-list.log"), "w") as f:
         f.write(log)
     if proc.returncode != 0 or "timed out" in proc.stderr:
         return [f"through the list: run-dolphin.sh failed ({proc.returncode}) or no exit"]
     problems = exit_problems(log, 'after the error "No game found')
-    if "game list: no games in sd:/luwii/roms" not in log:
-        problems.append("no 'game list: no games in sd:/luwii/roms' line (was the list asked?)")
+    if "consoles: no games in sd:/luwii/roms" not in log:
+        problems.append("no 'consoles: no games in sd:/luwii/roms' line (were the consoles asked?)")
     return problems or ("says 'No game found' and exits, saying why in the log (with and "
                         "without the game list)")
 
@@ -1400,7 +1414,8 @@ def run_bench(dol, outdir, runner):
 def list_card(last, many=0):
     """A card with three games (as test_game_list's list-640x480.ppm names
     them), or many copies of dmg-acid2 (game-00.gb...), and, if last,
-    last-game.dat naming it."""
+    v0.1.0's last-game.dat naming it (the Game Boy list starts on it while
+    it has no last game of its own, #115)."""
     base = fresh_card()
     roms = os.path.join(base, "roms")
     dmg = os.path.join(acid2.ROMS, "dmg-acid2", "dmg-acid2.gb")
@@ -1418,12 +1433,25 @@ def list_card(last, many=0):
     return base
 
 
-def read_last(base):
-    path = os.path.join(base, "last-game.dat")
+def read_record(path, size):
     if not os.path.isfile(path):
         return None
     data = open(path, "rb").read()
-    return data.split(b"\0", 1)[0].decode() if len(data) == LIST_LAST_BYTES else f"{len(data)} bytes"
+    return data.split(b"\0", 1)[0].decode() if len(data) == size else f"{len(data)} bytes"
+
+
+def read_last(base, system="gb"):
+    """A console's last game (#115: luwii/last-game/<system>.dat)."""
+    return read_record(os.path.join(base, "last-game", system + ".dat"), LIST_LAST_BYTES)
+
+
+def read_last_console(base):
+    return read_record(os.path.join(base, "last-console.dat"), LIST_CONSOLE_BYTES)
+
+
+def read_old_last(base):
+    """v0.1.0's last-game.dat: read, never written since #115."""
+    return read_record(os.path.join(base, "last-game.dat"), LIST_LAST_BYTES)
 
 
 def list_run_problems(log, proc, start, picked, frames, games=3):
@@ -1441,15 +1469,43 @@ def list_run_problems(log, proc, start, picked, frames, games=3):
     return problems
 
 
+def screen_problems(shot, ref, outdir):
+    """A screen's screenshot (shot) against its reference, pixel for pixel,
+    with a negative control (a changed reference must not compare equal)."""
+    name = os.path.basename(shot)
+    if not os.path.isfile(shot):
+        return [f"the screenshot {name} was not written"]
+    problems = []
+    acid2.write_png(os.path.join(outdir, "game-list-" + name.replace(".ppm", ".png")),
+                    acid2.read_ppm(shot))
+    sw, sh, _ = cheevos_live.read_ppm(shot)
+    bad = cheevos_live.popup_matches(shot, ref, 0, 0)
+    if (sw, sh) != (640, 480) or bad:
+        problems.append(f"the screen {name} ({sw}x{sh}) differs from {ref} in {bad} pixels")
+    changed = os.path.join(outdir, "changed-" + name)
+    rw, rh, rpx = cheevos_live.read_ppm(ref)
+    with open(changed, "wb") as f:
+        f.write(b"P6\n%d %d\n255\n" % (rw, rh) + rpx[:len(rpx) // 2] +
+                bytes(len(rpx) - len(rpx) // 2))
+    if cheevos_live.popup_matches(shot, changed, 0, 0) == 0:
+        problems.append(f"negative control: a changed {name} reference compared equal")
+    return problems
+
+
 def run_game_list(dol, outdir):
     # Starts on counter.gb (the last picked); A held from the start must
     # not pick it; down, A picks dmg-acid2.gb, run with the dmg-acid2
     # case's options for its picture.
     base = list_card("counter.gb")
+    # One NES game, for its card's count (never opened).
+    with open(os.path.join(base, "roms", "nestest.nes"), "wb") as f:
+        f.write(b"NES\x1a" + bytes(12))
     dmg = next(c for c in CASES if c["name"] == "dmg-acid2")
     with open(os.path.join(base, "args.txt"), "w") as f:
         # --no-achievements: no "Not logged in" popup over the game's picture.
-        f.write(f"--frames {LIST_SHOT_FRAMES} --test-list held-a,down,a --no-achievements "
+        f.write(f"--frames {LIST_SHOT_FRAMES} --test-consoles held-a,a "
+                f"--test-consoles-shot sd:/luwii/consoles.ppm --test-list held-a,down,a "
+                f"--no-achievements "
                 f"--test-list-shot sd:/luwii/list.ppm --screenshot sd:/luwii/shot.ppm\n"
                 + " ".join(option_args(dmg["options"])) + "\n")
     proc, log = run_dolphin(dol)
@@ -1458,27 +1514,21 @@ def run_game_list(dol, outdir):
     problems = list_run_problems(log, proc, "counter.gb", "dmg-acid2.gb", LIST_SHOT_FRAMES)
     if "game list: picked counter.gb" in log:
         problems.append("the A held at start picked the first game shown")
+    for line in ("consoles: Game Boy, 3 games", "consoles: NES, 1 game",
+                 "consoles: starting on Game Boy", "consoles: picked Game Boy"):
+        if line not in log:
+            problems.append(f"no '{line}' line")
     last = read_last(base)
     if last != "dmg-acid2.gb":
-        problems.append(f"last-game.dat holds {last!r}, expected 'dmg-acid2.gb'")
-    shot = os.path.join(base, "list.ppm")
-    ref = os.path.join(REPO, "tests", "osd", "list-640x480.ppm")
-    if not os.path.isfile(shot):
-        problems.append("the list's screenshot was not written")
-    else:
-        acid2.write_png(os.path.join(outdir, "game-list.png"), acid2.read_ppm(shot))
-        sw, sh, _ = cheevos_live.read_ppm(shot)
-        bad = cheevos_live.popup_matches(shot, ref, 0, 0)
-        if (sw, sh) != (640, 480) or bad:
-            problems.append(f"the list's screen ({sw}x{sh}) differs from {ref} in {bad} pixels")
-        # Negative control: a changed reference does not compare equal.
-        changed = os.path.join(outdir, "changed-list.ppm")
-        rw, rh, rpx = cheevos_live.read_ppm(ref)
-        with open(changed, "wb") as f:
-            f.write(b"P6\n%d %d\n255\n" % (rw, rh) + rpx[:len(rpx) // 2] +
-                    bytes(len(rpx) - len(rpx) // 2))
-        if cheevos_live.popup_matches(shot, changed, 0, 0) == 0:
-            problems.append("negative control: a changed list reference compared equal")
+        problems.append(f"last-game/gb.dat holds {last!r}, expected 'dmg-acid2.gb'")
+    if read_last_console(base) != "gb":
+        problems.append(f"last-console.dat holds {read_last_console(base)!r}, expected 'gb'")
+    if read_old_last(base) != "counter.gb":
+        problems.append(f"v0.1.0's last-game.dat was written: {read_old_last(base)!r}")
+    for name, ref_name in (("consoles.ppm", "consoles-640x480.ppm"),
+                           ("list.ppm", "list-640x480.ppm")):
+        problems += screen_problems(os.path.join(base, name),
+                                    os.path.join(REPO, "tests", "osd", ref_name), outdir)
     # The game after the list: the same framebuffer as the dmg-acid2 case's.
     game = os.path.join(base, "shot.ppm")
     plain = os.path.join(outdir, "dmg-acid2-efb.ppm")
@@ -1503,7 +1553,8 @@ def run_game_list(dol, outdir):
     # nothing ends elsewhere (14, 0, 2 or 15).
     base = list_card(None, many=20)
     with open(os.path.join(base, "args.txt"), "w") as f:
-        f.write(f"--frames {LIST_FRAMES} --test-list down,down,right,up,left,a\n")
+        f.write(f"--frames {LIST_FRAMES} --test-consoles a "
+                f"--test-list down,down,right,up,left,a\n")
     if os.path.exists(sd_image()):
         os.remove(sd_image())
     proc, log = run_dolphin(dol)
@@ -1512,7 +1563,8 @@ def run_game_list(dol, outdir):
     problems = list_run_problems(log, proc, "game-00.gb", "game-01.gb", LIST_FRAMES, games=20)
     last = read_last(base)
     if last != "game-01.gb":
-        problems.append(f"without a last game, last-game.dat holds {last!r}, expected 'game-01.gb'")
+        problems.append(f"without a last game, last-game/gb.dat holds {last!r}, expected "
+                        "'game-01.gb'")
     if problems:
         return problems
 
@@ -1527,17 +1579,123 @@ def run_game_list(dol, outdir):
         f.write(log)
     if proc.returncode != 0 or "timed out" in proc.stderr:
         return [f"ROM given: run-dolphin.sh failed ({proc.returncode}) or no exit"]
-    if "game list:" in log or ": sd:/luwii/roms/dmg-acid2.gb, " not in log:
-        problems.append("with a ROM in args.txt, the list showed or another game was loaded")
-    if read_last(base) != "counter.gb":
-        problems.append(f"a ROM given changed last-game.dat to {read_last(base)!r}")
+    if ("game list:" in log or "consoles:" in log
+            or ": sd:/luwii/roms/dmg-acid2.gb, " not in log):
+        problems.append("with a ROM in args.txt, a screen showed or another game was loaded")
+    if read_last(base) is not None or read_last_console(base) is not None:
+        problems.append(f"a ROM given wrote a last game ({read_last(base)!r}) or console "
+                        f"({read_last_console(base)!r})")
     problems += ["unexpected: " + n for n in ours_noisy(log)]
     problems += exit_problems(log, f"--frames {LIST_FRAMES} done")
-    return problems or ("started on the last game picked, screen pixel for pixel as on the PC, "
-                        "the A held at start ignored, the game picked run (picture as the "
-                        "dmg-acid2 case's) and remembered; with 20 games and no last game, on the "
-                        "first, each of up, down, left and right moving it; a ROM in args.txt "
-                        "starts directly, the last game kept")
+    return problems or ("the consoles screen first, pixel for pixel as on the PC, the A held at "
+                        "start ignored; the Game Boy list on v0.1.0's last game, pixel for pixel "
+                        "as on the PC; the game picked run (picture as the dmg-acid2 case's) and "
+                        "remembered per console; with 20 games and no last game, on the first, "
+                        "each of up, down, left and right moving it; a ROM in args.txt starts "
+                        "directly and writes no last game")
+
+
+def run_consoles(dol, outdir):
+    """The consoles screen (#115): each console's list, HOME back to the
+    consoles, the last console and each console's last game."""
+    nes = os.path.join(outdir, "consoles-nestest.nes")
+    with open(nes, "wb") as f:
+        f.write(nes_rom.make_rom())
+    base = fresh_card()
+    roms = os.path.join(base, "roms")
+    shutil.copy(os.path.join(acid2.ROMS, "dmg-acid2", "dmg-acid2.gb"), roms)
+    shutil.copy(nes, os.path.join(roms, "nestest.nes"))
+    # Consoles: right, A (the NES); its list: A (nestest.nes); its HOME
+    # menu: Quit game; the NES list again: HOME; the consoles, on the NES:
+    # left, A (the Game Boy); its list: A (dmg-acid2.gb), run to the end.
+    with open(os.path.join(base, "args.txt"), "w") as f:
+        f.write(f"--frames {LIST_FRAMES} --no-achievements --test-consoles \"right,a|left,a\" "
+                f"--test-list \"a|home|a\" --test-menu down,down,down,down,down,a\n")
+    proc, log = run_dolphin(dol)
+    with open(os.path.join(outdir, "consoles.log"), "w") as f:
+        f.write(log)
+    if proc.returncode != 0 or "timed out" in proc.stderr:
+        return [f"run-dolphin.sh failed ({proc.returncode}) or the program did not exit"]
+    problems = in_order(log, [
+        "consoles: Game Boy, 1 game", "consoles: NES, 1 game", "consoles: starting on Game Boy",
+        "consoles: picked NES", "game list: 1 games, starting on nestest.nes",
+        "game list: picked nestest.nes", "with fceumm", "[home] I chosen: Quit game",
+        "game list: 1 games, starting on nestest.nes", "game list: left without a game",
+        "consoles: starting on NES", "consoles: picked Game Boy",
+        "game list: 1 games, starting on dmg-acid2.gb", "game list: picked dmg-acid2.gb",
+        "with gambatte", f"] I frame {LIST_FRAMES} "], "the consoles")
+    if read_last(base, "nes") != "nestest.nes" or read_last(base, "gb") != "dmg-acid2.gb":
+        problems.append(f"last games: NES {read_last(base, 'nes')!r}, Game Boy "
+                        f"{read_last(base, 'gb')!r}; expected nestest.nes, dmg-acid2.gb")
+    if read_last_console(base) != "gb":
+        problems.append(f"last-console.dat holds {read_last_console(base)!r}, expected 'gb'")
+    problems += ["unexpected: " + n for n in ours_noisy(log)]
+    problems += exit_problems(log, f"--frames {LIST_FRAMES} done")
+    if problems:
+        return problems
+
+    # No NES game, the NES the last console: it starts on the Game Boy;
+    # right, A on the NES says why and opens nothing; HOME leaves.
+    base = fresh_card()
+    shutil.copy(os.path.join(acid2.ROMS, "dmg-acid2", "dmg-acid2.gb"), os.path.join(base, "roms"))
+    with open(os.path.join(base, "last-console.dat"), "wb") as f:
+        f.write(b"nes".ljust(LIST_CONSOLE_BYTES, b"\0"))
+    with open(os.path.join(base, "args.txt"), "w") as f:
+        f.write(f"--frames {LIST_FRAMES} --test-consoles right,a,home --test-list a\n")
+    if os.path.exists(sd_image()):
+        os.remove(sd_image())
+    proc, log = run_dolphin(dol)
+    with open(os.path.join(outdir, "consoles-no-nes.log"), "w") as f:
+        f.write(log)
+    if proc.returncode != 0 or "timed out" in proc.stderr:
+        return [f"no NES game: run-dolphin.sh failed ({proc.returncode}) or no exit"]
+    problems = in_order(log, ["consoles: NES, 0 games", "consoles: starting on Game Boy",
+                              "consoles: NES has no games", "consoles: left without a console"],
+                        "no NES game")
+    if "game list:" in log:
+        problems.append("no NES game: a list was opened")
+    problems += ["no NES game, unexpected: " + n for n in ours_noisy(log)]
+    problems += exit_problems(log, "left the consoles screen")
+    if problems:
+        return problems
+
+    # The NES the last console, with a game: it starts on the NES. The
+    # Game Boy list starts on its own record (dmg-acid2.gb), not on
+    # v0.1.0's last-game.dat (counter.gb), which stays as it was.
+    base = fresh_card()
+    roms = os.path.join(base, "roms")
+    shutil.copy(os.path.join(acid2.ROMS, "dmg-acid2", "dmg-acid2.gb"), roms)
+    shutil.copy(nes, os.path.join(roms, "nestest.nes"))
+    with open(os.path.join(roms, "counter.gb"), "wb") as f:
+        f.write(battery_rom.make_rom())
+    os.makedirs(os.path.join(base, "last-game"))
+    for path, text, size in (("last-console.dat", "nes", LIST_CONSOLE_BYTES),
+                             (os.path.join("last-game", "gb.dat"), "dmg-acid2.gb", LIST_LAST_BYTES),
+                             ("last-game.dat", "counter.gb", LIST_LAST_BYTES)):
+        with open(os.path.join(base, path), "wb") as f:
+            f.write(text.encode().ljust(size, b"\0"))
+    with open(os.path.join(base, "args.txt"), "w") as f:
+        f.write(f"--frames {LIST_FRAMES} --no-achievements --test-consoles left,a --test-list a\n")
+    if os.path.exists(sd_image()):
+        os.remove(sd_image())
+    proc, log = run_dolphin(dol)
+    with open(os.path.join(outdir, "consoles-last.log"), "w") as f:
+        f.write(log)
+    if proc.returncode != 0 or "timed out" in proc.stderr:
+        return [f"last console: run-dolphin.sh failed ({proc.returncode}) or no exit"]
+    problems = in_order(log, ["consoles: starting on NES", "consoles: picked Game Boy",
+                              "game list: 2 games, starting on dmg-acid2.gb",
+                              "game list: picked dmg-acid2.gb"], "last console")
+    if read_old_last(base) != "counter.gb":
+        problems.append(f"last console: last-game.dat was written: {read_old_last(base)!r}")
+    problems += ["last console, unexpected: " + n for n in ours_noisy(log)]
+    problems += exit_problems(log, f"--frames {LIST_FRAMES} done")
+    return problems or ("consoles -> NES -> its game in FCEUmm -> Quit game -> the NES list -> "
+                        "HOME -> the consoles on the NES -> Game Boy -> its game in Gambatte, in "
+                        "order; each console's last game and the last console written; with no "
+                        "NES game, the NES (last used) passed over, its pick refused, HOME "
+                        "leaves; the last console read from the card, and a console's own last "
+                        "game before v0.1.0's")
 
 
 def run_zip_game(dol, outdir):
@@ -1571,7 +1729,7 @@ def run_zip_game(dol, outdir):
     shutil.copy(os.path.join(acid2.ROMS, "cgb-acid2", "cgb-acid2.gbc"), roms)
     dmg = next(c for c in CASES if c["name"] == "dmg-acid2")
     with open(os.path.join(base, "args.txt"), "w") as f:
-        f.write(f"--frames {LIST_SHOT_FRAMES} --test-list up,a|down,a --test-error-home "
+        f.write(f"--frames {LIST_SHOT_FRAMES} --test-consoles a --test-list up,a|down,a --test-error-home "
                 f"--no-achievements "
                 f"--test-list-shot sd:/luwii/list.ppm --screenshot sd:/luwii/shot.ppm\n"
                 + " ".join(option_args(dmg["options"])) + "\n")
@@ -1640,17 +1798,18 @@ ZIP_INDEX = "cache/zips.txt"
 
 
 def zip_index_problems(dol, base, outdir, log):
-    """#114: what each zip holds is kept in luwii/cache/zips.txt. The first
-    list reads the 4 zips and writes it; the list shown again in the same
-    run opens none. A second run loads the file and, Readme.zip having got
+    """#114: what each zip holds is kept in luwii/cache/zips.txt. The
+    consoles screen, the first to read the folder (#115), reads the 4 zips
+    and writes it; the list after it, and the list shown again in the same
+    run, open none. A second run loads the file and, Readme.zip having got
     a Game Boy game, lists it. (Dolphin builds its card image anew at each
     run, every file with that moment's time, so the second run reads every
     zip again: that a zip the same size and time is not read again across
     runs is test_zip_index's, and the real Wii's log.)"""
     problems = []
-    for line in ("zips: 0 known, 4 read", "zips: 4 known, 0 read"):
-        if line not in log:
-            problems.append(f"no '{line}' line (the index of the zips)")
+    problems += in_order(log, ["zips: 0 known, 4 read", "consoles: picked Game Boy",
+                               "zips: 4 known, 0 read", "game list: picked Broken.zip",
+                               "zips: 4 known, 0 read"], "the index of the zips")
     path = os.path.join(base, ZIP_INDEX)
     if not os.path.isfile(path):
         return problems + [f"{ZIP_INDEX} was not written"]
@@ -1666,7 +1825,7 @@ def zip_index_problems(dol, base, outdir, log):
         z.writestr("readme.txt", "Now with a game.\n")
         z.write(os.path.join(acid2.ROMS, "dmg-acid2", "dmg-acid2.gb"), "Readme game.gb")
     with open(os.path.join(base, "args.txt"), "w") as f:
-        f.write(f"--frames {LIST_SHOT_FRAMES} --test-list a --no-achievements\n")
+        f.write(f"--frames {LIST_SHOT_FRAMES} --test-consoles a --test-list a --no-achievements\n")
     proc, again = run_dolphin(dol)
     with open(os.path.join(outdir, "zip-game-2.log"), "w") as f:
         f.write(again)
@@ -2112,7 +2271,8 @@ def run_home_menu(dol, outdir):
         f.write("# LuWii: RetroAchievements login.\nuser=%s\ntoken=%s\n"
                 % (cheevos_live.USER, cheevos_live.TOKEN))
     with open(os.path.join(base, "args.txt"), "w") as f:
-        f.write(f"--frames {ACH_FRAMES} --test-list \"a|down,a\" --test-menu down,down,down,down,down,a "
+        f.write(f"--frames {ACH_FRAMES} --test-consoles a --test-list \"a|down,a\" "
+                f"--test-menu down,down,down,down,down,a "
                 f"--ra-host {host} --screenshot sd:/luwii/shot.ppm\n"
                 + " ".join(option_args(dmg["options"])) + "\n")
     try:
@@ -2139,7 +2299,7 @@ def run_home_menu(dol, outdir):
     if count != 1:
         problems.append(f"after Quit game, counter.srm holds {count}, expected 1")
     if read_last(base) != "dmg-acid2.gb":
-        problems.append(f"last-game.dat holds {read_last(base)!r}, expected 'dmg-acid2.gb'")
+        problems.append(f"last-game/gb.dat holds {read_last(base)!r}, expected 'dmg-acid2.gb'")
     with state.lock:
         granted = sorted(state.granted)
         kinds = [form.get("r") for form, _ in state.everything]
@@ -2183,7 +2343,8 @@ def run_home_menu(dol, outdir):
         f.write("# LuWii: RetroAchievements login.\nuser=%s\ntoken=%s\n"
                 % (cheevos_live.USER, cheevos_live.TOKEN))
     with open(os.path.join(base, "args.txt"), "w") as f:
-        f.write(f"--frames {ACH_FRAMES} --test-list \"down,a|home\" --test-menu down,down,down,down,down,a "
+        f.write(f"--frames {ACH_FRAMES} --test-consoles \"a|home\" --test-list \"down,a|home\" "
+                f"--test-menu down,down,down,down,down,a "
                 f"--test-menu-frame 120 --ra-host {host}\n")
     try:
         proc, log = run_dolphin(dol)
@@ -2195,7 +2356,7 @@ def run_home_menu(dol, outdir):
         return [f"late unlock: run-dolphin.sh failed ({proc.returncode}) or no exit"]
     order = ["game list: picked dmg-acid2.gb", "] I POST ", "[home] I chosen: Quit game",
              "[ra  ] I game unloaded", "game list: left without a game",
-             "closing: achievements and the network"]
+             "consoles: left without a console", "closing: achievements and the network"]
     at = 0
     for line in order:
         i = log.find(line, at)
@@ -2211,7 +2372,7 @@ def run_home_menu(dol, outdir):
         problems.append("late unlock: the unlocks' answers did not come after the game was gone "
                         "(the case tests nothing)")
     problems += ["late unlock, unexpected: " + n for n in ours_noisy(log)]
-    problems += exit_problems(log, "left the game list")
+    problems += exit_problems(log, "left the consoles screen")
     return problems or ("the menu over the paused game as on the PC, the game dimmed under it, "
                         "untouched after Resume, opened once by HOME (not by one held at the "
                         "start, nor again by the one that closed it); Reset boots the game again; "
@@ -2372,7 +2533,7 @@ def main():
              ("overlay", run_overlay), ("null-read", run_null_read),
              ("big-set", run_big_set), ("big-set-inline", run_big_set_inline),
              ("slow-set", run_slow_set), ("game-list", run_game_list),
-             ("zip-game", run_zip_game),
+             ("zip-game", run_zip_game), ("consoles", run_consoles),
              ("bench", lambda d, o: run_bench(d, o, opts.runner)),
              ("home-menu", run_home_menu), ("save-states", run_save_states),
              ("home-login", run_home_login), ("net-retry", run_net_retry)]

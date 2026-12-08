@@ -50,7 +50,7 @@ LUWII_LOG=warn,http=debug build/linux/luwii-sdl2 game.gb  # quiet, but all of th
 |---|---|
 | everywhere | `fe` (frontend), `core` (the emulator core; `--core-debug` = `core=debug`), `cli` (the command line), `http`, `ra` (achievements), `save` (battery saves), `zip` |
 | PC | `run` (the headless runner), `sdl` (the window, and SDL's own messages), `inp` (input), `aud` (audio) |
-| Wii | `wii` (the program), `gx` (video), `aud`, `pad` (controllers), `net` (the network: coming up, name lookups, connections), `pace` (each missed refresh, with what took the time), `list` (the game list), `home` (the HOME menu) |
+| Wii | `wii` (the program), `gx` (video), `aud`, `pad` (controllers), `net` (the network: coming up, name lookups, connections), `pace` (each missed refresh, with what took the time), `list` (the consoles screen and the game list), `home` (the HOME menu) |
 
 - Names are matched in any case; a name with spaces or punctuation other than `_` is refused.
 - Passwords and tokens are redacted at every level.

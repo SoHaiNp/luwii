@@ -22,6 +22,12 @@ CORE_TESTS := cheevos_live acid2 battery
 # in Dolphin, as tests/<name>.py --dol.
 CORE_DOLPHIN_TESTS := dolphin
 
+# The console on the consoles screen (#115): its name, in large letters on
+# its card, and the line under it, the consoles its games are for. Plain
+# words, no quotes; the name fits a card in 15 letters.
+CORE_CONSOLE := Game Boy
+CORE_CONSOLE_SUBTITLE := Game Boy and Game Boy Color
+
 # The console, one short lowercase word: the Wii program keeps this core's
 # battery saves in luwii/saves/<CORE_SYSTEM>/<core> (#109), so games of
 # different consoles never share one, nor cores of one console whose files

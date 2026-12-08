@@ -81,7 +81,8 @@ PROGRAM := luwii$(if $(filter-out $(DEFAULT_CORES),$(CORES))$(filter-out $(CORES
 # CORE_MAKEFILE, CORE_TARGET, CORE_LICENSE, CORE_LICENSE_AS, CORE_TESTS,
 # CORE_DOLPHIN_TESTS, CORE_SYSTEM, CORE_ADOPTS_OLD_SAVES; kept per core as
 # <core>_LICENSE, <core>_SYSTEM and so on.
-CORE_VARS := MAKEFILE TARGET LICENSE LICENSE_AS TESTS DOLPHIN_TESTS SYSTEM ADOPTS_OLD_SAVES
+CORE_VARS := MAKEFILE TARGET LICENSE LICENSE_AS TESTS DOLPHIN_TESTS SYSTEM ADOPTS_OLD_SAVES \
+             CONSOLE CONSOLE_SUBTITLE
 define read_core
 ifeq ($$(wildcard cores/$(1).mk),)
 $$(error no cores/$(1).mk: every core needs one (see docs/cores.md))
@@ -93,6 +94,15 @@ $$(error cores/$(1).mk: CORE_SYSTEM must be one lowercase word (the console), no
 endif
 ifneq ($$(words $$(CORE_ADOPTS_OLD_SAVES))$$(filter $$(CORE_ADOPTS_OLD_SAVES),yes no),1$$(strip $$(CORE_ADOPTS_OLD_SAVES)))
 $$(error cores/$(1).mk: CORE_ADOPTS_OLD_SAVES must be yes or no, not "$$(CORE_ADOPTS_OLD_SAVES)")
+endif
+ifeq ($$(strip $$(CORE_CONSOLE)),)
+$$(error cores/$(1).mk: CORE_CONSOLE (the console's name on the consoles screen) is missing)
+endif
+ifeq ($$(strip $$(CORE_CONSOLE_SUBTITLE)),)
+$$(error cores/$(1).mk: CORE_CONSOLE_SUBTITLE (the line under the console's name) is missing)
+endif
+ifneq ($$(findstring ",$$(CORE_CONSOLE)$$(CORE_CONSOLE_SUBTITLE))$$(findstring ',$$(CORE_CONSOLE)$$(CORE_CONSOLE_SUBTITLE))$$(findstring \,$$(CORE_CONSOLE)$$(CORE_CONSOLE_SUBTITLE)),)
+$$(error cores/$(1).mk: CORE_CONSOLE and CORE_CONSOLE_SUBTITLE take no quotes or backslashes)
 endif
 $$(foreach v,$$(CORE_VARS),$$(eval $(1)_$$(v) := $$(CORE_$$(v))))
 endef
@@ -250,6 +260,11 @@ $(OUT)/test_game_list: $(OUT)/obj/tests/unit/test_game_list.o $(OUT)/obj/src/cor
   $(OUT)/obj/src/core/extensions.o $(OUT)/obj/src/core/nav.o $(OUT)/obj/src/core/osd.o $(OUT)/obj/src/core/font_8x16.o
 	$(CC) $(LINK_FLAGS) -o $@ $^
 
+$(OUT)/test_console_list: $(OUT)/obj/tests/unit/test_console_list.o \
+  $(OUT)/obj/src/core/console_list.o $(OUT)/obj/src/core/extensions.o $(OUT)/obj/src/core/nav.o \
+  $(OUT)/obj/src/core/osd.o $(OUT)/obj/src/core/font_8x16.o
+	$(CC) $(LINK_FLAGS) -o $@ $^
+
 $(OUT)/test_menu: $(OUT)/obj/tests/unit/test_menu.o $(OUT)/obj/src/core/menu.o \
   $(OUT)/obj/src/core/ui.o $(OUT)/obj/src/core/keyboard.o \
   $(OUT)/obj/src/core/nav.o $(OUT)/obj/src/core/test_keys.o $(OUT)/obj/src/core/osd.o \
@@ -371,7 +386,7 @@ cores_c = printf '%s\n' '/* SPDX-License-Identifier: MIT */' \
 	  '\#include "core/cores.h"' \
 	  $(foreach c,$(CORES),'LW_CORE_DECLARE($(c))') \
 	  'const struct lw_core_api lw_cores[] = {' \
-	  $(foreach c,$(CORES),'	LW_CORE_ENTRY($(c), "$($(c)_SYSTEM)", $(if $(filter yes,$($(c)_ADOPTS_OLD_SAVES)),true,false)),') \
+	  $(foreach c,$(CORES),'	LW_CORE_ENTRY($(c), "$($(c)_SYSTEM)", "$(strip $($(c)_CONSOLE))", "$(strip $($(c)_CONSOLE_SUBTITLE))", $(if $(filter yes,$($(c)_ADOPTS_OLD_SAVES)),true,false)),') \
 	  '};' 'const size_t lw_core_count = sizeof lw_cores / sizeof lw_cores[0];'
 # FORCE: CORES' order may change with nothing else (it decides which core
 # gets an extension two take); cmp keeps the file, and its object, when the
@@ -394,10 +409,11 @@ CORE_TEST = python3 tests/$(1).py --runner $(LINUX_BIN) --sdl2 $(SDL2_BIN) \
 # opens and no sound plays; the picture goes through SDL's software renderer
 # and is read back from the window. Images go to build/test-output (or
 # build/test-output-san), so the two kinds of run do not overwrite each other.
-test: $(LINUX_BIN) $(SDL2_BIN) $(UNIT_TESTS) $(if $(filter luwii,$(PROGRAM)),$(OUT)/test_cores) $(OUT)/test_osd $(OUT)/test_game_list $(OUT)/test_menu $(HTTP_LIVE)
+test: $(LINUX_BIN) $(SDL2_BIN) $(UNIT_TESTS) $(if $(filter luwii,$(PROGRAM)),$(OUT)/test_cores) $(OUT)/test_osd $(OUT)/test_game_list $(OUT)/test_console_list $(OUT)/test_menu $(HTTP_LIVE)
 	@for t in $(UNIT_TESTS); do $$t || exit 1; done
 	@mkdir -p $(TEST_OUT)/osd && $(OUT)/test_osd tests/osd $(TEST_OUT)/osd
 	@$(OUT)/test_game_list tests/osd $(TEST_OUT)/osd
+	@$(OUT)/test_console_list tests/osd $(TEST_OUT)/osd
 	@$(OUT)/test_menu tests/osd $(TEST_OUT)/osd
 	python3 tests/http_live.py --bin $(HTTP_LIVE) --out $(TEST_OUT)/http
 	$(foreach t,$(CORE_TESTS),$(call CORE_TEST,$(t)) && )true
