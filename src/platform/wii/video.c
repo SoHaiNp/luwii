@@ -8,8 +8,10 @@
  * the NES's 256x224 at 8:7 becomes 640x448 and the Game Boy's 160x144
  * 528x432. The height is a whole multiple of the frame's; the width often
  * is not (2.5 Wii pixels per NES pixel, 3.3 per Game Boy pixel). Three ways
- * to fill those columns, for the comparison on a real CRT
- * (lw_wii_video_set_scaler, --test-scaler):
+ * to fill those columns (lw_wii_video_set_scaler, --test-scaler). On a real
+ * CRT over AV the three were hard to tell apart; the maintainer chose
+ * nearest, as BizHawk and Mesen default to; the other two wait for the
+ * settings screen (#36):
  *   - nearest (the default): one rectangle, each column the nearest game
  *     pixel's; columns of uneven width (2, 3, 2, 3... for the NES);
  *   - linear: the texture's bilinear filter across, one rectangle per game
