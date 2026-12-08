@@ -16,10 +16,10 @@ git submodule update --init                 # third-party cores and libraries
 tools/build.sh spikes/m0-hello              # -> spikes/m0-hello/m0-hello.dol
 tools/build-core.sh gambatte wii            # -> build/lib/wii/libgambatte_libretro.a (+ _common.a)
 tools/build-core.sh gambatte linux          # -> build/lib/linux/libgambatte_libretro.a (+ _common.a)
-make                                        # -> build/linux/luwii-headless-gambatte, luwii-sdl2-gambatte, compile_commands.json
+make                                        # -> build/linux/luwii-headless, luwii-sdl2, compile_commands.json
 make test                                   # the tests (see testing.md)
 make SANITIZE=1 test                        # the same, with ASan and UBSan, core included
-tools/build.sh . wii                        # -> build/wii/luwii-gambatte.dol and build/wii/apps/luwii/ (Homebrew Channel)
+tools/build.sh . wii                        # -> build/wii/luwii.dol and build/wii/apps/luwii/ (Homebrew Channel)
 tools/build.sh . core-wii                   # only compile src/core for the Wii (portability check)
 tools/build.sh . release                    # the SD card zip (see running.md)
 make test-dolphin                           # the Wii program in Dolphin (local only)
@@ -29,9 +29,10 @@ make clean                                  # removes build/linux, build/linux-s
 
 - **Cores are built out of tree**, from a copy under `build/cores/`, so the submodules stay clean. Never build inside `cores/`.
 - **Each core also yields `lib<core>_libretro_common.a`**, the core's own copy of libretro-common: statically linked cores expect the frontend to provide it.
-- **`make` rebuilds the core library** when it is missing or out of date (the flags, `cores/overrides/`, `cores/<core>.mk` or the submodule's commit changed). Wii objects are rebuilt when their flags change (`build/wii/.flags`).
+- **Every name a core's two libraries define gets the core's prefix** (`retro_run` becomes `gambatte_retro_run`; `tools/build-core.sh`, with `objcopy --redefine-syms`), so every core goes into one program (#115). The script stops if a name is left without it.
+- **`make` rebuilds a core's libraries** when they are missing or out of date (the flags, `cores/overrides/`, `cores/<core>.mk`, `tools/build-core.sh` or the submodule's commit changed). Wii objects are rebuilt when their flags change (`build/wii/.flags`).
 - **Make variables:**
-  - `CORE=<name>` picks the core to link (default `gambatte`), described by `cores/<name>.mk` (see [cores.md](cores.md));
+  - `CORES="<names>"` picks the cores to link (default `gambatte fceumm`: every core), each described by `cores/<name>.mk` (see [cores.md](cores.md)); another list builds programs named after it (`CORES=fceumm`: `build/linux/luwii-fceumm-headless`, `build/wii/luwii-fceumm.dol`, `apps/luwii-fceumm`), for testing one core alone. `CORE=` is refused;
   - `LUWII_CFLAGS` adds compiler and linker flags (for sanitizers use `make SANITIZE=1` instead: it builds into `build/linux-san/` and keeps them out of `build/linux/`);
   - `RELEASE=1` makes `make release` require a clean checkout.
 - **Warnings:** a change builds without warnings in every target it touches (project policy; CI does not enforce `-Werror` yet).
@@ -41,8 +42,8 @@ make clean                                  # removes build/linux, build/linux-s
 Both PC programs log to stderr at `info` by default. `--log-level` (or the `LUWII_LOG` environment variable; the option wins) takes a level, `error`, `warn`, `info` or `debug`, and/or `MODULE=LEVEL` rules:
 
 ```sh
-build/linux/luwii-sdl2-gambatte --log-level debug game.gb          # everything
-LUWII_LOG=warn,http=debug build/linux/luwii-sdl2-gambatte game.gb  # quiet, but all of the HTTP traffic
+build/linux/luwii-sdl2 --log-level debug game.gb          # everything
+LUWII_LOG=warn,http=debug build/linux/luwii-sdl2 game.gb  # quiet, but all of the HTTP traffic
 ```
 
 | Where | Modules |

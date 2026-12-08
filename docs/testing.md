@@ -8,7 +8,7 @@ Tests compare against ground truth wherever it exists (upstream reference images
 | `make SANITIZE=1 test` | locally; CI's `sanitizers` job | the same, with AddressSanitizer and UndefinedBehaviorSanitizer |
 | `make check-licenses` | after `make wii`; CI's `wii` job | the licenses of everything linked into the `.dol` |
 | `make check-licenses-linux` | CI's `linux` job | the same for the PC programs, sources only, as warnings |
-| `make test-dolphin` | locally only | the Wii program in Dolphin: 23 cases, several minutes (`CORE=fceumm`: the NES case) |
+| `make test-dolphin` | locally only | the Wii program in Dolphin: 23 cases and the NES test, several minutes |
 
 `main` is protected: a pull request cannot be merged until `wii`, `linux` and `sanitizers` pass. What only a real Wii can show (its network stack, CPU cache, timing, real controllers) is tested by hand; see [Not covered](#not-covered).
 
@@ -19,7 +19,7 @@ It runs, in this order (Makefile, target `test`):
 1. the unit tests (`tests/unit/`);
 2. the screen drawings: `test_osd`, `test_game_list` and `test_menu` against `tests/osd/`;
 3. the HTTP test (`tests/http_live.py`);
-4. the core's tests (`CORE_TESTS` in `cores/<core>.mk`; Gambatte's: the achievements test, `tests/cheevos_live.py`, the picture tests, `tests/acid2.py`, and the battery save test, `tests/battery.py`; FCEUmm's, with `make CORE=fceumm test`: [the NES test](#the-nes-test), `tests/nes.py`);
+4. every core's tests (`CORE_TESTS` in `cores/<core>.mk`), with the one program that holds them all: Gambatte's, the achievements test, `tests/cheevos_live.py`, the picture tests, `tests/acid2.py`, and the battery save test, `tests/battery.py`; FCEUmm's, [the NES test](#the-nes-test), `tests/nes.py`; then `test_cores` (#115, `tests/unit/test_cores.c`): a Game Boy game (dmg-acid2), a NES game (`tests/nes_rom.py`'s), the GB game and the NES game again, in one process as the Wii plays them; each game must go to its core and show the same frame 180 both times (a core's state kept apart from the other's), at its own frame rate. Under `SANITIZE=1` it has its own leak suppression for Gambatte's resampler (`tests/lsan-test-cores.supp`; see [cores.md](cores.md#problems-met));
 5. the license script's test (`tests/check_licenses.py`);
 6. the release test (`tests/release.py`).
 
@@ -136,7 +136,7 @@ The SDL2 program is checked for where it saves: next to the ROM, or in `--save-d
 
 ### The NES test
 
-`tests/nes.py` (`make CORE=fceumm test`) runs a small NES program of our own (`tests/nes_rom.py`, assembled by the script: an NROM cartridge with battery-backed work RAM that draws a fixed screen of tiles in four palettes and counts its starts at $6000). No free test ROM gives a known picture through FCEUmm's palette, so the picture is checked by colour *classes*: each of the program's colour numbers must come out as one colour, and different numbers as different colours.
+`tests/nes.py` (`make test`) runs a small NES program of our own (`tests/nes_rom.py`, assembled by the script: an NROM cartridge with battery-backed work RAM that draws a fixed screen of tiles in four palettes and counts its starts at $6000). No free test ROM gives a known picture through FCEUmm's palette, so the picture is checked by colour *classes*: each of the program's colour numbers must come out as one colour, and different numbers as different colours.
 
 - **picture:** the headless runner's last frame (256x224: FCEUmm drops 8 lines at the top and bottom) against the screen the script expects; **in the SDL2 program**, its screenshot through the dummy video driver, scaled back: a 1170x896 window, the picture at FCEUmm's 8:7 (#106), each NES pixel one colour wherever it fills a whole window pixel; found at the width before #106 (square pixels), it must fail;
 - **battery:** the count 1, 2, 3 in `--save-dir`'s `.srm`; nothing written without `--save-dir`; the SDL2 program saves next to the ROM;
@@ -146,7 +146,7 @@ The SDL2 program is checked for where it saves: next to the ROM, or in `--save-d
 
 **Negative controls:** the reference shifted by one tile, and one cell changed, must not match; with `--test-no-game-info-ext` (the frontend refuses `SET_CONTENT_INFO_OVERRIDE` and `GET_GAME_INFO_EXT`), the zipped game must fail to load.
 
-**In Dolphin** (`tests/nes.py --dol`, `make test-dolphin CORE=fceumm`): the Wii program runs the ROM twice from the virtual SD card, then the same ROM in a zip. The framebuffer's picture against the reference, the count 1, 2, 3 in `luwii/saves/nes/fceumm/` (the zip shares the loose game's save; #109) while saves of the same name in `luwii/saves/`, where v0.1.0 kept the Game Boy's, and in `luwii/saves/gb/gambatte/` stay untouched, the same last frame each time, and every run ending by itself.
+**In Dolphin** (`tests/nes.py --dol`, `make test-dolphin`): the Wii program runs the ROM twice from the virtual SD card, then the same ROM in a zip. The framebuffer's picture against the reference, the count 1, 2, 3 in `luwii/saves/nes/fceumm/` (the zip shares the loose game's save; #109) while saves of the same name in `luwii/saves/`, where v0.1.0 kept the Game Boy's, and in `luwii/saves/gb/gambatte/` stay untouched, the same last frame each time, and every run ending by itself.
 
 ### The license script's test
 
@@ -183,7 +183,7 @@ The build goes to `build/linux-san/` and `build/lib/linux-san/`, and the images 
 ## The headless runner by hand
 
 ```sh
-build/linux/luwii-headless-gambatte --frames 300 --hash-every 60 \
+build/linux/luwii-headless --frames 300 --hash-every 60 \
     --option gambatte_gb_hwmode=GB --dump frame.ppm tests/roms/dmg-acid2/dmg-acid2.gb
 ```
 
@@ -191,16 +191,16 @@ It prints `frame <n> <hash> <w>x<h> <format>` for the hashed frames. The hash is
 
 ## The license check
 
-`make check-licenses` (`tools/check-licenses.py`; CI runs it after the Wii build) reads the `.dol`'s link map (`build/wii/luwii-gambatte.elf.map`).
+`make check-licenses` (`tools/check-licenses.py`; CI runs it after the Wii build) reads the `.dol`'s link map (`build/wii/luwii.elf.map`).
 
 - **Tracing:** every object and archive member that went in is traced back to the file it was compiled from, only through places the build makes:
   - our objects in `build/wii/obj/`, with their `.d` files, which also name every header used;
   - `libluwii_core.a`;
-  - the core's libraries, traced to its copy in `build/cores/gambatte/wii/`, overrides included.
+  - each core's libraries, traced to its copy in `build/cores/<core>/wii/`, overrides included (the core's names are prefixed in the library, not in its objects' names, so the trace is the same).
 
   Any other object or archive fails, and so does a member line it cannot read. The headers the core's files include are followed by name.
 - **Classifying:** each file is classified by its SPDX tag or, without one (a MAME `license:` tag counts, but its header's phrases are still read), by known phrases in its leading comments (GPL and LGPL with their versions, MIT, BSD, zlib, ISC, ZPL, MPL, Apache, non-commercial, public domain). A bare "GPL" next to a versioned GPL notice in the same header is the notice's own wording (the FSF's text says "the GNU General Public License" again), not a second license; alone, it is the class `GPL`, which no allow-list has. Red flags (GPL version 3, non-commercial terms) are looked for in the whole file, whatever its header says.
-- **Allowing:** every class must be in the core's allow-list, `dist/wii/licenses/gambatte.allow`. A file with no notice takes its project's license from that list, but only if it has no license-like word at all: a notice the check does not know fails as "not recognised". A `file` line gives one file its class, after reading it (FCEUmm's `md5.c` says only "licensed under the GPL"). It stands only for what the check cannot read (no notice it knows, or a bare "GPL"): any license the check does read in that file, and the red flags, still count, and a `file` line for a file not linked fails.
+- **Allowing:** every class must be in every core's allow-list (`dist/wii/licenses/gambatte.allow` and `fceumm.allow`: `--core` once per core; the program must meet each core's license). The `default`, `file` and `archive` lines of all of them add up. A file with no notice takes its project's license from that list, but only if it has no license-like word at all: a notice the check does not know fails as "not recognised". A `file` line gives one file its class, after reading it (FCEUmm's `md5.c` says only "licensed under the GPL"). It stands only for what the check cannot read (no notice it knows, or a bare "GPL"): any license the check does read in that file, and the red flags, still count, and a `file` line for a file not linked fails.
 - **System libraries:** libraries without sources here (libogc, libfat, newlib, zlib, GCC's runtime) must come from `$DEVKITPRO`. Each needs an `archive` line in the allow-list, by its path under `$DEVKITPRO`, naming its text in `dist/wii/licenses/` (`none` for GCC's runtime). A new one fails until it is added.
 
 A failure names the file, the license and the text found; `-v` lists every file with its class. `make check-licenses-linux` does the same for the PC programs, sources only and as warnings, as they are not distributed.
@@ -232,7 +232,7 @@ Dolphin runs with a profile and a virtual SD card of its own (`~/.var/app/org.Do
 | `big-set-inline` | negative control: the same set built on the game's thread (`--test-set-inline`) must miss refreshes |
 | `slow-set` | `--test-slow-set`: no refresh missed, the exit waits for the loader |
 | `game-list` (#78) | started with no game: the list opens on the game in `last-game.dat`, its screen pixel for pixel as `test_game_list` draws it; an A held at launch is ignored; the game picked runs and is remembered; a second run with 20 games shows up, down, left and right each act; a third with a ROM in `args.txt` skips the list |
-| `zip-game` (#81) | zips without a game for the core (a NES game's, a readme only) are left out of the list (#114: each named in the log, "2 zips left out", 3 games listed, not 5); a zip cut in half stays listed and, picked, shows the error, closed by HOME without leaving the list; a zipped dmg-acid2 runs with the same picture and is remembered; `luwii/cache/zips.txt` holds the 4 zips' kinds, the list shown again opens no zip ("4 known, 0 read"), and a second run loads the file and lists `Readme.zip` once it holds a game (Dolphin stamps every file with the run's time, so that run reads them all again) |
+| `zip-game` (#81) | zips without a game for any core (a SNES game's, a readme only) are left out of the list (#114: each named in the log, "2 zips left out", 3 games listed, not 5); a zip cut in half stays listed and, picked, shows the error, closed by HOME without leaving the list; a zipped dmg-acid2 runs with the same picture and is remembered; `luwii/cache/zips.txt` holds the 4 zips' kinds, the list shown again opens no zip ("4 known, 0 read"), and a second run loads the file and lists `Readme.zip` once it holds a game (Dolphin stamps every file with the run's time, so that run reads them all again) |
 | `bench` (#18) | `--bench` on dmg-acid2 with a button script (which the game ignores): the last frame is the PC's at that frame count, the report on the card names the build's commit, the game's size and CRC32 and the script, its table holds together (the parts inside the pass, median ≤ p99 ≤ worst), and a second run takes the next number; a bad `--bench-keys` is refused, with no report |
 | `home-menu` (#79) | four runs: the menu over the dimmed game and Resume; Reset (the count goes up, the clock kept); Quit game (save written, back to the list, the next game's achievements with one login); a late unlock answer after the game is gone |
 | `save-states` (#103) | the HOME menu opened three times (`--test-menu` with three scripts): Save state into slot 1, Reset, Load state; the counter ROM's save at exit is the state's count (1), not the Reset's (2); the state on the card is RetroArch's format, its picture a 160x144 PNG, and the slot box's screenshot after the save shows it |
