@@ -22,6 +22,7 @@
 #include "core/log.h"
 #include "core/save_file.h"
 #include "core/test_keys.h"
+#include "platform/common/cli.h"
 
 #define MOD "list"
 #define LAST_FILE "last-game.dat"
@@ -44,15 +45,26 @@ static bool scan(const char *base, const char *extensions, struct lw_game_list *
 	char dir[PATH_LEN];
 	DIR *d;
 	struct dirent *e;
+	unsigned long others = 0;
+	uint32_t start = lw_log_now_ms();
+	bool other;
 
 	snprintf(dir, sizeof dir, "%s/roms", base);
 	d = opendir(dir);
 	if (!d)
 		return false;
-	while ((e = readdir(d)) != NULL)
-		if (lw_game_list_is_game(e->d_name, extensions))
+	while ((e = readdir(d)) != NULL) {
+		if (lw_cli_is_game_file(dir, e->d_name, extensions, &other))
 			lw_game_list_add(list, e->d_name);
+		others += other;
+	}
 	closedir(d);
+	/* Each zip's directory read (#114): the time it takes, for a big card. */
+	LW_LOGI(MOD, "%s read in %lu ms: %lu games", dir,
+	        (unsigned long)(lw_log_now_ms() - start), (unsigned long)list->count);
+	if (others)
+		LW_LOGI(MOD, "%lu zip%s left out: no game for this core inside",
+		        others, others == 1 ? "" : "s");
 	if (list->left_out)
 		LW_LOGW(MOD, "%lu games in %s left out of the list (more than %d, or a name too long)",
 		        (unsigned long)list->left_out, dir, LW_GAME_LIST_MAX);

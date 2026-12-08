@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "core/extensions.h"
 #include "core/log.h"
 #include "core/zip.h"
 
@@ -105,29 +106,55 @@ static bool file_read(void *user, size_t offset, void *buf, size_t n)
 	       fread(buf, 1, n, f) == n;
 }
 
-static enum lw_zip_result read_zip(const char *path, const char *extensions,
+/* The zip at path, opened: game NULL asks lw_zip_has_game (problems at
+ * debug level), else lw_zip_find_game. */
+static enum lw_zip_result open_zip(const char *path, const char *extensions,
                                    struct lw_zip_game *game)
 {
 	FILE *f = fopen(path, "rb");
 	struct lw_zip_source src;
 	long len;
 	enum lw_zip_result r;
+	char lvl = game ? 'E' : 'D';
 
 	if (!f) {
-		LW_LOGE(MOD, "cannot open %s: %s", path, strerror(errno));
+		lw_log(MOD, lvl, "cannot open %s: %s", path, strerror(errno));
 		return LW_ZIP_READ_ERROR;
 	}
 	if (fseek(f, 0, SEEK_END) != 0 || (len = ftell(f)) < 0) {
-		LW_LOGE(MOD, "cannot get the size of %s", path);
+		lw_log(MOD, lvl, "cannot get the size of %s", path);
 		fclose(f);
 		return LW_ZIP_READ_ERROR;
 	}
 	src.user = f;
 	src.size = (size_t)len;
 	src.read = file_read;
-	r = lw_zip_find_game(&src, extensions, LW_ZIP_GAME_MAX, game);
+	r = game ? lw_zip_find_game(&src, extensions, LW_ZIP_GAME_MAX, game)
+	         : lw_zip_has_game(&src, extensions);
 	fclose(f);
 	return r;
+}
+
+static enum lw_zip_result read_zip(const char *path, const char *extensions,
+                                   struct lw_zip_game *game)
+{
+	return open_zip(path, extensions, game);
+}
+
+bool lw_cli_is_game_file(const char *dir, const char *name, const char *extensions,
+                         bool *zip_without_game)
+{
+	char path[1024];
+
+	*zip_without_game = false;
+	if (!lw_extension_game_file(name, extensions))
+		return false;
+	if (!lw_zip_is_zip_name(name) ||
+	    snprintf(path, sizeof path, "%s/%s", dir, name) >= (int)sizeof path)
+		return true;
+	/* A zip that cannot be read stays: opening it says why (#114). */
+	*zip_without_game = open_zip(path, extensions, NULL) == LW_ZIP_NO_GAME;
+	return !*zip_without_game;
 }
 
 bool lw_cli_read_rom(const char *path, const char *extensions, struct lw_cli_rom *out,

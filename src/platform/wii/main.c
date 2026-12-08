@@ -491,7 +491,8 @@ static const char *find_base(void)
 	return NULL;
 }
 
-/* The first ROM in base/roms (one of the core's extensions, or .zip), in
+/* The first ROM in base/roms (one of the core's extensions, or a .zip
+ * holding one: lw_cli_is_game_file), in
  * alphabetical order (case ignored): the game of a test run (--frames)
  * given none, as before the game list. */
 static bool first_rom(const char *base, const char *extensions, char *out, size_t size)
@@ -505,7 +506,10 @@ static bool first_rom(const char *base, const char *extensions, char *out, size_
 	if (!d)
 		return false;
 	while ((e = readdir(d)) != NULL) {
-		if (!lw_game_list_is_game(e->d_name, extensions) || strlen(e->d_name) >= sizeof best)
+		bool other;
+
+		if (strlen(e->d_name) >= sizeof best ||
+		    !lw_cli_is_game_file(dir, e->d_name, extensions, &other))
 			continue;
 		if (!best[0] || strcasecmp(e->d_name, best) < 0)
 			strcpy(best, e->d_name);

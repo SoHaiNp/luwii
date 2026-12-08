@@ -65,6 +65,14 @@ struct lw_cli_rom {
 bool lw_cli_read_rom(const char *path, const char *extensions, struct lw_cli_rom *out,
                      char *err, size_t err_size);
 
+/* Whether dir/name is a game for the core: a name with one of extensions
+ * (core/extensions.h: not hidden), or a .zip that holds such a file (only its directory read: core/zip.h's
+ * lw_zip_has_game). A zip that cannot be read counts as a game, so that
+ * opening it says why. zip_without_game: set when a zip was left out
+ * because it holds none (#114: the other console's zips). */
+bool lw_cli_is_game_file(const char *dir, const char *name, const char *extensions,
+                         bool *zip_without_game);
+
 /* The folder of the ROM file ("." for a bare file name): the PC programs'
  * default save directory. false if it does not fit in size. */
 bool lw_cli_rom_dir(const char *rom, char *out, size_t size);

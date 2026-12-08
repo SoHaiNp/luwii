@@ -74,6 +74,13 @@ bool lw_zip_is_zip_name(const char *path);
 enum lw_zip_result lw_zip_find_game(const struct lw_zip_source *src, const char *extensions,
                                     size_t max_size, struct lw_zip_game *out);
 
+/* Whether the zip holds a file with one of extensions, as
+ * lw_zip_find_game would pick: reads only the end record and the central
+ * directory, nothing decompressed (for the game list, #114). LW_ZIP_OK,
+ * LW_ZIP_NO_GAME, or why the directory could not be read. Logs at debug
+ * level only: a list of hundreds of zips stays quiet. */
+enum lw_zip_result lw_zip_has_game(const struct lw_zip_source *src, const char *extensions);
+
 /* The same on an archive in memory. */
 enum lw_zip_result lw_zip_find_game_in_memory(const void *zip, size_t zip_size,
                                               const char *extensions, size_t max_size,

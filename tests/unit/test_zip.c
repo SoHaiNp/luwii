@@ -8,6 +8,7 @@
 
 #include <zlib.h>
 
+#include "core/log.h"
 #include "core/zip.h"
 
 static int failures;
@@ -163,6 +164,49 @@ static enum lw_zip_result find(const struct zip *z, size_t max, struct lw_zip_ga
 static bool same(const struct lw_zip_game *g, const unsigned char *data, size_t size)
 {
 	return g->data && g->size == size && memcmp(g->data, data, size) == 0;
+}
+
+/* Lines logged at each level ('E', 'W', ...), through the sink below. */
+static int logged_at[128];
+
+static void sink(void *user, const char *line)
+{
+	const char *lvl = strstr(line, "] ");
+
+	(void)user;
+	/* "[   0 ms] [zip ] E ...": the level after the module. */
+	if (lvl && (lvl = strstr(lvl + 2, "] ")) != NULL)
+		logged_at[(unsigned char)lvl[2] & 127]++;
+}
+
+/* A zip in memory that counts its reads. */
+struct counted {
+	const struct zip *z;
+	unsigned reads;
+	size_t bytes;
+};
+
+static bool counted_read(void *user, size_t offset, void *buf, size_t n)
+{
+	struct counted *c = user;
+
+	c->reads++;
+	c->bytes += n;
+	memcpy(buf, c->z->bytes + offset, n);
+	return true;
+}
+
+static enum lw_zip_result has(const struct zip *z, const char *ext, struct counted *c)
+{
+	struct lw_zip_source src;
+
+	c->z = z;
+	c->reads = 0;
+	c->bytes = 0;
+	src.user = c;
+	src.size = z->len;
+	src.read = counted_read;
+	return lw_zip_has_game(&src, ext);
 }
 
 static bool failing_read(void *user, size_t offset, void *buf, size_t n)
@@ -381,6 +425,42 @@ int main(void)
 		struct lw_zip_source src = { NULL, 1000, failing_read };
 
 		CHECK(lw_zip_find_game(&src, EXT, LW_ZIP_GAME_MAX, &g) == LW_ZIP_READ_ERROR && !g.data);
+	}
+
+	/* lw_zip_has_game (#114): the directory only, quiet. */
+	{
+		static const unsigned char nes[100] = { 'N', 'E', 'S', 0x1a };
+		struct counted c;
+
+		lw_log_init(NULL, sink, NULL);
+		memset(logged_at, 0, sizeof logged_at);
+		f[0] = file("readme.txt", readme, sizeof readme, 0);
+		f[1] = file("Game.nes", nes, sizeof nes, 8);
+		make_zip(&z, f, 2, NULL);
+		CHECK(has(&z, EXT, &c) == LW_ZIP_NO_GAME);
+		CHECK(has(&z, "nes|fds", &c) == LW_ZIP_OK);
+		/* No comment: the end record and the directory, two reads, no
+		 * file data. */
+		CHECK(c.reads == 2 && c.bytes == 22 + (z.eocd - z.central));
+		/* Both consoles' games: in both lists. */
+		f[2] = file("Game.gb", rom, sizeof rom, 8);
+		make_zip(&z, f, 3, NULL);
+		CHECK(has(&z, EXT, &c) == LW_ZIP_OK && has(&z, "nes|fds", &c) == LW_ZIP_OK);
+		/* A comment: the long way, and the same answer. */
+		make_zip(&z, f, 3, "a comment after the end record");
+		CHECK(has(&z, "nes|fds", &c) == LW_ZIP_OK && c.reads == 3);
+		/* Damaged: said so (the list keeps it), never a game. */
+		make_zip(&z, f, 3, NULL);
+		z.bytes[z.eocd] ^= 0xff;
+		CHECK(has(&z, EXT, &c) == LW_ZIP_DAMAGED);
+		z.len = 10;
+		CHECK(has(&z, EXT, &c) == LW_ZIP_DAMAGED);
+		/* Nothing above debug level in all of it. */
+		CHECK(logged_at['E'] == 0 && logged_at['W'] == 0);
+		/* Negative control: opening the game logs its problem as an error. */
+		make_zip(&z, f, 2, NULL);
+		CHECK(find(&z, LW_ZIP_GAME_MAX, &g) == LW_ZIP_NO_GAME && logged_at['E'] == 1);
+		lw_log_init(NULL, NULL, NULL);
 	}
 
 	/* Every result has words for the player. */

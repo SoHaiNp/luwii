@@ -1532,17 +1532,24 @@ def run_game_list(dol, outdir):
 
 
 def run_zip_game(dol, outdir):
-    # Three games, sorted: Broken.zip (a readme, no game), cgb-acid2.gbc,
-    # dmg-acid2.zip. The list starts on cgb-acid2.gbc (last-game.dat): up,
-    # A picks Broken.zip; the error screen, closed by HOME; the list again,
+    # Three games, sorted: Broken.zip (damaged), cgb-acid2.gbc,
+    # dmg-acid2.zip; left out (#114), two zips without a Game Boy game: a
+    # NES game's, and one with only a readme. The list starts on
+    # cgb-acid2.gbc (last-game.dat): up, A picks Broken.zip, which stays
+    # listed so that opening it says why; the error screen, closed by HOME;
+    # the list again,
     # still on cgb-acid2.gbc; down, A: dmg-acid2.zip, run with the
     # dmg-acid2 case's options.
     base = list_card("cgb-acid2.gbc")
     for name in os.listdir(os.path.join(base, "roms")):
         os.remove(os.path.join(base, "roms", name))
     roms = os.path.join(base, "roms")
-    with zipfile.ZipFile(os.path.join(roms, "Broken.zip"), "w", zipfile.ZIP_DEFLATED) as z:
+    with open(os.path.join(roms, "Broken.zip"), "wb") as f:
+        f.write(b"PK\x03\x04 not a whole zip")
+    with zipfile.ZipFile(os.path.join(roms, "Readme.zip"), "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr("readme.txt", "No game in this zip.\n")
+    with zipfile.ZipFile(os.path.join(roms, "Another console.zip"), "w") as z:
+        z.writestr("Another console.nes", b"NES\x1a" + bytes(16 + 16384 + 8192 - 4))
     with zipfile.ZipFile(os.path.join(roms, "dmg-acid2.zip"), "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr("readme.txt", "dmg-acid2, zipped by tests/dolphin.py.\n")
         z.write(os.path.join(acid2.ROMS, "dmg-acid2", "dmg-acid2.gb"), "dmg-acid2.gb")
@@ -1559,8 +1566,9 @@ def run_zip_game(dol, outdir):
     if proc.returncode != 0 or "timed out" in proc.stderr:
         return [f"run-dolphin.sh failed ({proc.returncode}) or the program did not exit"]
     problems = []
-    said = "Broken.zip: There is no game for this emulator in the zip file."
-    for line in ("game list: 3 games, starting on cgb-acid2.gbc", "game list: picked Broken.zip",
+    said = "Broken.zip: The zip file is damaged."
+    for line in ("2 zips left out: no game for this core inside",
+                 "game list: 3 games, starting on cgb-acid2.gbc", "game list: picked Broken.zip",
                  said, "error screen closed by HOME",
                  "game list: 3 games, starting on cgb-acid2.gbc",
                  "game list: picked dmg-acid2.zip",
@@ -1572,7 +1580,7 @@ def run_zip_game(dol, outdir):
         log = log[at + len(line):]
     log = open(os.path.join(outdir, "zip-game.log")).read()
     problems += ["unexpected: " + n for n in ours_noisy(log)
-                 if "Broken.zip" not in n and "no file with an extension" not in n]
+                 if "Broken.zip" not in n and "[zip ] E not a zip" not in n]
     problems += exit_problems(log, f"--frames {LIST_SHOT_FRAMES} done")
     if "game list: left without a game" in log:
         problems.append("the HOME that closed the error screen left the list")
@@ -1598,7 +1606,8 @@ def run_zip_game(dol, outdir):
         if len(efb) != len(ref) or off:
             problems.append(f"the zipped game differs from the dmg-acid2 case's framebuffer "
                             f"({len(off)} pixels; first {off[:1]})")
-    return problems or ("a zip without a game, picked in the list, says so on the error screen; "
+    return problems or ("zips without a Game Boy game (a NES one, a readme) left out of the list "
+                        "(#114); a damaged zip, kept and picked, says so on the error screen; "
                         "the HOME that closes it, still held, does not leave the list, which "
                         "comes back on the last game loaded; dmg-acid2.zip, shown in the list, "
                         "runs with the dmg-acid2 case's framebuffer and is remembered")

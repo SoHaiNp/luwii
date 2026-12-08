@@ -43,6 +43,7 @@ These are RetroArch's default keys (plus Backspace as a second Select), by physi
 - LuWii reads the first file inside with an extension the core takes (Gambatte: `.gb`, `.gbc`, `.dmg`); a readme before it does not matter.
 - Its battery save is named after the zip (`<game>.srm`, as RetroArch names it), so a game zipped or not shares the same save. RetroAchievements knows it by the game inside, as the loose ROM.
 - A zip that is damaged, holds no game, or holds a game over 8 MiB is refused with a message saying which. `.7z` is not read.
+- On the Wii, the game list shows a zip only if it holds a game for that program's core (#114): a NES game's zip is not in the Game Boy list, nor the reverse. Only the zip's directory is read (no game is decompressed); the log says how long reading `luwii/roms` took and how many zips were left out. A zip that cannot be read stays in the list, so that opening it says why.
 
 **The headless runner** (`build/linux/luwii-headless-gambatte`) runs a game without a window, for tests: see [Testing](testing.md#the-headless-runner-by-hand). It talks to RetroAchievements only with `--achievements`, and saves only with `--save-dir DIR`.
 
