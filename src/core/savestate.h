@@ -4,7 +4,8 @@
  *
  * Files, in the folder given (on the Wii luwii/states/<console>/<core>/,
  * as the battery saves'): <game file name without its extension>.stateN
- * for slot N (1 to 10), as RetroArch names slot N, in its format with the
+ * for slot N (1 to 10), as RetroArch names slot N (its slot 0, a .state
+ * with no number, is not one of them), in its format with the
  * achievements' progress inside (core/state_file.h), and the picture of
  * that moment as <that file>.png (core/png.h), as RetroArch keeps it. Each
  * written with lw_save_file_write (save_file.h: never destroys the file),
@@ -48,7 +49,9 @@ enum lw_savestate_result {
 	LW_SAVESTATE_UNSUPPORTED,  /* the core cannot save states */
 	LW_SAVESTATE_HARDCORE,     /* load refused: hardcore is on */
 	LW_SAVESTATE_NO_MEMORY,
-	LW_SAVESTATE_WRITE_FAILED, /* the card (logged): the slot holds what it held */
+	LW_SAVESTATE_WRITE_FAILED, /* the card (logged): the slot holds what it held (or,
+	                              if only the last rename failed, the new state,
+	                              put in place at the next read: save_file.h) */
 	LW_SAVESTATE_READ_FAILED,  /* the card (logged) */
 	LW_SAVESTATE_COMPRESSED,   /* RetroArch's compressed state: not read */
 	LW_SAVESTATE_REFUSED,      /* a damaged file, or one the core refuses (another

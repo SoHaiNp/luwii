@@ -8,7 +8,7 @@
  * filter; anything else is refused (the box then shows no picture).
  *
  * Both allocate (the menu's time, never a frame's). Pure C with zlib, any
- * thread: unit tested (tests/unit/test_png.c).
+ * thread: unit tested (tests/unit/test_state_file.c).
  */
 #ifndef LUWII_CORE_PNG_H
 #define LUWII_CORE_PNG_H

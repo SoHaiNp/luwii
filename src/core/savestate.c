@@ -33,7 +33,7 @@ static struct {
 	bool has_io;
 	/* The save under way (io): its slot, picture, sizes, time. */
 	enum phase phase;
-	unsigned slot, failures_before;
+	unsigned slot, failures_before, picture_failures;
 	unsigned char *png;
 	size_t png_size, total, mem, achv;
 	uint32_t began;
@@ -156,7 +156,8 @@ bool lw_savestate_open(const char *dir, size_t keep_len, const char *game_path,
 		s.io = *io;
 		s.has_io = true;
 	}
-	if (!state_path(path, sizeof path, 0)) {
+	/* The last slot's name is the longest (.state10, its .png). */
+	if (!picture_path(path, sizeof path, LW_SAVESTATE_SLOTS - 1)) {
 		LW_LOGE(MOD, "the states' paths are too long: no save states");
 		return false;
 	}
@@ -188,15 +189,17 @@ unsigned lw_savestate_current(void)
 /* Writes data at once (no io), as the writer would; false: it failed. */
 static bool write_now(const char *path, const void *data, size_t size)
 {
+	struct stat st;
+	char tmp[LW_SAVE_PATH_MAX + 4];
+
 	if (data)
 		return lw_save_file_write(path, data, size);
-	if (remove(path) == 0)
-		return true;
-	{
-		struct stat st;
-
-		return stat(path, &st) != 0; /* not there: fine */
-	}
+	/* A .tmp left by a write that stopped goes too: save_file.c would put
+	 * it back in place. */
+	snprintf(tmp, sizeof tmp, "%s.tmp", path);
+	if (stat(tmp, &st) == 0)
+		(void)remove(tmp);
+	return remove(path) == 0 || stat(path, &st) != 0; /* not there: fine */
 }
 
 static void log_saved(const char *path)
@@ -261,6 +264,7 @@ enum lw_savestate_result lw_savestate_save(unsigned slot, const struct lw_savest
 	 * there is none. */
 	if (s.has_io) {
 		s.failures_before = s.io.failures(s.io.user, LW_SAVESTATE_WRITE_STATE);
+		s.picture_failures = s.io.failures(s.io.user, LW_SAVESTATE_WRITE_PICTURE);
 		ok = s.io.write(s.io.user, LW_SAVESTATE_WRITE_PICTURE, pic, NULL, 0) &&
 		     s.io.write(s.io.user, LW_SAVESTATE_WRITE_STATE, path, buf, l.total);
 		free(buf);
@@ -271,7 +275,8 @@ enum lw_savestate_result lw_savestate_save(unsigned slot, const struct lw_savest
 		s.phase = PHASE_STATE;
 		return LW_SAVESTATE_SAVING;
 	}
-	(void)write_now(pic, NULL, 0);
+	if (!write_now(pic, NULL, 0))
+		LW_LOGW(MOD, "the old picture of slot %u could not be deleted", slot + 1);
 	ok = write_now(path, buf, l.total);
 	free(buf);
 	if (!ok) {
@@ -308,6 +313,9 @@ enum lw_savestate_result lw_savestate_poll(void)
 			return LW_SAVESTATE_WRITE_FAILED;
 		}
 		s.current = s.slot;
+		if (s.io.failures(s.io.user, LW_SAVESTATE_WRITE_PICTURE) != s.picture_failures)
+			LW_LOGW(MOD, "the old picture of slot %u could not be deleted (the new one is "
+			             "written over it)", s.slot + 1);
 		s.failures_before = s.io.failures(s.io.user, LW_SAVESTATE_WRITE_PICTURE);
 		if (s.png && picture_path(pic, sizeof pic, s.slot) &&
 		    s.io.write(s.io.user, LW_SAVESTATE_WRITE_PICTURE, pic, s.png, s.png_size)) {

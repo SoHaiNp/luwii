@@ -2278,9 +2278,40 @@ def run_save_states(dol, outdir):
         box = [row[x] for x in range(380, 580)]
         if sum(1 for p in box if p == (0x11, 0x11, 0x11)) > len(box) // 2:
             problems.append("the slot box shows no picture after Save state")
+    if not re.search(r"\[save\] I wrote \S+counter\.state1 \(\d+ bytes\) in \d+ ms, on the save "
+                     r"writer thread", log):
+        problems.append("the state was not written on the save writer's thread")
     problems += ["unexpected: " + n for n in ours_noisy(log)]
     problems += exit_problems(log, f"--frames {STATE_FRAMES} done")
-    return problems or "Save state, Reset, Load state: the save at exit is the state's"
+    problems += save_state_no_battery(dol, outdir)
+    return problems or ("Save state, Reset, Load state: the save at exit is the state's; the "
+                        "state written on the save writer's thread, a game without a battery's "
+                        "too")
+
+
+def save_state_no_battery(dol, outdir):
+    """A game without save RAM (dmg-acid2) writes its state on the save
+    writer's thread too: the menu keeps reading the Wii Remote."""
+    base = fresh_card()
+    shutil.copy(os.path.join(acid2.ROMS, "dmg-acid2", "dmg-acid2.gb"), os.path.join(base, "roms"))
+    with open(os.path.join(base, "args.txt"), "w") as f:
+        f.write("--frames 90 --no-achievements --test-menu \"down,a,b\"\n")
+    proc, log = run_dolphin(dol)
+    with open(os.path.join(outdir, "save-states-no-battery.log"), "w") as f:
+        f.write(log)
+    if proc.returncode != 0 or "timed out" in proc.stderr:
+        return [f"no battery: run-dolphin.sh failed ({proc.returncode}) or the program did not exit"]
+    problems = []
+    if not re.search(r"\[save\] I wrote \S+dmg-acid2\.state1 \(\d+ bytes\) in \d+ ms, on the "
+                     r"save writer thread", log):
+        problems.append("no battery: the state was not written on the save writer's thread")
+    if "[state] I saved slot 1: " not in log:
+        problems.append("no battery: slot 1 was not saved")
+    if not os.path.isfile(os.path.join(base, STATES, "dmg-acid2.state1.png")):
+        problems.append("no battery: no dmg-acid2.state1.png")
+    problems += ["no battery, unexpected: " + n for n in ours_noisy(log)]
+    problems += ["no battery: " + p for p in exit_problems(log, "--frames 90 done")]
+    return problems
 
 
 def run_null_read(dol, outdir):

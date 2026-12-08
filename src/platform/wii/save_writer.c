@@ -68,6 +68,13 @@ static bool write_now(unsigned k)
 	if (slots[k].remove) {
 		struct stat st;
 
+		char tmp[LW_SAVE_PATH_MAX + 4];
+
+		/* A .tmp left by a write that stopped goes too: save_file.c would
+		 * put it back in place. */
+		snprintf(tmp, sizeof tmp, "%s.tmp", slots[k].path);
+		if (stat(tmp, &st) == 0)
+			(void)remove(tmp);
 		ok = stat(slots[k].path, &st) != 0 || remove(slots[k].path) == 0;
 		if (!ok)
 			LW_LOGE(MOD, "cannot delete %s", slots[k].path);
@@ -77,7 +84,8 @@ static bool write_now(unsigned k)
 			LWP_MutexLock(lock);
 		card_ticks += gettime() - began;
 		if (!ok) {
-			failures++;
+			if (k < LW_BATTERY_KINDS)
+				failures++; /* the battery's io: not a save state's */
 			slots[k].failures++;
 		}
 		if (started)
@@ -215,7 +223,8 @@ bool lw_wii_save_write(void *user, unsigned slot, const char *path, const void *
 			ok = true;
 		} else {
 			LW_LOGE(MOD, "out of memory to write %s (%lu bytes)", path, (unsigned long)size);
-			failures++;
+			if (slot < LW_BATTERY_KINDS)
+				failures++;
 			slots[slot].failures++;
 			ok = true; /* counted as a failed write: tried again later */
 		}
