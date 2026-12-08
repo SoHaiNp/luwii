@@ -501,6 +501,8 @@ static void fill_info(const struct core *c, struct lw_core_info *out)
 	c->api->get_system_info(&info);
 	out->id = c->api->id;
 	out->system = c->api->system;
+	out->console = c->api->console;
+	out->console_subtitle = c->api->console_subtitle;
 	out->adopts_old_saves = c->api->adopts_old_saves;
 	out->name = info.library_name ? info.library_name : "?";
 	out->version = info.library_version ? info.library_version : "?";

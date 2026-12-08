@@ -267,11 +267,23 @@ int main(int argc, char **argv)
 	lw_game_list_draw(&l, pix, 640, 640, 480);
 	lw_game_list_free(&l);
 
-	/* The Dolphin case's screen: three games, the second selected. */
+	/* The console's name in the title (#115): upper case, cut to fit. */
+	lw_game_list_init(&l);
+	CHECK(l.title[0] == '\0');
+	lw_game_list_set_console(&l, "Game Boy");
+	CHECK(strcmp(l.title, "GAME BOY: CHOOSE A GAME") == 0);
+	lw_game_list_set_console(&l, "A console with a name far too long for the title");
+	CHECK(strlen(l.title) == LW_GAME_LIST_TITLE_MAX);
+	lw_game_list_free(&l);
+	CHECK(l.title[0] == '\0');
+
+	/* The Dolphin case's screen: three games of the Game Boy (from the
+	 * consoles screen), the second selected. */
 	lw_game_list_init(&l);
 	for (i = 0; i < sizeof dolphin_names / sizeof dolphin_names[0]; i++)
 		CHECK(lw_game_list_add(&l, dolphin_names[i]));
 	lw_game_list_sort(&l);
+	lw_game_list_set_console(&l, "Game Boy");
 	CHECK(lw_game_list_select(&l, "counter.gb") && l.selected == 1);
 	reference(argv[1], argv[2], update, "list-640x480.ppm", &l, 640, 480);
 	/* Negative control: the comparison can fail (one pixel changed). */
@@ -290,7 +302,8 @@ int main(int argc, char **argv)
 	lw_game_list_free(&l);
 
 	/* A long list on a PAL screen: scrolled, names cut with "...", one
-	 * with letters outside ASCII. */
+	 * with letters outside ASCII; the title and footer of a program with
+	 * one console (no consoles screen). */
 	fill_list(&l, 40);
 	CHECK(lw_game_list_add(&l, "Pokemon - Gold Version (USA, Europe) (SGB Enhanced) (GB "
 	                           "Compatible) (and a much longer name than fits).gbc"));

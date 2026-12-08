@@ -4,10 +4,15 @@
  *
  * Files, in luwii/ on the SD card (or on USB if the SD has no luwii/):
  *   args.txt      arguments, as on the PC (see usage); optional
- *   roms/         games: without a ROM argument, listed on screen to pick
- *                 one (list.c; a test run, --frames, without --test-list
- *                 plays the first in alphabetical order)
- *   last-game.dat the last game picked in the list, where it starts
+ *   roms/         games: without a ROM argument, a console is picked on
+ *                 screen, then one of its games (list.c; a test run,
+ *                 --frames, without --test-list plays the first in
+ *                 alphabetical order)
+ *   last-console.dat, last-game/<console>.dat
+ *                 the console of the last game picked in a list, where the
+ *                 consoles screen starts, and each console's last game,
+ *                 where its list starts (#115); v0.1.0's last-game.dat
+ *                 stands in for a console with none yet
  *   system/       BIOS files (the core's system directory)
  *   saves/<console>/<core>/
  *                 battery saves (core/battery.h): <game>.srm, and <game>.rtc
@@ -38,7 +43,9 @@
  * controller) opens the HOME menu (home.c): Resume, Save state, Load
  * state, Achievements, Reset, Quit game (back to the list; the core and
  * the achievements' login stay).
- * In the list, HOME goes back to the loader. The console's Reset button
+ * In the game list, HOME goes back to the consoles (with one console in
+ * the program, to the loader); on the consoles, HOME goes back to the
+ * loader. The console's Reset button
  * quits at once; its Power button (or a Wii Remote's) turns the Wii off.
  */
 /* newlib: fileno, fsync and usleep with -std=c99. */
@@ -67,6 +74,7 @@
 #include "core/battery.h"
 #include "core/bench.h"
 #include "core/cheevos.h"
+#include "core/cores.h"
 #include "core/extensions.h"
 #include "core/frame_hash.h"
 #include "core/frontend.h"
@@ -757,8 +765,8 @@ static bool battery_close(void)
 	return true;
 }
 
-/* Apart from usage_text, which is near the 4095 characters C99 promises
- * for a string: logged after it. */
+/* Apart from usage_text and usage_tests, each kept under the 4095
+ * characters C99 promises for a string: logged after them. */
 static const char usage_bench[] =
 	"for measuring:\n"
 	"  --bench N           time N frames without waiting for the TV (at most 36000)\n"
@@ -779,6 +787,9 @@ static const char usage_text[] =
 	"  --no-achievements   do not use luwii/retroachievements.cfg\n"
 	"  --ra-host URL       RetroAchievements server, http:// only\n"
 	"                      (default http://retroachievements.org)\n"
+	;
+
+static const char usage_tests[] =
 	"for tests:\n"
 	"  --frames N          quit after N frames, logging the last frame's hash\n"
 	"  --screenshot FILE   save the GPU framebuffer after the last frame (PPM),\n"
@@ -814,13 +825,18 @@ static const char usage_text[] =
 	"                      must not wait)\n"
 	"  --test-set-inline   with --frames: the achievement set is built on the\n"
 	"                      game's thread (the negative control of the above)\n"
+	"  --test-consoles KEYS  with --frames and no ROM: the consoles screen, with\n"
+	"                      these buttons pressed in turn (as --test-list; scripts\n"
+	"                      separated by |, one each time it shows); needed with\n"
+	"                      --test-list when the program has more than one console\n"
+	"  --test-consoles-shot FILE  with --test-consoles: its screen (PPM)\n"
 	"  --test-list KEYS    with --frames and no ROM: the game list, with these\n"
 	"                      buttons pressed in turn, e.g. down,up,a (up, down,\n"
 	"                      left, right, a; a first held-a holds A from the start)\n"
 	"  --test-list-shot FILE  with --test-list: the list's screen (PPM)\n"
 	"                      (several scripts separated by |: one each time the\n"
-	"                      list shows, after a Quit game in the HOME menu or a\n"
-	"                      game that could not be read)\n"
+	"                      list shows, after a Quit game in the HOME menu, a\n"
+	"                      game that could not be read, or HOME and a console)\n"
 	"  --test-error-home   with --frames: error screens wait, as for a player,\n"
 	"                      and a HOME held 10 polls closes them after 30\n"
 	"  --test-menu KEYS    with --frames: HOME held at the first game's start\n"
@@ -850,6 +866,10 @@ struct session {
 	size_t size;
 	char hash_path[512]; /* the name achievements know it by (lw_cli_read_rom) */
 	bool from_list; /* the game was picked in the list, which comes back after an error */
+	/* The extensions a zip's game is looked for with: its console's, when
+	 * picked in a list (a zip holding a GB and a NES game opens the one of
+	 * the list it was picked in, #115), else every core's. */
+	const char *extensions;
 	struct lw_settings settings; /* settings.cfg */
 	bool wait, use_ra, ra_tried, ra_on, power_cut, null_read, overlay;
 	struct lw_health *health_screen, *health_log;
@@ -1026,7 +1046,7 @@ static enum played play_game(struct session *ss, const char *rom)
 	lw_health_init(ss->health_log, ss->health_log->period_ms);
 	/* A zip's game comes out of it here (core/zip.h): the core, the
 	 * battery save and the log name the zip; the achievements, the game. */
-	if (!lw_cli_read_rom(rom, lw_frontend_extensions(), &game, why, sizeof why)) {
+	if (!lw_cli_read_rom(rom, ss->extensions, &game, why, sizeof why)) {
 		snprintf(error, sizeof error, "%s: %s", name, why);
 		show_error_then(ss->wait, error, ss->from_list);
 		return PLAYED_UNREADABLE;
@@ -1571,6 +1591,11 @@ int main(int argc, char **argv)
 	bool overlay = false;
 	const char *base, *rom = NULL, *shot = NULL, *log_spec = NULL, *ra_host = NULL;
 	const char *list_keys = NULL, *list_shot = NULL, *menu_keys = NULL, *menu_shot = NULL;
+	const char *consoles_keys = NULL, *consoles_shot = NULL;
+	/* The consoles screen's cards: the cores (#115). */
+	struct lw_wii_console consoles[LW_CORES_MAX];
+	size_t n_consoles = 0, console = 0;
+	bool at_consoles;
 	unsigned long max_frames = 0, games = 0, menu_frame = MENU_TEST_FRAME, bench_frames = 0;
 	unsigned menu_scripts = 0;
 	const char *bench_keys_spec = NULL;
@@ -1725,6 +1750,15 @@ int main(int argc, char **argv)
 			needs_frames = true;
 		} else if (strcmp(arg, "--test-list-shot") == 0) {
 			list_shot = val;
+		} else if (strcmp(arg, "--test-consoles") == 0) {
+			if (!lw_wii_list_test_valid(val)) {
+				show_error(wait, "Bad --test-consoles.");
+				goto out_log;
+			}
+			consoles_keys = val;
+			needs_frames = true;
+		} else if (strcmp(arg, "--test-consoles-shot") == 0) {
+			consoles_shot = val;
 		} else if (strcmp(arg, "--test-scaler") == 0) {
 			if (!lw_wii_video_set_scaler(val)) {
 				show_error(wait, "Bad --test-scaler (nearest, linear or sharp).");
@@ -1814,6 +1848,7 @@ int main(int argc, char **argv)
 		} else {
 			LW_LOGE(MOD, "unknown argument %s", arg);
 			LW_LOGI(MOD, "%s", usage_text);
+			LW_LOGI(MOD, "%s", usage_tests);
 			LW_LOGI(MOD, "%s", usage_bench);
 			show_error(wait, "Unknown argument (see the log).");
 			goto out_log;
@@ -1841,9 +1876,12 @@ int main(int argc, char **argv)
 		LW_LOGI(MOD, "--bench: achievements off (the core's cost alone)");
 		use_ra = false;
 	}
-	if ((list_keys && rom) || (list_shot && !list_keys) || (menu_shot && !menu_keys)) {
-		show_error(wait, "--test-list needs no ROM; --test-list-shot needs --test-list; "
-		                 "--test-menu-shot needs --test-menu.");
+	if ((list_keys && rom) || (consoles_keys && rom) || (list_shot && !list_keys) ||
+	    (consoles_shot && !consoles_keys) || (consoles_keys && !list_keys) ||
+	    (menu_shot && !menu_keys)) {
+		show_error(wait, "--test-list and --test-consoles need no ROM; --test-consoles needs "
+		                 "--test-list; --test-list-shot needs --test-list, --test-consoles-shot "
+		                 "--test-consoles and --test-menu-shot --test-menu.");
 		goto out_log;
 	}
 	if (!lw_cli_set_log_levels(log_spec, core_debug)) {
@@ -1884,7 +1922,23 @@ int main(int argc, char **argv)
 		if (snprintf(dir, sizeof dir, "%s/saves/%s/%s", base, core.system, core.id) <
 		    (int)sizeof dir)
 			make_folders(dir, strlen(base));
+		/* Its card on the consoles screen (#115). */
+		if (n_consoles < LW_CORES_MAX) {
+			consoles[n_consoles].system = core.system;
+			consoles[n_consoles].name = core.console;
+			consoles[n_consoles].subtitle = core.console_subtitle;
+			consoles[n_consoles].extensions = core.extensions;
+			n_consoles++;
+		}
 	}
+	/* One console: no consoles screen, its list at once. */
+	at_consoles = n_consoles > 1;
+	if (at_consoles && list_keys && !consoles_keys) {
+		show_error(wait, "--test-list needs --test-consoles: the consoles screen comes first.");
+		goto out;
+	}
+	if (at_consoles)
+		console = lw_wii_last_console(base, consoles, n_consoles);
 	/* The games the list shows and the "no game" message follow the
 	 * cores (#101, #115). */
 	extensions = lw_frontend_extensions();
@@ -1919,17 +1973,54 @@ int main(int argc, char **argv)
 	 * each "Quit game". */
 	from_list = !rom && (wait || list_keys);
 	for (;;) {
+		if (from_list && at_consoles) {
+			switch (video_ok ? lw_wii_consoles(base, consoles, n_consoles, extensions, &console,
+			                                   stop_requested, consoles_keys,
+			                                   games ? NULL : consoles_shot)
+			                 : LW_WII_LIST_FAILED) {
+			case LW_WII_LIST_PICKED:
+				break;
+			case LW_WII_LIST_EMPTY:
+				show_error(wait, no_game);
+				goto out;
+			case LW_WII_LIST_BACK:
+			case LW_WII_LIST_QUIT:
+				snprintf(exit_note, sizeof exit_note, "left the consoles screen, by %s",
+				         quit_button() ? quit_button() : "nobody");
+				status = 0;
+				goto out;
+			case LW_WII_LIST_FAILED:
+				show_error(wait, "The consoles screen failed (see the log).");
+				goto out;
+			}
+			at_consoles = false;
+		}
 		if (from_list) {
-			switch (video_ok ? lw_wii_game_list(base, extensions, stop_requested,
-			                                    list_keys, games ? NULL : list_shot, rom_path,
+			switch (video_ok ? lw_wii_game_list(base, consoles, n_consoles, console, extensions,
+			                                    stop_requested, list_keys,
+			                                    games ? NULL : list_shot, rom_path,
 			                                    sizeof rom_path)
 			                 : LW_WII_LIST_FAILED) {
 			case LW_WII_LIST_PICKED:
 				rom = rom_path;
 				break;
 			case LW_WII_LIST_EMPTY:
+				/* The console's games went since its card was drawn:
+				 * its card says so now. */
+				if (n_consoles > 1) {
+					at_consoles = true;
+					continue;
+				}
 				show_error(wait, no_game);
 				goto out;
+			case LW_WII_LIST_BACK:
+				/* HOME: back to the consoles, on this one (with one
+				 * console, HOME leaves). */
+				if (n_consoles > 1) {
+					at_consoles = true;
+					continue;
+				}
+				/* fall through */
 			case LW_WII_LIST_QUIT:
 				snprintf(exit_note, sizeof exit_note, "left the game list, by %s",
 				         quit_button() ? quit_button() : "nobody");
@@ -1951,6 +2042,7 @@ int main(int argc, char **argv)
 		}
 		games++;
 		ss.from_list = from_list;
+		ss.extensions = from_list ? consoles[console].extensions : extensions;
 		if (bench_frames) {
 			status = bench_game(&ss, rom, bench_frames, bench_keys_spec) == PLAYED_DONE ? 0 : 1;
 			goto out;
@@ -1984,6 +2076,16 @@ int main(int argc, char **argv)
 		}
 		from_list = true;
 		rom = NULL;
+		/* The list of the game's console (a game given in args.txt
+		 * included). */
+		{
+			struct lw_core_info played;
+
+			lw_frontend_core_info(&played);
+			for (i = 0; i < n_consoles; i++)
+				if (strcmp(consoles[i].system, played.system) == 0)
+					console = i;
+		}
 		log_memory("back at the game list");
 	}
 out:

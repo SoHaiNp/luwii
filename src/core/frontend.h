@@ -84,6 +84,8 @@ struct lw_av_info {
 struct lw_core_info {
 	const char *id;         /* the folder under cores/: "gambatte" */
 	const char *system;     /* the console: "gb" (cores/<core>.mk's CORE_SYSTEM) */
+	const char *console;    /* its name on screen: "Game Boy" (CORE_CONSOLE) */
+	const char *console_subtitle; /* "Game Boy and Game Boy Color" */
 	bool adopts_old_saves;  /* v0.1.0's saves are its (CORE_ADOPTS_OLD_SAVES) */
 	const char *name;       /* e.g. "Gambatte" */
 	const char *version;    /* e.g. "v0.5.0 b14881d" */

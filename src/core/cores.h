@@ -9,7 +9,7 @@
  *   #include "core/cores.h"
  *   LW_CORE_DECLARE(gambatte)
  *   const struct lw_core_api lw_cores[] = {
- *       LW_CORE_ENTRY(gambatte, "gb", true),
+ *       LW_CORE_ENTRY(gambatte, "gb", "Game Boy", "Game Boy and Game Boy Color", true),
  *   };
  *   const size_t lw_core_count = 1;
  *
@@ -29,6 +29,10 @@
 struct lw_core_api {
 	const char *id;     /* the folder under cores/: "gambatte" */
 	const char *system; /* the console, one lowercase word: "gb" (CORE_SYSTEM) */
+	/* On the consoles screen: "Game Boy" (CORE_CONSOLE), and under it
+	 * "Game Boy and Game Boy Color" (CORE_CONSOLE_SUBTITLE). */
+	const char *console;
+	const char *console_subtitle;
 	/* true: v0.1.0's saves, all in luwii/saves, are this core's (the Wii
 	 * moves a game's there to its folder; CORE_ADOPTS_OLD_SAVES). */
 	bool adopts_old_saves;
@@ -82,8 +86,8 @@ extern const size_t lw_core_count;
 	void *c##_retro_get_memory_data(unsigned);                             \
 	size_t c##_retro_get_memory_size(unsigned);
 
-#define LW_CORE_ENTRY(c, system, adopts)                                       \
-	{ #c, system, adopts, c##_retro_set_environment,                       \
+#define LW_CORE_ENTRY(c, system, console, subtitle, adopts)                     \
+	{ #c, system, console, subtitle, adopts, c##_retro_set_environment,    \
 	  c##_retro_set_video_refresh, c##_retro_set_audio_sample,             \
 	  c##_retro_set_audio_sample_batch, c##_retro_set_input_poll,          \
 	  c##_retro_set_input_state, c##_retro_init, c##_retro_deinit,         \

@@ -23,6 +23,8 @@ LuWii is one program with every core in it (#115): our frontend and the libretro
    | `CORE_LICENSE_AS` | the name it is shipped under in `licenses/`, e.g. `Gambatte-GPL-2.0.txt` |
    | `CORE_TESTS` | the tests of `make test` that run with this core (`tests/<name>.py`); may be empty |
    | `CORE_SYSTEM` | the console, one lowercase word (`gb`, `nes`): the Wii program keeps the core's battery saves in `luwii/saves/<CORE_SYSTEM>/<name>/` (#109). Cores of one console never share saves, since their files may differ |
+   | `CORE_CONSOLE` | the console's name on the consoles screen (#115), in large letters on its card: `Game Boy`, `NES`. Plain words, no quotes; at most 15 letters show |
+   | `CORE_CONSOLE_SUBTITLE` | the line under it, the consoles its games are for: `Game Boy and Game Boy Color`, `NES and Famicom` |
    | `CORE_ADOPTS_OLD_SAVES` | `yes` only for Gambatte: the saves of v0.1.0, all in `luwii/saves/`, are its own, and move to its folder as each game starts. `no` for any new core |
    | `CORE_DOLPHIN_TESTS` | the tests of `make test-dolphin` (`tests/<name>.py --dol`): Gambatte's `dolphin`, FCEUmm's `nes`; may be empty |
 
@@ -58,7 +60,8 @@ The build working is the start. For a core that goes to players:
 
 ## What follows the core by itself
 
-- **Which files are games:** the game list and the first game of a test run take the files with an extension one of the cores gives (`retro_system_info.valid_extensions`, every core's together: `lw_frontend_extensions`) or `.zip` (`src/core/extensions.h`); in a zip, the first file with one of those extensions is the game, and it goes to the core that takes that extension.
+- **Which files are games:** each console's game list takes the files with an extension its core gives (`retro_system_info.valid_extensions`) or a `.zip` holding one (`src/core/extensions.h`, #114), and its card on the consoles screen counts them; the first game of a test run takes every core's (`lw_frontend_extensions`). In a zip, the first file with one of those extensions is the game (picked in a list, one of that list's console), and it goes to the core that takes that extension.
+- **Its card on the consoles screen** (#115): `CORE_CONSOLE` and `CORE_CONSOLE_SUBTITLE`, and the message when it has no games ("Put a .fds, .nes, .unf, .unif or .zip file in luwii/roms."). Its last game is kept in `luwii/last-game/<CORE_SYSTEM>.dat`.
 - **The "no game" message** names them: "No game found: put a .gb, .gbc, .dmg, .fds, .nes, .unf, .unif or .zip file in luwii/roms."
 - **Its folders on the Wii:** `luwii/saves/<CORE_SYSTEM>/<name>/` and `luwii/states/<CORE_SYSTEM>/<name>/`, for each game the core plays.
 - **The achievements:** rcheevos finds the console from the game's hash, and the User-Agent names the core (`<core>_libretro/<version>`).
@@ -69,7 +72,7 @@ The build working is the start. For a core that goes to players:
 
 - **The release zip carries only `apps/luwii`**, with every core: `make release` refuses a program of other `CORES` (those are for testing).
 - **The Homebrew Channel description** (`dist/wii/meta.xml`) names the consoles and extensions by hand: add the core's. A program of other `CORES` gets its name and one line saying which cores it holds (the Makefile, `$(WII_APP)/meta.xml`).
-- **One core per console in the menus:** there is no screen to pick a console or a core yet (#115's next steps); the game list shows every core's games together.
+- **One core per console in the menus:** the consoles screen has a card per core. Two cores of one console would show two cards with the same name; there is no way to pick a core for a console yet. The cards share one row: past three or four, the names are cut (the launcher of M7, #16, replaces the screen).
 - **A core that opens zips itself** cannot get one: LuWii opens every `.zip` and hands the core the game inside. A core that needs a file path (`need_fullpath`) cannot be given a zipped game ("a game in a zip cannot be given"), unless it asks for that extension's games in memory with `RETRO_ENVIRONMENT_SET_CONTENT_INFO_OVERRIDE` and reads them with `RETRO_ENVIRONMENT_GET_GAME_INFO_EXT`, as FCEUmm does (#107). That gives it the game's bytes, its folder, the zip's name (as RetroArch) and the game's own extension. At most 8 rules, each list under 64 characters: a longer set is refused whole, and the core loads as its `need_fullpath` says.
 - **Games in a zip are at most 8 MB** (`LW_ZIP_GAME_MAX`, the largest Game Boy cartridge); a core with larger games needs it raised.
 - **The controls were laid out for the Game Boy** (the NES has the same buttons): each controller is mapped once to libretro's joypad (`src/platform/wii/input.c`: the sideways Wii Remote's 2 and 1 are A and B; the Classic's and GameCube's X, Y, L and R pass on as they are), with no mapping per core. The health overlay is toggled with L + R (A + B on the Wii Remote), which a core that uses those buttons would also see. The player's guide in the Wiki describes the Game Boy's.

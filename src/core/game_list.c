@@ -2,6 +2,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "core/game_list.h"
 
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -25,6 +26,7 @@
 
 static const char title[] = "CHOOSE A GAME";
 static const char footer[] = "A (2 on the Wii Remote): play    HOME: back";
+static const char footer_consoles[] = "A (2 on the Wii Remote): play    HOME: consoles";
 /* (On the GameCube controller, back is Start + Z held a second: input.c.) */
 
 void lw_game_list_init(struct lw_game_list *l)
@@ -72,6 +74,15 @@ bool lw_game_list_add(struct lw_game_list *l, const char *name)
 left_out:
 	l->left_out++;
 	return false;
+}
+
+void lw_game_list_set_console(struct lw_game_list *l, const char *console)
+{
+	char *p;
+
+	snprintf(l->title, sizeof l->title, "%s: %s", console, title);
+	for (p = l->title; *p; p++)
+		*p = (char)toupper((unsigned char)*p);
 }
 
 static int by_name(const void *a, const void *b)
@@ -194,8 +205,8 @@ void lw_game_list_draw(struct lw_game_list *l, uint32_t *pixels, size_t pitch, i
 	if (l->count >= rows && l->top > l->count - rows)
 		l->top = l->count - rows;
 
-	lw_osd_text(pixels, pitch, w, h, MARGIN_X * s, TITLE_Y * s, s, title, max_chars,
-	            LW_OSD_COLOR_GOLD);
+	lw_osd_text(pixels, pitch, w, h, MARGIN_X * s, TITLE_Y * s, s, l->title[0] ? l->title : title,
+	            max_chars, LW_OSD_COLOR_GOLD);
 	if (l->count) {
 		n = snprintf(count, sizeof count, "%lu / %lu", (unsigned long)(l->selected + 1),
 		             (unsigned long)l->count);
@@ -225,6 +236,7 @@ void lw_game_list_draw(struct lw_game_list *l, uint32_t *pixels, size_t pitch, i
 	if (!l->count)
 		lw_osd_text(pixels, pitch, w, h, (MARGIN_X + ROW_PAD_X) * s, (ROWS_Y + ROW_TEXT_Y) * s,
 		            s, "No games", max_chars, LW_OSD_COLOR_TEXT);
-	lw_osd_text(pixels, pitch, w, h, MARGIN_X * s, footer_y(h, s), s, footer,
-	            (w - 2 * MARGIN_X * s) / cw, LW_OSD_COLOR_GOLD);
+	lw_osd_text(pixels, pitch, w, h, MARGIN_X * s, footer_y(h, s), s,
+	            l->title[0] ? footer_consoles : footer, (w - 2 * MARGIN_X * s) / cw,
+	            LW_OSD_COLOR_GOLD);
 }
