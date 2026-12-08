@@ -71,13 +71,13 @@ struct lw_game_list {
 void lw_game_list_init(struct lw_game_list *l);
 void lw_game_list_free(struct lw_game_list *l);
 
-/* A file this list shows: one with an extension the core takes
- * (extensions, as libretro's valid_extensions: "gb|gbc|dmg") or .zip, case
+/* By its name, whether a file may be a game: one with an extension the
+ * core takes (extensions, as libretro's valid_extensions: "gb|gbc|dmg") or .zip, case
  * ignored, not hidden (a name starting with '.', as macOS's "._" files;
- * core/extensions.h). A zip is shown
- * by its name, as a game, without being opened (opening hundreds on an SD
- * card would slow the list down): one that holds no game says so when
- * picked (#81). */
+ * core/extensions.h). The Wii's list goes further (#114): it leaves out a
+ * zip that holds no game for the core, such as another console's, from
+ * what core/zip_index.h kept or the zip's directory (platform/wii/list.c,
+ * platform/common/cli.h's lw_cli_zip_listed). */
 bool lw_game_list_is_game(const char *name, const char *extensions);
 
 /* false if it was left out (counted in left_out). */

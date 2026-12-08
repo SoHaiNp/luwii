@@ -7,6 +7,7 @@
 #include <stddef.h>
 
 #include "core/frontend.h"
+#include "core/zip.h"
 
 #define LW_CLI_MAX_OPTIONS 32
 
@@ -64,6 +65,24 @@ struct lw_cli_rom {
  * err holds it in plain words for the player's screen. */
 bool lw_cli_read_rom(const char *path, const char *extensions, struct lw_cli_rom *out,
                      char *err, size_t err_size);
+
+/* What the zip at path holds, by kind (core/zip.h's lw_zip_kinds: only
+ * its directory read, logged at debug level). */
+enum lw_zip_result lw_cli_zip_kinds(const char *path, struct lw_zip_kinds *out);
+
+/* Whether a zip read so (r, k) goes in the list of a core taking
+ * extensions: one that holds such a file, one that cannot be read (opening
+ * it says why) or that may hold anything. zip_without_game: set when it is
+ * left out (#114: the other console's zips). */
+bool lw_cli_zip_listed(enum lw_zip_result r, const struct lw_zip_kinds *k,
+                       const char *extensions, bool *zip_without_game);
+
+/* Whether dir/name is a game for the core: a name with one of extensions
+ * (core/extensions.h: not hidden), or a .zip that lw_cli_zip_listed keeps
+ * (its directory read each time: the Wii's list keeps the answers in
+ * core/zip_index.h). */
+bool lw_cli_is_game_file(const char *dir, const char *name, const char *extensions,
+                         bool *zip_without_game);
 
 /* The folder of the ROM file ("." for a bare file name): the PC programs'
  * default save directory. false if it does not fit in size. */

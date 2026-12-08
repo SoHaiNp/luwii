@@ -29,6 +29,7 @@ struct entry {
 	char name[LW_ZIP_NAME_MAX + 1];
 	unsigned flags, method;
 	uint32_t crc, packed, size, local;
+	unsigned too_long; /* files skipped: a name over LW_ZIP_NAME_MAX bytes */
 };
 
 static unsigned get16(const unsigned char *p)
@@ -68,7 +69,35 @@ static bool is_game(const char *name, const char *extensions)
 	if (!*base || *base == '.' || strncmp(name, "__MACOSX/", 9) == 0)
 		return false;
 	dot = strrchr(base, '.');
-	return dot && dot != base && lw_extension_listed(dot + 1, strlen(dot + 1), extensions);
+	return dot && dot != base &&
+	       (!extensions || lw_extension_listed(dot + 1, strlen(dot + 1), extensions));
+}
+
+/* Adds name's extension to k, lower case, once. One that is not 1 to 8
+ * letters or digits is no core's: left out. */
+static void add_kind(struct lw_zip_kinds *k, const char *name)
+{
+	const char *dot = strrchr(name, '.');
+	char ext[9];
+	size_t n = 0, have = strlen(k->exts);
+	const char *p;
+
+	for (p = dot + 1; *p; p++) {
+		if (n == sizeof ext - 1 || !((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') ||
+		                             (*p >= '0' && *p <= '9')))
+			return;
+		ext[n++] = (char)(*p >= 'A' && *p <= 'Z' ? *p - 'A' + 'a' : *p);
+	}
+	ext[n] = '\0';
+	if (!n || lw_extension_listed(ext, n, k->exts))
+		return;
+	if (have + (have ? 1 : 0) + n > LW_ZIP_KINDS_MAX) {
+		k->unknown = true; /* more than fit: it might hold anything */
+		return;
+	}
+	if (have)
+		k->exts[have++] = '|';
+	memcpy(k->exts + have, ext, n + 1);
 }
 
 static bool read_at(const struct lw_zip_source *src, size_t offset, void *buf, size_t n)
@@ -78,26 +107,62 @@ static bool read_at(const struct lw_zip_source *src, size_t offset, void *buf, s
 	return src->read(src->user, offset, buf, n);
 }
 
-/* The end of central directory record: in the last 22 bytes, or before a
- * comment of up to 64 KB. Finds the directory's place and size. */
+/* Whether the end record at e (at offset at in the archive) holds up: the
+ * directory's place, size and file count, or why not. */
+static enum lw_zip_result check_end(const unsigned char *e, size_t at, size_t *dir_offset,
+                                    size_t *dir_size, unsigned *count, const char **why)
+{
+	if (get16(e + 4) != 0 || get16(e + 6) != 0 || get16(e + 8) != get16(e + 10)) {
+		*why = "a zip in several parts";
+		return LW_ZIP_UNSUPPORTED;
+	}
+	if (get16(e + 10) == 0xffff || get32(e + 12) == 0xffffffffu || get32(e + 16) == 0xffffffffu) {
+		*why = "a Zip64 archive";
+		return LW_ZIP_UNSUPPORTED;
+	}
+	if (get32(e + 16) > at || get32(e + 12) > at - get32(e + 16)) {
+		*why = "the central directory is past its end record";
+		return LW_ZIP_DAMAGED;
+	}
+	if (get32(e + 12) > LW_ZIP_DIR_MAX) {
+		*why = "a central directory over 1 MiB";
+		return LW_ZIP_UNSUPPORTED;
+	}
+	*dir_offset = get32(e + 16);
+	*dir_size = get32(e + 12);
+	*count = get16(e + 10);
+	return LW_ZIP_OK;
+}
+
+/* The end of central directory record: in the last 22 bytes (read alone
+ * first: a zip without a comment, the usual one, costs one small read), or
+ * before a comment of up to 64 KB. Finds the directory's place and size.
+ * Problems are logged at level lvl ('E', or 'D' when only probing). */
 static enum lw_zip_result find_directory(const struct lw_zip_source *src, size_t *dir_offset,
-                                         size_t *dir_size, unsigned *count)
+                                         size_t *dir_size, unsigned *count, char lvl)
 {
 	size_t tail = src->size < EOCD_LEN + COMMENT_MAX ? src->size : EOCD_LEN + COMMENT_MAX;
 	size_t start = src->size - tail, i;
-	unsigned char *buf;
-	const char *first_why = NULL;
-	enum lw_zip_result r = LW_ZIP_DAMAGED;
+	unsigned char last[EOCD_LEN], *buf;
+	const char *first_why = NULL, *why;
+	enum lw_zip_result r = LW_ZIP_DAMAGED, bad;
 
 	if (src->size < EOCD_LEN) {
-		LW_LOGE(MOD, "not a zip: %lu bytes", (unsigned long)src->size);
+		lw_log(MOD, lvl, "not a zip: %lu bytes", (unsigned long)src->size);
 		return LW_ZIP_DAMAGED;
 	}
+	if (!read_at(src, src->size - EOCD_LEN, last, EOCD_LEN)) {
+		lw_log(MOD, lvl, "cannot read the end of the zip");
+		return LW_ZIP_READ_ERROR;
+	}
+	if (get32(last) == EOCD_SIG && get16(last + 20) == 0 &&
+	    check_end(last, src->size - EOCD_LEN, dir_offset, dir_size, count, &why) == LW_ZIP_OK)
+		return LW_ZIP_OK;
 	buf = malloc(tail);
 	if (!buf)
 		return LW_ZIP_NO_MEMORY;
 	if (!read_at(src, start, buf, tail)) {
-		LW_LOGE(MOD, "cannot read the end of the zip");
+		lw_log(MOD, lvl, "cannot read the end of the zip");
 		free(buf);
 		return LW_ZIP_READ_ERROR;
 	}
@@ -107,28 +172,11 @@ static enum lw_zip_result find_directory(const struct lw_zip_source *src, size_t
 	 * the record nearest the end. */
 	for (i = tail - EOCD_LEN + 1; i-- > 0;) {
 		const unsigned char *e = buf + i;
-		enum lw_zip_result bad;
-		const char *why;
 
 		if (get32(e) != EOCD_SIG || i + EOCD_LEN + get16(e + 20) > tail)
 			continue;
-		if (get16(e + 4) != 0 || get16(e + 6) != 0 || get16(e + 8) != get16(e + 10)) {
-			why = "a zip in several parts";
-			bad = LW_ZIP_UNSUPPORTED;
-		} else if (get16(e + 10) == 0xffff || get32(e + 12) == 0xffffffffu ||
-		           get32(e + 16) == 0xffffffffu) {
-			why = "a Zip64 archive";
-			bad = LW_ZIP_UNSUPPORTED;
-		} else if (get32(e + 16) > start + i || get32(e + 12) > start + i - get32(e + 16)) {
-			why = "the central directory is past its end record";
-			bad = LW_ZIP_DAMAGED;
-		} else if (get32(e + 12) > LW_ZIP_DIR_MAX) {
-			why = "a central directory over 1 MiB";
-			bad = LW_ZIP_UNSUPPORTED;
-		} else {
-			*dir_offset = get32(e + 16);
-			*dir_size = get32(e + 12);
-			*count = get16(e + 10);
+		bad = check_end(e, start + i, dir_offset, dir_size, count, &why);
+		if (bad == LW_ZIP_OK) {
 			free(buf);
 			return LW_ZIP_OK;
 		}
@@ -138,28 +186,29 @@ static enum lw_zip_result find_directory(const struct lw_zip_source *src, size_t
 			r = bad;
 		}
 	}
-	LW_LOGE(MOD, "%s", first_why ? first_why
-	                             : "not a zip, or cut short: no end of central directory record");
+	lw_log(MOD, lvl, "%s", first_why ? first_why
+	                                : "not a zip, or cut short: no end of central directory record");
 	free(buf);
 	return r;
 }
 
-/* The first game in the central directory. */
+/* The first game in the central directory. Problems logged at level lvl
+ * (as find_directory's). */
 static enum lw_zip_result find_entry(const struct lw_zip_source *src, const char *extensions,
-                                     struct entry *out)
+                                     struct entry *out, char lvl, struct lw_zip_kinds *kinds)
 {
 	size_t dir_offset = 0, dir_size = 0, pos = 0;
 	unsigned count = 0, i, files = 0, too_long = 0;
 	unsigned char *dir;
 	enum lw_zip_result r;
 
-	if ((r = find_directory(src, &dir_offset, &dir_size, &count)) != LW_ZIP_OK)
+	if ((r = find_directory(src, &dir_offset, &dir_size, &count, lvl)) != LW_ZIP_OK)
 		return r;
 	dir = malloc(dir_size ? dir_size : 1);
 	if (!dir)
 		return LW_ZIP_NO_MEMORY;
 	if (!read_at(src, dir_offset, dir, dir_size)) {
-		LW_LOGE(MOD, "cannot read the central directory");
+		lw_log(MOD, lvl, "cannot read the central directory");
 		free(dir);
 		return LW_ZIP_READ_ERROR;
 	}
@@ -169,14 +218,14 @@ static enum lw_zip_result find_entry(const struct lw_zip_source *src, const char
 		size_t name_len, len;
 
 		if (dir_size - pos < CENTRAL_LEN || get32(c) != CENTRAL_SIG) {
-			LW_LOGE(MOD, "a bad central directory entry (%u of %u)", i + 1, count);
+			lw_log(MOD, lvl, "a bad central directory entry (%u of %u)", i + 1, count);
 			r = LW_ZIP_DAMAGED;
 			break;
 		}
 		name_len = get16(c + 28);
 		len = CENTRAL_LEN + name_len + get16(c + 30) + get16(c + 32);
 		if (dir_size - pos < len) {
-			LW_LOGE(MOD, "a central directory entry cut short (%u of %u)", i + 1, count);
+			lw_log(MOD, lvl, "a central directory entry cut short (%u of %u)", i + 1, count);
 			r = LW_ZIP_DAMAGED;
 			break;
 		}
@@ -192,6 +241,10 @@ static enum lw_zip_result find_entry(const struct lw_zip_source *src, const char
 		out->name[name_len] = '\0';
 		if (strlen(out->name) != name_len || !is_game(out->name, extensions))
 			continue;
+		if (kinds) { /* every file's kind, not the first game */
+			add_kind(kinds, out->name);
+			continue;
+		}
 		out->flags = get16(c + 8);
 		out->method = get16(c + 10);
 		out->crc = get32(c + 16);
@@ -201,13 +254,21 @@ static enum lw_zip_result find_entry(const struct lw_zip_source *src, const char
 		r = LW_ZIP_OK;
 		break;
 	}
+	out->too_long = too_long;
+	if (kinds) {
+		if (too_long)
+			kinds->unknown = true; /* a name too long to read might be a game */
+		free(dir);
+		return r == LW_ZIP_NO_GAME ? LW_ZIP_OK : r;
+	}
 	if (r == LW_ZIP_NO_GAME && too_long)
-		LW_LOGE(MOD, "no file with an extension of %s among its %u files (%u skipped: name "
+		lw_log(MOD, lvl, "no file with an extension of %s among its %u files (%u skipped: name "
 		             "over %d bytes)", extensions, files, too_long, LW_ZIP_NAME_MAX);
 	else if (r == LW_ZIP_NO_GAME)
-		LW_LOGE(MOD, "no file with an extension of %s among its %u files", extensions, files);
+		lw_log(MOD, lvl, "no file with an extension of %s among its %u files", extensions, files);
 	else if (too_long)
-		LW_LOGW(MOD, "%u file(s) before %s skipped: name over %d bytes", too_long, out->name,
+		lw_log(MOD, lvl == 'E' ? 'W' : lvl, "%u file(s) before %s skipped: name over %d bytes",
+		       too_long, out->name,
 		        LW_ZIP_NAME_MAX);
 	free(dir);
 	return r;
@@ -286,7 +347,7 @@ enum lw_zip_result lw_zip_find_game(const struct lw_zip_source *src, const char 
 	enum lw_zip_result r;
 
 	memset(out, 0, sizeof *out);
-	if ((r = find_entry(src, extensions, &e)) != LW_ZIP_OK)
+	if ((r = find_entry(src, extensions, &e, 'E', NULL)) != LW_ZIP_OK)
 		return r;
 	if (e.flags & FLAG_ENCRYPTED) {
 		LW_LOGE(MOD, "%s is encrypted", e.name);
@@ -355,6 +416,29 @@ enum lw_zip_result lw_zip_find_game(const struct lw_zip_source *src, const char 
 struct memory {
 	const unsigned char *bytes;
 };
+
+enum lw_zip_result lw_zip_kinds(const struct lw_zip_source *src, struct lw_zip_kinds *out)
+{
+	struct entry e;
+
+	out->exts[0] = '\0';
+	out->unknown = false;
+	return find_entry(src, NULL, &e, 'D', out);
+}
+
+bool lw_zip_kinds_have(const struct lw_zip_kinds *k, const char *extensions)
+{
+	const char *p = k->exts;
+
+	while (*p) {
+		size_t n = strcspn(p, "|");
+
+		if (lw_extension_listed(p, n, extensions))
+			return true;
+		p += n + (p[n] == '|');
+	}
+	return false;
+}
 
 static bool memory_read(void *user, size_t offset, void *buf, size_t n)
 {
