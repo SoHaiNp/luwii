@@ -121,6 +121,17 @@ int main(void)
 		back = lw_zip_index_new();
 		CHECK(lw_zip_index_parse(back, "luwii zip index 2\n10 20 - nes A.zip\n", 36) == 0);
 		CHECK(lw_zip_index_parse(back, "", 0) == 0);
+		/* A name twice: one zip, the last line's. */
+		{
+			static const char twice[] = "luwii zip index 1\n"
+			                            "10 20 - nes Twice.zip\n"
+			                            "11 21 - gb Twice.zip\n";
+
+			CHECK(lw_zip_index_parse(back, twice, sizeof twice - 1) == 1);
+			lw_zip_index_begin(back);
+			CHECK(found(back, "Twice.zip", 11, 21, "gb", false));
+			CHECK(!found(back, "Twice.zip", 10, 20, "nes", false));
+		}
 		lw_zip_index_free(back);
 	}
 

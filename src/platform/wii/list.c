@@ -38,7 +38,7 @@
 #define PATH_LEN 512
 #define INDEX_DIR "cache"
 #define INDEX_FILE INDEX_DIR "/zips.txt"
-#define INDEX_BYTES_MAX (4L << 20) /* LW_ZIP_INDEX_MAX lines, with room */
+#define INDEX_BYTES_MAX (8L << 20) /* LW_ZIP_INDEX_MAX lines of the longest names */
 #define LEFT_OUT_NAMED 10 /* zips left out named in the log, each time the list is read */
 
 /* --test-list (core/test_keys.h: one script each time the list shows):
@@ -55,89 +55,118 @@ bool lw_wii_list_test_valid(const char *keys)
 /* What each zip in roms/ holds (#114), kept in base/INDEX_FILE
  * (core/zip_index.h): reading a zip's directory costs about 3 ms on a card,
  * so seconds for hundreds; a zip the same size and time as last time is
- * not opened again. Read once a run, written when a scan changed it. */
-static struct lw_zip_index *zip_index;
+ * not opened again. Read at each scan and freed after it (nothing kept in
+ * memory while a game runs); written when a scan changed it. */
 static unsigned long zips_read, zips_known;
 
-static void index_path(const char *base, char *out, size_t size)
+/* A file's size and time: the folder's own entry on the Wii (libdvm fills
+ * d_stat while reading the folder, so no file is looked up by name). */
+static bool entry_stat(const char *dir, const struct dirent *e, struct stat *st)
 {
-	snprintf(out, size, "%s/%s", base, INDEX_FILE);
-}
-
-static void index_load(const char *base)
-{
+#ifdef _DIRENT_HAVE_D_STAT
+	(void)dir;
+	*st = e->d_stat;
+	return true;
+#else
 	char path[PATH_LEN];
-	FILE *f;
-	long len;
-	char *text;
 
-	if (zip_index || !(zip_index = lw_zip_index_new()))
-		return;
-	index_path(base, path, sizeof path);
-	f = fopen(path, "rb");
-	if (!f)
-		return; /* the first run: the scan writes it */
-	if (fseek(f, 0, SEEK_END) == 0 && (len = ftell(f)) > 0 && len <= INDEX_BYTES_MAX &&
-	    fseek(f, 0, SEEK_SET) == 0 && (text = malloc((size_t)len)) != NULL) {
-		if (fread(text, 1, (size_t)len, f) == (size_t)len)
-			LW_LOGI(MOD, "%s: %lu zips", path,
-			        (unsigned long)lw_zip_index_parse(zip_index, text, (size_t)len));
-		else
-			LW_LOGW(MOD, "%s: cannot read it; the zips are read again", path);
-		free(text);
-	}
-	fclose(f);
+	return snprintf(path, sizeof path, "%s/%s", dir, e->d_name) < (int)sizeof path &&
+	       stat(path, st) == 0;
+#endif
 }
 
-static void index_save(const char *base)
+static bool read_whole(const char *path, struct lw_zip_index *ix)
+{
+	FILE *f = fopen(path, "rb");
+	long len = 0;
+	char *text = NULL;
+	bool ok = false;
+
+	if (!f)
+		return false;
+	if (fseek(f, 0, SEEK_END) == 0 && (len = ftell(f)) > 0 && len <= INDEX_BYTES_MAX &&
+	    fseek(f, 0, SEEK_SET) == 0 && (text = malloc((size_t)len)) != NULL &&
+	    fread(text, 1, (size_t)len, f) == (size_t)len) {
+		LW_LOGI(MOD, "%s: %lu zips", path,
+		        (unsigned long)lw_zip_index_parse(ix, text, (size_t)len));
+		ok = true;
+	} else {
+		LW_LOGW(MOD, "%s: cannot read it (%ld bytes); the zips are read again", path, len);
+	}
+	free(text);
+	fclose(f);
+	return ok;
+}
+
+static struct lw_zip_index *index_load(const char *base)
+{
+	char path[PATH_LEN], tmp[PATH_LEN + 8];
+	struct lw_zip_index *ix = lw_zip_index_new();
+
+	if (!ix)
+		return NULL;
+	snprintf(path, sizeof path, "%s/%s", base, INDEX_FILE);
+	/* Only path.tmp, after a power cut between core/save_file.h's delete
+	 * and rename: it is whole, and the next write puts it in place. */
+	snprintf(tmp, sizeof tmp, "%s.tmp", path);
+	if (!read_whole(path, ix))
+		read_whole(tmp, ix); /* none: the first run, the scan writes it */
+	return ix;
+}
+
+static void index_save(const char *base, const struct lw_zip_index *ix)
 {
 	char path[PATH_LEN];
 	char *text;
 	size_t len;
 
-	if (!zip_index || !lw_zip_index_changed(zip_index))
+	if (!lw_zip_index_changed(ix))
 		return;
-	text = lw_zip_index_text(zip_index, &len);
+	text = lw_zip_index_text(ix, &len);
 	if (!text)
 		return;
 	snprintf(path, sizeof path, "%s/%s", base, INDEX_DIR);
 	mkdir(path, 0777); /* there already, most times */
-	index_path(base, path, sizeof path);
+	snprintf(path, sizeof path, "%s/%s", base, INDEX_FILE);
 	if (lw_save_file_write(path, text, len)) /* a failure is logged */
-		LW_LOGI(MOD, "%s written: %lu zips", path,
-		        (unsigned long)lw_zip_index_count(zip_index));
+		LW_LOGI(MOD, "%s written: %lu zips", path, (unsigned long)lw_zip_index_count(ix));
 	free(text);
 }
 
-static bool is_listed(const char *dir, const char *name, const char *extensions, bool *other)
+/* Whether the zip e goes in the list (ix may be NULL: no memory for it).
+ * read says whether a zip may be opened to find out: not once the list is
+ * full, where only the index answers. */
+static bool zip_listed(struct lw_zip_index *ix, const char *dir, const struct dirent *e,
+                       const char *extensions, bool read, bool *other)
 {
 	char path[PATH_LEN];
 	struct stat st;
 	struct lw_zip_kinds k;
 	enum lw_zip_result r = LW_ZIP_OK;
+	bool have_stat = ix && entry_stat(dir, e, &st);
 
 	*other = false;
-	if (!lw_zip_is_zip_name(name) || !lw_extension_game_file(name, extensions) || !zip_index)
-		return lw_cli_is_game_file(dir, name, extensions, other);
-	if (snprintf(path, sizeof path, "%s/%s", dir, name) >= (int)sizeof path ||
-	    stat(path, &st) != 0)
-		return true; /* opening it says what is wrong */
-	if (lw_zip_index_find(zip_index, name, (uint64_t)st.st_size, (int64_t)st.st_mtime, &k)) {
+	if (have_stat &&
+	    lw_zip_index_find(ix, e->d_name, (uint64_t)st.st_size, (int64_t)st.st_mtime, &k)) {
 		zips_known++;
-	} else {
-		zips_read++;
-		r = lw_cli_zip_kinds(path, &k);
-		/* Damaged for good (not a read that failed this time): kept as
-		 * "may hold anything", so it stays listed everywhere and opening
-		 * it says why. */
-		if (r != LW_ZIP_OK && r != LW_ZIP_READ_ERROR && r != LW_ZIP_NO_MEMORY) {
-			k.exts[0] = '\0';
-			k.unknown = true;
-			r = LW_ZIP_OK;
-		}
-		if (r == LW_ZIP_OK)
-			lw_zip_index_put(zip_index, name, (uint64_t)st.st_size, (int64_t)st.st_mtime, &k);
+		return lw_cli_zip_listed(r, &k, extensions, other);
 	}
+	if (!read)
+		return true;
+	if (snprintf(path, sizeof path, "%s/%s", dir, e->d_name) >= (int)sizeof path)
+		return true; /* opening it says what is wrong */
+	zips_read++;
+	r = lw_cli_zip_kinds(path, &k);
+	/* Damaged for good (not a read that failed this time): kept as "may
+	 * hold anything", so it stays listed everywhere and opening it says
+	 * why. */
+	if (r != LW_ZIP_OK && r != LW_ZIP_READ_ERROR && r != LW_ZIP_NO_MEMORY) {
+		k.exts[0] = '\0';
+		k.unknown = true;
+		r = LW_ZIP_OK;
+	}
+	if (r == LW_ZIP_OK && have_stat)
+		lw_zip_index_put(ix, e->d_name, (uint64_t)st.st_size, (int64_t)st.st_mtime, &k);
 	return lw_cli_zip_listed(r, &k, extensions, other);
 }
 
@@ -146,32 +175,40 @@ static bool scan(const char *base, const char *extensions, struct lw_game_list *
 	char dir[PATH_LEN];
 	DIR *d;
 	struct dirent *e;
+	struct lw_zip_index *ix;
 	unsigned long others = 0;
 	uint32_t start = lw_log_now_ms();
-	bool other;
 
 	snprintf(dir, sizeof dir, "%s/roms", base);
 	d = opendir(dir);
 	if (!d)
 		return false;
-	index_load(base);
-	if (zip_index)
-		lw_zip_index_begin(zip_index);
+	ix = index_load(base);
+	if (ix)
+		lw_zip_index_begin(ix);
 	zips_read = zips_known = 0;
 	while ((e = readdir(d)) != NULL) {
-		/* A full list takes no more: nothing to read for it. */
-		if (list->count >= LW_GAME_LIST_MAX) {
-			if (lw_game_list_is_game(e->d_name, extensions))
-				lw_game_list_add(list, e->d_name); /* counted as left out */
+		/* A full list takes no more: no zip is opened for it, but the
+		 * index still answers (and keeps its zips: the other programs'
+		 * lists may not be full). */
+		bool full = list->count >= LW_GAME_LIST_MAX, other = false, game;
+
+		if (!lw_game_list_is_game(e->d_name, extensions))
 			continue;
-		}
-		if (is_listed(dir, e->d_name, extensions, &other))
-			lw_game_list_add(list, e->d_name);
+		if (lw_zip_is_zip_name(e->d_name))
+			game = zip_listed(ix, dir, e, extensions, !full, &other);
+		else
+			game = true;
+		if (game)
+			lw_game_list_add(list, e->d_name); /* past the limit, counted as left out */
 		if (other && ++others <= LEFT_OUT_NAMED)
 			LW_LOGI(MOD, "left out: %s (no game for this core inside)", e->d_name);
 	}
 	closedir(d);
-	index_save(base);
+	if (ix) {
+		index_save(base, ix);
+		lw_zip_index_free(ix);
+	}
 	/* The time it takes, and how many zips had to be opened (#114). */
 	LW_LOGI(MOD, "%s read in %lu ms: %lu games; zips: %lu known, %lu read", dir,
 	        (unsigned long)(lw_log_now_ms() - start), (unsigned long)list->count, zips_known,

@@ -154,7 +154,7 @@ static bool keep(struct lw_zip_index *ix, const char *name, uint64_t size, int64
 size_t lw_zip_index_parse(struct lw_zip_index *ix, const char *text, size_t len)
 {
 	const char *p = text, *end = text + len;
-	size_t taken = 0;
+	size_t before = ix->count;
 
 	if (len < sizeof HEADER - 1 || memcmp(text, HEADER, sizeof HEADER - 1) != 0)
 		return 0;
@@ -203,10 +203,9 @@ size_t lw_zip_index_parse(struct lw_zip_index *ix, const char *text, size_t len)
 			continue;
 		}
 		k.unknown = f[2][0] == '?';
-		if (keep(ix, q, (uint64_t)size, (int64_t)time, &k, false))
-			taken++;
+		keep(ix, q, (uint64_t)size, (int64_t)time, &k, false);
 	}
-	return taken;
+	return ix->count - before; /* a name twice counts once (the last line wins) */
 }
 
 void lw_zip_index_begin(struct lw_zip_index *ix)

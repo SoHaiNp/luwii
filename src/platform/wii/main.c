@@ -50,6 +50,7 @@
 #include <unistd.h>
 
 #include <fat.h>
+#include <sdcard/wiisd_io.h>
 #include <gccore.h>
 #include <ogc/lwp_watchdog.h>
 #include <ogc/machine/processor.h> /* _CPU_ISR_Disable, for --bench's sound */
@@ -479,6 +480,24 @@ static bool is_dir(const char *path)
 
 /* luwii/ on the SD card if it is there, else on USB, else made on the SD
  * (with an empty roms/ folder, for the player to fill). */
+/* Every card and drive with libfat's cache (4 pages of 64 sectors), then
+ * the SD card again with FAT_CACHE_PAGES: 2 MB of MEM1. With 4 pages (128
+ * KB), a folder of 700 games falls out of the cache at each file looked up
+ * by name: measured on a Wii (#114), opening 706 zips took 11.8 s, 2.6 s
+ * with 2 MB. Only the SD card: the cache is per device, and a USB drive
+ * with 4 KB sectors would take 16 MB. */
+static bool mount_cards(void)
+{
+	if (!fatInitDefault())
+		return false;
+	fatUnmount("sd");
+	if (fatMount("sd", &__io_wiisd, 0, FAT_CACHE_PAGES, 64))
+		return true;
+	LW_LOGW(MOD, "the SD card's larger cache could not be set up: libfat's own");
+	fatMountSimple("sd", &__io_wiisd); /* no card in the slot: fails, the USB drive stays */
+	return true;
+}
+
 static const char *find_base(void)
 {
 	if (is_dir("sd:/luwii"))
@@ -1472,11 +1491,7 @@ int main(int argc, char **argv)
 
 	if (!video_ok)
 		LW_LOGE(MOD, "no video mode: nothing can be shown");
-	/* FAT_CACHE_PAGES pages of 64 sectors (32 KB): 2 MB, not libfat's
-	 * 4 (128 KB). With 4, a folder of 700 games falls out of the cache at
-	 * each file looked up: measured on a Wii (#114), finding each one took
-	 * 6.4 s in all, 0.3 s with 2 MB. */
-	if (!fatInit(FAT_CACHE_PAGES, true) || !(base = find_base())) {
+	if (!mount_cards() || !(base = find_base())) {
 		show_error(true, "No SD card or USB drive (with a luwii folder) found.");
 		goto out_log;
 	}

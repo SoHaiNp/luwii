@@ -34,7 +34,8 @@ struct lw_zip_index *lw_zip_index_new(void);
 void lw_zip_index_free(struct lw_zip_index *ix);
 
 /* Takes the lines of a file as lw_zip_index_text wrote it. Returns the
- * number of zips taken; bad lines are skipped. */
+ * number of zips taken (a name twice: once, the last line's); bad lines
+ * are skipped. */
 size_t lw_zip_index_parse(struct lw_zip_index *ix, const char *text, size_t len);
 
 /* Starts a scan of the folder: every zip counts as gone until found or
