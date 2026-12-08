@@ -307,8 +307,8 @@ def invalid_accesses(dol):
                                             + ("" if fn else f" (no {KNOWN_EXIT_FAULT_FN} in {elf})"))
 
 
-def run_dolphin(dol, seconds=DOLPHIN_SECONDS):
-    env = dict(os.environ, LUWII_DOLPHIN_PROFILE=PROFILE)
+def run_dolphin(dol, seconds=DOLPHIN_SECONDS, mmu=False):
+    env = dict(os.environ, LUWII_DOLPHIN_PROFILE=PROFILE, LUWII_DOLPHIN_MMU="1" if mmu else "0")
     if os.path.exists(dolphin_log()):
         os.remove(dolphin_log())  # never the last run's accesses
     proc = subprocess.run([os.path.join(REPO, "tools", "run-dolphin.sh"), dol, str(seconds)],
@@ -2507,6 +2507,101 @@ def run_null_read(dol, outdir):
     return problems or f"a read of address 0 mid-game caught: {caught[0]}; the run went on"
 
 
+def planted_line(path, mark):
+    """The line of path that holds mark (a planted fault's)."""
+    with open(path) as f:
+        return next(n for n, line in enumerate(f, 1) if mark in line)
+
+
+def run_crash(dol, outdir):
+    """#39: a null-pointer write at frame 60 of a game (--test-crash), with
+    Dolphin's MMU on (as a Wii: the CPU's exception, not a warning), leaves
+    luwii/crash/1.txt: the version, this build, the core, a DSI at address
+    0 in the main thread, the registers, the stack and the log's last lines
+    (the game loaded); tools/symbolize.py with build/wii/luwii.elf names
+    the planted line (crash.c) and play_game as its caller; and, with no
+    one watching (--frames), the program goes back to the loader by
+    itself. The next start says so (a warning naming the report) and
+    writes noticed.dat; the start after it says nothing (negative control),
+    and no run without the crash writes a report."""
+    base = fresh_card()
+    shutil.copy(os.path.join(acid2.ROMS, "dmg-acid2", "dmg-acid2.gb"),
+                os.path.join(base, "roms"))
+    with open(os.path.join(base, "args.txt"), "w") as f:
+        f.write("--frames 300 --no-achievements --test-crash\n")
+    proc, log = run_dolphin(dol, mmu=True)
+    with open(os.path.join(outdir, "crash.log"), "w") as f:
+        f.write(log)
+    # Dolphin may also note the write it turned into the exception.
+    RUN_ACCESSES["problems"][:] = [p for p in RUN_ACCESSES["problems"]
+                                   if "invalid write of 0x00000000" not in p]
+    problems = []
+    if proc.returncode != 0 or "timed out" in proc.stderr:
+        problems.append(f"run-dolphin.sh failed ({proc.returncode}) or the program did not "
+                        "go back to the loader after the crash")
+    report_path = os.path.join(base, "crash", "1.txt")
+    if not os.path.isfile(report_path):
+        return problems + ["no luwii/crash/1.txt after the crash"]
+    report = open(report_path, errors="replace").read()
+    shutil.copy(report_path, os.path.join(outdir, "crash-report.txt"))
+    elf = os.path.splitext(dol)[0] + ".elf"
+    build = subprocess.run(["git", "describe", "--always", "--dirty", "--abbrev=12"], cwd=REPO,
+                           capture_output=True, text=True).stdout.strip()
+    for want in ("LuWii stopped working", "\nplatform: wii\n", f"\nbuild: {build}\n",
+                 "\ncore: gambatte\n", "\nwhat: DSI (a bad memory access)\n",
+                 "\nthread: main\n", "\naddress: 00000000\n", "\npc: 8", "\nstack: 8",
+                 "  lr   8", "  dsisr ", "] I loaded sd:/luwii/roms/dmg-acid2.gb",
+                 "end of the report\n"):
+        if want not in report:
+            problems.append(f"the report has no {want.strip()!r}")
+    if "] I exit:" in log:
+        problems.append("an 'exit:' line after the crash: the program went on")
+    s = subprocess.run([sys.executable, os.path.join(REPO, "tools", "symbolize.py"), report_path,
+                        elf], capture_output=True, text=True)
+    with open(os.path.join(outdir, "crash-symbolized.txt"), "w") as f:
+        f.write(s.stdout + s.stderr)
+    line = planted_line(os.path.join(REPO, "src", "platform", "wii", "crash.c"),
+                        "the planted crash")
+    pc = next((l for l in s.stdout.splitlines() if l.startswith("pc ")), "")
+    if s.returncode != 0:
+        problems.append(f"symbolize.py failed: {s.stderr.strip()}")
+    elif not re.search(rf"\blw_wii_crash_test\s+src/platform/wii/crash\.c:{line}\b", pc):
+        problems.append(f"symbolize.py's pc is not crash.c:{line}: {pc!r}")
+    elif not re.search(r"\bplay_game\s+src/platform/wii/main\.c:\d+", s.stdout):
+        problems.append("symbolize.py does not name play_game among the callers")
+    if problems:
+        return problems
+
+    # The next start says so, once.
+    with open(os.path.join(base, "args.txt"), "w") as f:
+        f.write("--frames 30 --no-achievements\n")
+    for run in ("next", "after"):
+        if os.path.exists(sd_image()):
+            os.remove(sd_image())
+        proc, log = run_dolphin(dol)
+        with open(os.path.join(outdir, f"crash-{run}.log"), "w") as f:
+            f.write(log)
+        said = "[crash] W LuWii stopped working in an earlier run: its report is " \
+               "luwii/crash/1.txt" in log
+        if run == "next" and not said:
+            problems.append("the start after the crash did not name its report")
+        if run == "after" and said:
+            problems.append("the report was named again at the start after (noticed.dat)")
+        problems += [f"{run} start, unexpected: " + n for n in ours_noisy(log)
+                     if "LuWii stopped working" not in n]
+        problems += exit_problems(log, "--frames 30 done")
+        if run == "next":
+            rec = open(os.path.join(base, "crash", "noticed.dat"), "rb").read() \
+                if os.path.isfile(os.path.join(base, "crash", "noticed.dat")) else b""
+            if rec.rstrip(b"\0") != b"1":
+                problems.append(f"noticed.dat holds {rec!r}, expected 1")
+    if os.path.exists(os.path.join(base, "crash", "2.txt")):
+        problems.append("a run without a crash wrote luwii/crash/2.txt")
+    return problems or (f"the planted write reported (crash.c:{line}, called by play_game), "
+                        "back to the loader; the next start named the report, the one "
+                        "after did not")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--dol", required=True, help="build/wii/luwii.dol")
@@ -2531,6 +2626,7 @@ def main():
              ("slow-frame", run_slow_frame), ("slow-card", run_slow_card),
              ("battery", run_battery), ("pad-dropout", run_pad_dropout),
              ("overlay", run_overlay), ("null-read", run_null_read),
+             ("crash", run_crash),
              ("big-set", run_big_set), ("big-set-inline", run_big_set_inline),
              ("slow-set", run_slow_set), ("game-list", run_game_list),
              ("zip-game", run_zip_game), ("consoles", run_consoles),

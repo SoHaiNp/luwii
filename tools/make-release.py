@@ -23,7 +23,15 @@ the same Python and zlib. (The source archive inside is not reproducible
 itself: it is made by tar and gzip at build time.)
 
     tools/make-release.py --app build/wii/apps/luwii --version 0.1.0 \
-        --out build/release/luwii-0.1.0-wii.zip [--release]
+        --out build/release/luwii-0.1.0-wii.zip [--release] \
+        [--elf build/wii/luwii.elf --elf-out build/release/luwii-0.1.0-wii-elf.zip]
+
+With --elf, a second zip holds the program with its symbols (luwii.elf),
+the app's licenses/ and a README.txt: what tools/symbolize.py needs to turn
+a player's crash report (#39) into functions and lines. It is the same
+program as boot.dol, so it goes out with its licenses; its source is
+luwii-source.tar.gz in the first zip, offered in the same place (the
+release).
 
 Exit status: 0 written, 1 a check failed (named on stderr), 2 bad usage.
 Python standard library only.
@@ -119,6 +127,41 @@ def write_zip(out, app):
     os.replace(tmp, out)
 
 
+ELF_README = """This is the LuWii {version} program of luwii-{version}-wii.zip
+(apps/luwii/boot.dol) as built, with its symbols: luwii.elf.
+
+It turns a crash report (luwii/crash/<n>.txt on the SD card) into functions
+and lines, with tools/symbolize.py from the source:
+
+    tools/symbolize.py <report> luwii.elf
+
+Its licenses are in licenses/; its source is apps/luwii/luwii-source.tar.gz
+in luwii-{version}-wii.zip, on the same release page.
+"""
+
+
+def write_elf_zip(out, elf, app, version):
+    epoch = int(os.environ.get("SOURCE_DATE_EPOCH") or "315532800")
+    stamp = time.gmtime(max(epoch, 315532800))[:6]
+    names = [("luwii.elf", elf), ("README.txt", None)]
+    lic = os.path.join(app, "licenses")
+    names += [("licenses/" + f, os.path.join(lic, f)) for f in sorted(os.listdir(lic))]
+    os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
+    tmp = out + ".tmp"
+    with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
+        for name, path in sorted(names):
+            info = zipfile.ZipInfo(name, stamp)
+            info.create_system = 3
+            info.external_attr = 0o100644 << 16
+            if path is None:
+                data = ELF_README.format(version=version).encode()
+            else:
+                with open(path, "rb") as f:
+                    data = f.read()
+            z.writestr(info, data, zipfile.ZIP_DEFLATED, 9)
+    os.replace(tmp, out)
+
+
 def main(argv):
     ap = argparse.ArgumentParser(description="Make LuWii's release zip for the Wii.")
     ap.add_argument("--app", required=True, help="the built app folder (build/wii/apps/luwii)")
@@ -129,16 +172,31 @@ def main(argv):
     ap.add_argument("--require", action="append", default=[], metavar="FILE",
                     help="another file the app must hold, e.g. licenses/FCEUmm-GPL-2.0.txt "
                     "(once per file: the Makefile gives each core's license)")
+    ap.add_argument("--elf", help="the program with its symbols (build/wii/luwii.elf)")
+    ap.add_argument("--elf-out", help="with --elf: the second zip to write")
     args = ap.parse_args(argv)
+    if bool(args.elf) != bool(args.elf_out):
+        print("make-release: --elf and --elf-out go together", file=sys.stderr)
+        return 2
     if not os.path.isdir(args.app):
         print("make-release: %s: no such folder (run `make wii`)" % args.app, file=sys.stderr)
         return 1
     problems = check(args.app, args.version, args.release, args.require)
+    if args.elf:
+        try:
+            with open(args.elf, "rb") as f:
+                if f.read(4) != b"\x7fELF":
+                    problems.append("%s is not an ELF file" % args.elf)
+        except OSError as e:
+            problems.append("%s: %s" % (args.elf, e.strerror))
     for p in problems:
         print("make-release: " + p, file=sys.stderr)
     if problems:
         return 1
     write_zip(args.out, args.app)
+    if args.elf:
+        write_elf_zip(args.elf_out, args.elf, args.app, args.version)
+        print("make-release: %s: %d bytes" % (args.elf_out, os.path.getsize(args.elf_out)))
     with zipfile.ZipFile(args.out) as z:
         n = len([i for i in z.infolist() if not i.is_dir()])
     print("make-release: %s: %d files, %d bytes" % (args.out, n, os.path.getsize(args.out)))

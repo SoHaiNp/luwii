@@ -49,7 +49,14 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: luwii-sd-card-zip
-          path: build/release/*.zip
+          path: build/release/*-wii.zip
+          if-no-files-found: error
+      # The program with its symbols (#39): tools/symbolize.py turns a crash
+      # report of this build into functions and lines.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: luwii-wii-elf
+          path: build/release/*-wii-elf.zip
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:

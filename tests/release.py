@@ -126,6 +126,35 @@ def main():
         p = run(app, out, *extra)
         check(p.returncode == 1 and expected in p.stderr and not os.path.exists(out),
               "%s stops it, saying '%s' (exit %d: %s)" % (what, expected, p.returncode, p.stderr.strip()))
+    # The program with its symbols, in a second zip (--elf, #39).
+    make_app(app)
+    elf = os.path.join(opts.out, "luwii.elf")
+    with open(elf, "wb") as f:
+        f.write(b"\x7fELF" + b"\0" * 60)
+    out, elf_out = os.path.join(opts.out, "elf-main.zip"), os.path.join(opts.out, "elf.zip")
+    p = run(app, out, "--elf", elf, "--elf-out", elf_out)
+    check(p.returncode == 0, "--elf writes both zips (%s)" % p.stderr.strip())
+    if p.returncode == 0:
+        with zipfile.ZipFile(elf_out) as z:
+            names = sorted(z.namelist())
+            check(names == ["README.txt", "licenses/LuWii-MIT.txt", "licenses/SOURCE.txt",
+                            "luwii.elf"],
+                  "the -elf zip holds luwii.elf, its licenses and a README: %r" % names)
+            check(z.read("luwii.elf") == open(elf, "rb").read(), "luwii.elf is copied as it is")
+            check(("luwii-%s-wii.zip" % VERSION).encode() in z.read("README.txt"),
+                  "the README names the release zip with the source")
+    with open(elf, "wb") as f:
+        f.write(b"not an elf")
+    for path in (out, elf_out):
+        if os.path.exists(path):
+            os.remove(path)
+    p = run(app, out, "--elf", elf, "--elf-out", elf_out)
+    check(p.returncode == 1 and "is not an ELF file" in p.stderr and not os.path.exists(out)
+          and not os.path.exists(elf_out),
+          "a file that is no ELF stops both zips (exit %d: %s)" % (p.returncode, p.stderr.strip()))
+    p = run(app, out, "--elf", elf)
+    check(p.returncode == 2, "--elf without --elf-out is refused (exit %d)" % p.returncode)
+
     # A core's license the Makefile requires (--require, #115).
     make_app(app)
     out = os.path.join(opts.out, "bad.zip")

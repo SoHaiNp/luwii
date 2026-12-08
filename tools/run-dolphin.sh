@@ -5,6 +5,9 @@
 # Usage: tools/run-dolphin.sh <app.dol> [seconds]
 #   LUWII_DOLPHIN_PROFILE  profile directory (default: inside the Flatpak's ~/.var/app,
 #                        the only place the Dolphin Flatpak can write to)
+#   LUWII_DOLPHIN_MMU      if 1, Dolphin emulates the MMU: a bad memory access
+#                        raises the CPU's exception (DSI), as on a Wii, instead
+#                        of a warning in the log (the crash report's test, #39)
 #   LUWII_GDB_PORT         if set, Dolphin waits for gdb on this port. Also switches the
 #                        CPU to the interpreter and enables debug mode: with the JIT,
 #                        Dolphin ignores breakpoints. Connect with:
@@ -18,6 +21,7 @@ SECS=${2:-60}
 APP=org.DolphinEmu.dolphin-emu
 PROFILE=${LUWII_DOLPHIN_PROFILE:-$HOME/.var/app/$APP/data/luwii-dev}
 USERDIR=$PROFILE/user
+if [ "${LUWII_DOLPHIN_MMU:-}" = 1 ]; then MMU=True; else MMU=False; fi
 if [ -n "${LUWII_GDB_PORT:-}" ]; then CPUCORE=0; DEBUGMODE=True; else CPUCORE=1; DEBUGMODE=False; fi
 mkdir -p "$USERDIR/Config" "$USERDIR/Logs" "$PROFILE/sd" "$PROFILE/bin"
 
@@ -30,6 +34,7 @@ WiiSDCard = True
 WiiSDCardAllowWrites = True
 WiiSDCardEnableFolderSync = True
 CPUCore = $CPUCORE
+MMU = $MMU
 [General]
 WiiSDCardSyncFolder = $PROFILE/sd/
 GDBPort = ${LUWII_GDB_PORT:--1}

@@ -289,6 +289,7 @@ static bool log_writer_start(void)
 		LW_LOGW(MOD, "the log writer could not start: the game will wait for the card");
 		return false;
 	}
+	lw_wii_crash_thread(log_writer, "log writer");
 	return true;
 }
 
@@ -765,7 +766,7 @@ static bool battery_close(void)
 	return true;
 }
 
-/* Apart from usage_text and usage_tests, each kept under the 4095
+/* Apart from usage_text, usage_tests and usage_screens, each kept under the 4095
  * characters C99 promises for a string: logged after them. */
 static const char usage_bench[] =
 	"for measuring:\n"
@@ -817,6 +818,9 @@ static const char usage_tests[] =
 	"                      every MS ms (at least 1000) instead of 5 minutes\n"
 	"  --test-pad-disconnect  with --frames: the Wii closes Wii Remote 1's\n"
 	"                      link, once (logged with its reason)\n"
+	"  --test-crash        with --frames: frame 60 writes to address 0: a crash,\n"
+	"                      its report in luwii/crash/ and its screen (#39; in\n"
+	"                      Dolphin, with its MMU on), then back to the loader\n"
 	"  --test-null-read    with --frames: frame 60 reads address 0, for the\n"
 	"                      Dolphin test's check of invalid accesses (on a real\n"
 	"                      Wii, a crash)\n"
@@ -824,7 +828,10 @@ static const char usage_tests[] =
 	"                      takes MS ms longer (a busy wait on its thread: the game\n"
 	"                      must not wait)\n"
 	"  --test-set-inline   with --frames: the achievement set is built on the\n"
-	"                      game's thread (the negative control of the above)\n"
+	"                      game's thread (the negative control of the above)\n";
+
+static const char usage_screens[] =
+	"for tests of the screens:\n"
 	"  --test-consoles KEYS  with --frames and no ROM: the consoles screen, with\n"
 	"                      these buttons pressed in turn (as --test-list; scripts\n"
 	"                      separated by |, one each time it shows); needed with\n"
@@ -871,7 +878,7 @@ struct session {
 	 * the list it was picked in, #115), else every core's. */
 	const char *extensions;
 	struct lw_settings settings; /* settings.cfg */
-	bool wait, use_ra, ra_tried, ra_on, power_cut, null_read, overlay;
+	bool wait, use_ra, ra_tried, ra_on, power_cut, null_read, crash_test, overlay;
 	struct lw_health *health_screen, *health_log;
 };
 
@@ -1066,6 +1073,7 @@ static enum played play_game(struct session *ss, const char *rom)
 		lw_wii_list_remember(ss->base);
 	lw_frontend_av_info(&av);
 	lw_frontend_core_info(&info);
+	lw_wii_crash_set_core(info.id);
 	LW_LOGI(MOD, "%s %s: %s, %ux%u, %.4f fps, %.0f Hz", info.name, info.version, rom,
 	        av.base_width, av.base_height, av.fps, av.sample_rate);
 	/* The game's core's folders (#109, #115). */
@@ -1127,6 +1135,8 @@ static enum played play_game(struct session *ss, const char *rom)
 			lw_frontend_run_frame();
 			if (ss->slow_ms && frame + 1 == SLOW_FRAME)
 				usleep((useconds_t)(ss->slow_ms * 1000));
+			if (ss->crash_test && frame + 1 == SLOW_FRAME)
+				lw_wii_crash_test();
 			if (ss->null_read && frame + 1 == SLOW_FRAME) {
 				/* Through a volatile address: the compiler may not turn a
 				 * literal null read into a trap of its own. */
@@ -1344,6 +1354,7 @@ out:
 	}
 	closing_step("the game");
 	lw_frontend_unload();
+	lw_wii_crash_set_core(NULL);
 	lw_wii_video_end_game();
 	free(data);
 	ss->data = NULL;
@@ -1601,6 +1612,7 @@ int main(int argc, char **argv)
 	const char *bench_keys_spec = NULL;
 	bool core_debug = false, wait = true, use_ra = true, from_list;
 	bool power_cut = false, stall = false, needs_frames = false, null_read = false;
+	bool crash_test = false;
 	unsigned long slow_ms = 0, net_fails = 0, retry_ms = 0;
 	char *args_text;
 	int status = 1;
@@ -1681,6 +1693,10 @@ int main(int argc, char **argv)
 			continue;
 		} else if (strcmp(arg, "--overlay") == 0) {
 			overlay = true;
+			continue;
+		} else if (strcmp(arg, "--test-crash") == 0) {
+			crash_test = true;
+			needs_frames = true;
 			continue;
 		} else if (strcmp(arg, "--test-null-read") == 0) {
 			null_read = true;
@@ -1849,6 +1865,7 @@ int main(int argc, char **argv)
 			LW_LOGE(MOD, "unknown argument %s", arg);
 			LW_LOGI(MOD, "%s", usage_text);
 			LW_LOGI(MOD, "%s", usage_tests);
+			LW_LOGI(MOD, "%s", usage_screens);
 			LW_LOGI(MOD, "%s", usage_bench);
 			show_error(wait, "Unknown argument (see the log).");
 			goto out_log;
@@ -1891,6 +1908,9 @@ int main(int argc, char **argv)
 	/* After the levels (log.h: set before a second thread starts); until
 	 * now, this thread wrote the lines itself. */
 	log_writer_start();
+	/* From here, a crash leaves a report (#39); before, libogc's red
+	 * screen. */
+	lw_wii_crash_install(base, max_frames || bench_frames);
 	snprintf(system_dir, sizeof system_dir, "%s/system", base);
 	snprintf(old_save_dir, sizeof old_save_dir, "%s/saves", base);
 	/* Each core's own folder in it (save_dir_per_core): made for every
@@ -1964,6 +1984,7 @@ int main(int argc, char **argv)
 	ss.use_ra = use_ra;
 	ss.power_cut = power_cut;
 	ss.null_read = null_read;
+	ss.crash_test = crash_test;
 	ss.overlay = overlay;
 	ss.health_screen = &health_screen;
 	ss.health_log = &health_log;

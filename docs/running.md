@@ -165,6 +165,16 @@ It starts on with `--overlay`, and is turned on or off in game by holding L + R 
   - on the consoles screen and in the game list, lines are synced at the next game or at exit;
   - the log also goes to the debug output (Dolphin's OSREPORT, a USB Gecko).
 
+**When it crashes** (#39). A fault the CPU cannot go on from (a bad memory access, a jump to a bad address, an invalid instruction) shows LuWii's own screen instead of libogc's red one: LuWii had to stop, the report's name on the SD card, `luwii/crash/<n>.txt` (numbered on from the highest there), and four small lines (what happened and where, the memory address and the thread, the stack's return addresses, the version, build and core), enough from a picture of the TV if the card failed too. The report holds the registers, the stack's return addresses, the version, the commit (`build:`) and the log's last 64 lines; never stack memory, a password or a token. RESET on the Wii, HOME on a Wii Remote or a Classic, or Start + Z on a GameCube controller go back to the loader once the report is written (or after 10 s without it: the screen then says it could not be saved); the console's power button turns the Wii off. A fault with the CPU's interrupts off (in an interrupt handler) cannot write the card nor read the Wii Remote: the screen says the report was not saved and only RESET leaves. A crash in the first moments, before the arguments are read, shows libogc's red screen, as before. The next start logs a warning naming a report it has not seen (`luwii/crash/noticed.dat` keeps the last number seen). To read the addresses:
+
+```sh
+tools/symbolize.py <the report> build/wii/luwii.elf    # the .elf of the report's build
+```
+
+It refuses an `.elf` of another build (`--force` to guess anyway). For a release, the `.elf` is in `luwii-<version>-wii-elf.zip` on the Release; for any CI build, in its `luwii-wii-elf` artifact. It needs `powerpc-eabi-addr2line`: from `$DEVKITPPC`, from `tools/setup-ide.sh`'s copy, or through Docker.
+
+The PC programs write the same report to stderr on SIGSEGV, SIGBUS, SIGFPE, SIGILL or SIGABRT, then end by that signal; `tools/symbolize.py <stderr saved to a file> build/linux/luwii-headless` reads it (the program not rebuilt since). Built with `make SANITIZE=1`, the sanitizers report instead.
+
 **Folders.** `luwii/system/` is the core's BIOS folder. `luwii/cache/` holds files the programs rebuild on their own (`zips.txt`, above): deleting it loses nothing (and makes the list read every zip again, the cure if a zip was replaced by one with the same name, size and time). Battery saves go in a folder per console and core, `luwii/saves/<console>/<core>/` (`gb/gambatte`, `nes/fceumm`; #109): games of two consoles with the same name never share a save, nor two cores of one console, whose files may differ. v0.1.0 kept every save in `luwii/saves/`: the Game Boy program moves a game's `.srm` and `.rtc` from there to `saves/gb/gambatte/` when the game starts, with its `.tmp` if a write was cut short, unless that folder has one of the same kind (then the old one stays where it is). If a move fails, the moves already made are undone and the game reads its saves from `luwii/saves/` that time; if some of them are in the new folder already, it reads them there and the rest stays in `luwii/saves/` (logged). Each move is logged. The other programs never take a save from `luwii/saves/`. The PC programs are unchanged: saves next to the ROM, or in `--save-dir`.
 
 **The picture** keeps the shape the core gives (#106), centred, in the console's own video mode (480i, 480p or PAL, from the Wii's settings). Its height is a whole multiple of the game's; its width follows the core's aspect ratio on the Wii's pixels, which are not square: the Wii sends 858 pixels a line (13.5 MHz in 480i, 27 MHz in 480p), 10/11 as wide as tall on a 4:3 TV. So the Game Boy is 528x432 on 640x480 (3.3 Wii pixels per Game Boy pixel) and the NES at 8:7 640x448 (its real shape needs 644: cut to 640, 0.6% narrower). The log's `picture:` line gives the numbers. Where the width is not a whole multiple, each column is the nearest game pixel's; `--test-scaler linear` or `sharp` draws it with a horizontal filter instead. Nearest is the default, chosen on a real CRT over AV, where the three are hard to tell apart (#106); the filters wait for the settings screen (#36).
@@ -180,15 +190,15 @@ It starts on with `--overlay`, and is turned on or off in game by holding L + R 
 **`make release`** (in the build container; from the host, `tools/build.sh . release`):
 - builds the Wii program and runs the license check;
 - checks the app: every file there and nothing else, `meta.xml`'s version the program's, the icon a 128x48 PNG, a commit in `SOURCE.txt`;
-- writes `build/release/luwii-<version>-wii.zip`;
+- writes `build/release/luwii-<version>-wii.zip`, and `luwii-<version>-wii-elf.zip`: the program with its symbols (`luwii.elf`) and its licenses, for crash reports (#39);
 - with `RELEASE=1`, it also requires a clean checkout.
 
 **What the app carries.** `build/wii/apps/luwii/` also holds `licenses/` and `luwii-source.tar.gz` (the exact source, about 3 MB: every core's sources, as one checkout builds them all). The program is GPL-2.0 (Gambatte), and whoever passes it on passes on the whole folder. It holds every core (#115), so `licenses/` holds every core's texts. A test build of other cores (`make wii CORES=fceumm`: `build/wii/apps/luwii-fceumm/`) carries the same, its `licenses/README.txt` saying which cores it holds.
 
-**CI** uploads the app as the `luwii-wii` artifact and the SD card zip as `luwii-sd-card-zip`, on every pull request and every push to `main`.
+**CI** uploads the app as the `luwii-wii` artifact, the SD card zip as `luwii-sd-card-zip` and the `-elf.zip` as `luwii-wii-elf`, on every pull request and every push to `main` (GitHub keeps artifacts 90 days).
 
 **Publishing:**
 1. Date the version's section in `CHANGELOG.md`.
 2. Push a `v<version>` tag that matches `src/core/version.h`.
-3. `.github/workflows/release.yml` builds the zip into a **draft** GitHub Release, with the notes from that CHANGELOG section. It fails if the tag and the version differ, or if the section has no date.
+3. `.github/workflows/release.yml` builds the zip into a **draft** GitHub Release, with the `-elf.zip` and the notes from that CHANGELOG section. It fails if the tag and the version differ, or if the section has no date.
 4. The maintainer tests that zip on a Wii, publishes the Release, and updates the [Wiki](https://github.com/SoHaiNp/luwii/wiki) for the new version.

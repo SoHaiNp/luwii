@@ -176,6 +176,16 @@ bool lw_wii_video_init(void)
 	return true;
 }
 
+struct _gx_rmodeobj *lw_wii_video_mode(void)
+{
+	return rmode;
+}
+
+void *lw_wii_video_xfb(void)
+{
+	return rmode ? xfb[0] : NULL;
+}
+
 double lw_wii_video_refresh_hz(void)
 {
 	return is_pal50() ? 50.0 : 60.0 / 1.001;

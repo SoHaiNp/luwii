@@ -31,6 +31,7 @@
 #include "core/osd.h"
 #include "core/picture.h"
 #include "platform/common/cli.h"
+#include "platform/common/crash_posix.h"
 #include "platform/common/ra_account.h"
 #include "libretro/libretro.h"
 
@@ -389,6 +390,7 @@ int main(int argc, char **argv)
 	SDL_SetMainReady();
 	t0 = SDL_GetPerformanceCounter();
 	lw_log_init(clock_ms, log_to_stderr, NULL);
+	lw_crash_posix_install();
 	memset(&config, 0, sizeof config);
 	memset(&video, 0, sizeof video);
 	memset(&ra, 0, sizeof ra);
@@ -540,6 +542,7 @@ int main(int argc, char **argv)
 
 	lw_frontend_av_info(&av);
 	lw_frontend_core_info(&info);
+	lw_crash_posix_set_core(info.id);
 	snprintf(title, sizeof title, "LuWii - %s (%s)", base_name(rom), info.name);
 	if (!open_video(&video, title, &av, scale, fullscreen))
 		goto out;

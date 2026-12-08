@@ -38,6 +38,7 @@ Python scripts use the standard library only. Output goes to `build/test-output/
 | `test_extensions` | the core's extensions: which files are games (`.zip` always, hidden files never) and the "No game found" message's list, cut short safely |
 | `test_dropout`, `test_missed`, `test_health` | controller dropouts, missed refreshes and the health numbers |
 | `test_game_list` | the game list (below) |
+| `test_crash` | the crash report and screen (#39): every field of the report, the registers four to a line, the log's recent lines in order, empty fields left out, a PC's 16 digits and load address, the text cut to its buffer but always ended, registers past the room dropped; the screen's technical lines (what and where, the address and thread, the stack as far as it fits, the version, build and core), each within 70 characters, and the screens against `tests/osd/crash-saved-640x480.ppm`, `crash-not-saved-640x480.ppm` (no HOME: the exception's own screen) and `crash-saving-640x480.ppm`, the preview approved for #39. Negative control: one changed character must be caught |
 | `test_console_list` | the consoles screen (#115): each console's message when it has no games (too many extensions to name: none cut), at most `LW_CONSOLE_LIST_MAX`, where it starts (the last console used if it has games, else the first that has), the pick only after an A held from before is released, moving with left, right, up and down and stopping at the ends, a console with no games refused with its message and the message gone at the next move, the screens it fits, and the drawn screen against `tests/osd/consoles-640x480.ppm` (the Dolphin case's) and `consoles-no-games-640x480.ppm`: the selected card filled gold, the others outlined in gold or, with no games, dim; twice the size on 1280x960, three cards inside the margins. Negative control: one changed pixel must be caught |
 | `test_http`, `test_http_client` | URLs, request text, the response parser fed in pieces of every size, redaction; the client and queue over a scripted fake socket layer: no read above 48 KB, "try again" retried, the idle timeout, answers in order, secrets kept out of the log |
 | `test_log`, `test_log_rotate` | log levels and module rules, the recent-lines buffer; the Wii's log rotation |
@@ -149,6 +150,15 @@ The SDL2 program is checked for where it saves: next to the ROM, or in `--save-d
 
 **In Dolphin** (`tests/nes.py --dol`, `make test-dolphin`): the Wii program runs the ROM twice from the virtual SD card, then the same ROM in a zip. The framebuffer's picture against the reference, the count 1, 2, 3 in `luwii/saves/nes/fceumm/` (the zip shares the loose game's save; #109) while saves of the same name in `luwii/saves/`, where v0.1.0 kept the Game Boy's, and in `luwii/saves/gb/gambatte/` stay untouched, the same last frame each time, and every run ending by itself.
 
+### The crash test
+
+`tests/crash.py` (#39) runs the headless runner with `--test-crash 10`, a write to address 0 after frame 10 of dmg-acid2 (or of a NES program of our own when the program has no Gambatte):
+
+- the runner ends by SIGSEGV, and its stderr holds the report: the version, the GNU build id, the platform, the core, the signal, address 0, the pc, the load address, the stack, the registers, the log's last lines (the game loaded);
+- `tools/symbolize.py` with the runner names the planted line of `crash_posix.c` (found by its comment) and `main` as its caller.
+
+Negative controls: without `--test-crash`, no report and status 0; `symbolize.py` refuses the SDL2 program (another build) and a file that is no report. With `make SANITIZE=1 test` no handler of ours is installed: the sanitizers' own report must show (UBSan's null store), not ours. It needs `addr2line` (binutils).
+
 ### The license script's test
 
 `tests/check_licenses.py` checks `tools/check-licenses.py` (below) on a made-up map and tree: 91 checks (90 as root, where the unreadable-file case is skipped). Among the cases that must fail:
@@ -172,6 +182,8 @@ Among those that must pass: a GPL-3.0 file in the core that is not linked, a map
   - a `meta.xml` whose version is not the program's;
   - a `SOURCE.txt` that names no commit;
   - with `--release`, uncommitted changes (without it, such a build is still zipped).
+
+With `--elf` it writes a second zip, `luwii.elf` with the app's licenses and a README naming the release zip that holds its source; a file that is not an ELF stops both zips, and `--elf` alone is refused.
 
 It also checks `tools/release-notes.py`: only its version's section, never one still marked unreleased or missing, trailing link definitions dropped, the install line printed. And the real `meta.xml` and `CHANGELOG.md` must carry the program's version, and `icon.png` must be a 128x48 PNG.
 
@@ -208,7 +220,7 @@ A failure names the file, the license and the text found; `-v` lists every file 
 
 ## The Dolphin test
 
-`make test-dolphin` builds the Wii program (through Docker), then runs `tests/dolphin.py` and the HTTP test's Wii variant. It is local only: it needs the Dolphin Flatpak and takes several minutes (23 cases, about 33 Dolphin runs). `--only a,b` runs some cases.
+`make test-dolphin` builds the Wii program (through Docker), then runs `tests/dolphin.py` and the HTTP test's Wii variant. It is local only: it needs the Dolphin Flatpak and takes several minutes (25 cases, about 36 Dolphin runs). `--only a,b` runs some cases.
 
 Dolphin runs with a profile and a virtual SD card of its own (`~/.var/app/org.DolphinEmu.dolphin-emu/data/luwii-test`, emptied for each case), so the development profile is never touched.
 
@@ -229,6 +241,7 @@ Dolphin runs with a profile and a virtual SD card of its own (`~/.var/app/org.Do
 | `pad-dropout` (#75) | a controller dropout and a disconnect with its reason, logged; no dropouts in the normal runs |
 | `overlay` (#13) | `--overlay`: the health panel at the top left, and the health lines in the log |
 | `null-read` | positive control of the memory-access check: `--test-null-read` must be caught |
+| `crash` (#39) | Dolphin's MMU on (`LUWII_DOLPHIN_MMU=1`: a bad access raises the CPU's exception, as on a Wii, instead of a warning): `--test-crash` writes to address 0 at frame 60 of dmg-acid2; `luwii/crash/1.txt` holds the version, this build's commit, the core, a DSI at address 0 in the main thread, the pc, LR and DSISR, the stack and the log's last lines; `tools/symbolize.py` with `build/wii/luwii.elf` names the planted line of `crash.c` and `play_game` among its callers; the program goes back to the loader by itself (no one watching: `--frames`), with no `exit:` line. The next start logs a warning naming the report and writes `noticed.dat`; the one after says nothing (negative control), and neither writes a report |
 | `big-set` (#87) | a big achievement set built on the loader thread: no refresh missed, both unlocks sent |
 | `big-set-inline` | negative control: the same set built on the game's thread (`--test-set-inline`) must miss refreshes |
 | `slow-set` | `--test-slow-set`: no refresh missed, the exit waits for the loader |
