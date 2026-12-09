@@ -4,11 +4,11 @@
 
 A homebrew emulation hub for the Nintendo Wii with [RetroAchievements](https://retroachievements.org) support, built **without RetroArch**: our own frontend, libretro cores linked statically, and [`rcheevos`](https://github.com/RetroAchievements/rcheevos) for achievements.
 
-> **Status: 0.1.0, the first release.** Game Boy and Game Boy Color games play on a real Wii (tested on a CRT over AV, with a Wii Remote and a Classic Controller), with battery saves, the cartridge clock and RetroAchievements (casual only). The same frontend also runs on Linux (SDL2) and in Dolphin, where the tests run. See [CHANGELOG.md](CHANGELOG.md) for what is in each release.
+> **Status: 0.2.0.** Game Boy, Game Boy Color and NES games play on a real Wii (tested on a CRT over AV, with a Wii Remote and a Classic Controller), with battery saves, save states, the Game Boy cartridge clock and RetroAchievements (casual only). The same frontend also runs on Linux (SDL2) and in Dolphin, where the tests run. See [CHANGELOG.md](CHANGELOG.md) for what is in each release.
 
 ## Install on a Wii
 
-You need a Wii with the [Homebrew Channel](https://wiibrew.org/wiki/Homebrew_Channel), an SD card (or a USB drive) and your own Game Boy games. LuWii comes with no games.
+You need a Wii with the [Homebrew Channel](https://wiibrew.org/wiki/Homebrew_Channel), an SD card (or a USB drive) and your own Game Boy or NES games. LuWii comes with no games.
 
 1. Download `luwii-<version>-wii.zip` from the [latest release](https://github.com/SoHaiNp/luwii/releases/latest).
 2. Unpack it on your computer. Inside are two folders:
@@ -17,10 +17,10 @@ You need a Wii with the [Homebrew Channel](https://wiibrew.org/wiki/Homebrew_Cha
 3. Copy both folders to the **root** of the SD card, next to the card's own `apps/` if it has one.
    - **Merge, never replace.** If the card already has `apps/`, the copy must add `luwii/` to it. Windows merges folders by itself. On a Mac, Finder's **Replace** deletes the card's `apps/` with every other app in it: hold **Option** while dragging and choose **Merge**.
    - **The folders must be at the root.** Windows' "Extract All" puts them in a `luwii-<version>-wii` folder: copy what is inside it, not the folder. The Homebrew Channel only looks in `apps/` at the root.
-4. Put your games in `luwii/roms/`: `.gb`, `.gbc` or `.dmg` files, or a `.zip` with one inside.
+4. Put your games in `luwii/roms/`: `.gb`, `.gbc`, `.dmg`, `.nes`, `.unf` or `.unif` files, or a `.zip` with one inside. Famicom Disk System games (`.fds`) also need the BIOS, `disksys.rom`, in a `luwii/system/` folder.
 5. Put the card in the Wii, open the Homebrew Channel and start **LuWii**.
 
-**To update,** copy only `apps/luwii/` from the new zip over the card's `apps/luwii/`. **Never copy the zip's `luwii/` folder onto the card again:** with Replace, it would delete your games, saves and login.
+**To update,** copy only `apps/luwii/` from the new zip over the card's `apps/luwii/`. **Never copy the zip's `luwii/` folder onto the card again:** with Replace, it would delete your games, saves and login. From 0.1.0, back up `luwii/saves/` first: each Game Boy save moves to `luwii/saves/gb/gambatte/` by itself, the first time its game starts.
 
 The [Wiki](https://github.com/SoHaiNp/luwii/wiki/Installing) has the full guide, with the controls and the RetroAchievements login.
 
@@ -31,7 +31,7 @@ The [Wiki](https://github.com/SoHaiNp/luwii/wiki/Installing) has the full guide,
 **Playing** — the [Wiki](https://github.com/SoHaiNp/luwii/wiki), for the latest release:
 
 - [Installing and updating](https://github.com/SoHaiNp/luwii/wiki/Installing)
-- [Controls](https://github.com/SoHaiNp/luwii/wiki/Controls): the game list, the HOME menu, the health overlay
+- [Controls](https://github.com/SoHaiNp/luwii/wiki/Controls): the consoles and the game list, the HOME menu and save states, the health overlay
 - [RetroAchievements](https://github.com/SoHaiNp/luwii/wiki/RetroAchievements): logging in on the Wii, and what to know first
 - [Files on the card](https://github.com/SoHaiNp/luwii/wiki/Files-on-the-card)
 - [Problems and logs](https://github.com/SoHaiNp/luwii/wiki/Problems-and-logs): how to report one

@@ -2,13 +2,13 @@
 <app version="1">
   <name>LuWii</name>
   <coder>LuWii contributors</coder>
-  <version>0.1.0</version>
+  <version>0.2.0</version>
   <short_description>Retro games with RetroAchievements</short_description>
   <long_description>A retro games hub for the Wii, with RetroAchievements.
 
 This version plays Game Boy, Game Boy Color and NES games from luwii/roms on the SD card or a USB drive (.gb, .gbc, .dmg, .nes, .unf, .unif, or inside a .zip; Famicom Disk System .fds games need the BIOS in luwii/system), with battery saves and the Game Boy cartridge clock.
 
-HOME opens a menu in game: Resume, Achievements, Reset, Quit game back to the list. Achievements: log in to RetroAchievements there with the on-screen keyboard (casual only; the password is sent once over plain HTTP, so use a password you use nowhere else).
+LuWii opens on a screen of consoles; A picks one, then a game. HOME opens a menu in game: Resume, Save state, Load state, Achievements, Reset, Quit game back to the list. Achievements: log in to RetroAchievements there with the on-screen keyboard (casual only; the password is sent once over plain HTTP, so use a password you use nowhere else).
 
 Source, install guide and licenses: https://github.com/SoHaiNp/luwii</long_description>
 </app>

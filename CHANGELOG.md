@@ -2,7 +2,9 @@
 
 Every release of LuWii, newest first. Version numbers follow [Semantic Versioning](https://semver.org); while the version is 0.x, any release may change how things work. The format follows [Keep a Changelog](https://keepachangelog.com).
 
-## [Unreleased]
+## [0.2.0] - unreleased
+
+**The NES joins the Game Boy**, in one program: a screen of consoles, then a game. Also save states, the picture at each console's shape, and LuWii's own screen when it stops working. Tested on a real Wii (CRT over AV, Wii Remote and Classic Controller) and in Dolphin.
 
 ### For players
 
@@ -14,6 +16,15 @@ Every release of LuWii, newest first. Version numbers follow [Semantic Versionin
 - **Save states** (#103), in the HOME menu: **Save state** and **Load state**, 10 slots per game (left and right change the slot), each with a picture of its moment and the date it was saved. They are RetroArch's files (`luwii/states/<console>/<core>/<game>.state1` to `.state10`, and a `.png` each), with the achievements' progress inside, so a state moves between LuWii and RetroArch with the same core. Loading a state also brings back the game's save of that moment, as in RetroArch.
 - A `.zip` with no game inside now says "There is no game for this emulator in the zip file." (it named the Game Boy; #101).
 - **When LuWii stops working, it says so** (#39): instead of a red screen of numbers, a screen in LuWii's look says that it had to stop, that a report was saved on the SD card (`luwii/crash/1.txt`, then `2.txt`...) and how to send it; RESET on the Wii, or HOME, goes back to the Homebrew Channel. If the report could not be saved, the screen asks for a picture of it instead. The report holds what happened and where, and the log's last lines: never your password or your login token, but those lines name your RetroAchievements user and the games you played, so look at it before you post it.
+
+### Known limits
+
+- **Casual only**, as in 0.1.0: LuWii is not yet approved by RetroAchievements.
+- **No encryption:** the password (once, at login) and the token travel over plain HTTP. Use a password you use nowhere else.
+- **Only `.zip` archives:** `.7z` is not read.
+- **Famicom Disk System games and the GameCube controller** have not been tried on a real Wii yet.
+- **The Wii Remote must be held sideways:** pointing it at the screen does nothing.
+- If LuWii is left while the network is stuck (a server name that never resolves), the Wii may freeze on the way back to the Homebrew Channel: hold the power button (#125, not seen so far).
 
 ### For developers
 
@@ -82,4 +93,5 @@ The first public release: **Game Boy and Game Boy Color on a Wii, with RetroAchi
 - **A license check** of everything linked into the Wii program, in CI (#54).
 - **The release zip** is made by `make release`; CI builds it from a `v*` tag into a draft GitHub Release (#82).
 
+[0.2.0]: https://github.com/SoHaiNp/luwii/releases/tag/v0.2.0
 [0.1.0]: https://github.com/SoHaiNp/luwii/releases/tag/v0.1.0

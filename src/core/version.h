@@ -2,6 +2,6 @@
 #ifndef LUWII_CORE_VERSION_H
 #define LUWII_CORE_VERSION_H
 
-#define LW_VERSION "0.1.0"
+#define LW_VERSION "0.2.0"
 
 #endif
