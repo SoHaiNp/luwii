@@ -2,7 +2,7 @@
 
 Every release of LuWii, newest first. Version numbers follow [Semantic Versioning](https://semver.org); while the version is 0.x, any release may change how things work. The format follows [Keep a Changelog](https://keepachangelog.com).
 
-## [0.2.0] - unreleased
+## [0.2.0] - 2026-12-09
 
 **The NES joins the Game Boy**, in one program: a screen of consoles, then a game. Also save states, the picture at each console's shape, and LuWii's own screen when it stops working. Tested on a real Wii (CRT over AV, Wii Remote and Classic Controller) and in Dolphin.
 
