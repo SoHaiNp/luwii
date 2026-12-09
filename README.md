@@ -17,7 +17,7 @@ You need a Wii with the [Homebrew Channel](https://wiibrew.org/wiki/Homebrew_Cha
 3. Copy both folders to the **root** of the SD card, next to the card's own `apps/` if it has one.
    - **Merge, never replace.** If the card already has `apps/`, the copy must add `luwii/` to it. Windows merges folders by itself. On a Mac, Finder's **Replace** deletes the card's `apps/` with every other app in it: hold **Option** while dragging and choose **Merge**.
    - **The folders must be at the root.** Windows' "Extract All" puts them in a `luwii-<version>-wii` folder: copy what is inside it, not the folder. The Homebrew Channel only looks in `apps/` at the root.
-4. Put your games in `luwii/roms/`: `.gb`, `.gbc`, `.dmg`, `.nes`, `.unf` or `.unif` files, or a `.zip` with one inside. Famicom Disk System games (`.fds`) also need the BIOS, `disksys.rom`, in a `luwii/system/` folder.
+4. Put your games in `luwii/roms/`: `.gb`, `.gbc`, `.dmg`, `.nes`, `.unf` or `.unif` files, or a `.zip` with one inside. Famicom Disk System games (`.fds`) also need the BIOS, `disksys.rom`, in `luwii/system/`, and a Classic or GameCube controller to turn the disk over (not tried yet).
 5. Put the card in the Wii, open the Homebrew Channel and start **LuWii**.
 
 **To update,** copy only `apps/luwii/` from the new zip over the card's `apps/luwii/`. **Never copy the zip's `luwii/` folder onto the card again:** with Replace, it would delete your games, saves and login. From 0.1.0, back up `luwii/saves/` first: each Game Boy save moves to `luwii/saves/gb/gambatte/` by itself, the first time its game starts.
@@ -63,4 +63,4 @@ This repository contains no game ROMs, BIOS files or copyrighted game data, and 
 
 ## License
 
-Our code is released under the [MIT License](LICENSE). Third-party components keep their own licenses; see [THIRD_PARTY.md](THIRD_PARTY.md). A distributed `.dol` is covered by the license of the core linked into it (GPL-2.0 for Gambatte and for FCEUmm).
+Our code is released under the [MIT License](LICENSE). Third-party components keep their own licenses; see [THIRD_PARTY.md](THIRD_PARTY.md). A distributed `.dol` is covered by the licenses of the cores linked into it (GPL-2.0 for Gambatte and for FCEUmm).
