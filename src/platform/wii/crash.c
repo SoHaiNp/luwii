@@ -25,7 +25,8 @@
  *     this path allocates; opening the file does, in the writer, so a
  *     crash in the allocator (or with its lock held) is not saved;
  *   - RESET, HOME (Wii Remote, Classic) or Start + Z (GameCube) leaves for
- *     the loader through _exit, as the program's own end; the power button
+ *     the loader through _exit, as the program's own end, the network
+ *     closed first (the loader's stub hangs otherwise); the power button
  *     turns the Wii off. A run with no one watching (--frames) leaves by
  *     itself once the report is written.
  *
@@ -52,6 +53,7 @@
 
 #include <aesndlib.h>
 #include <gccore.h>
+#include <network.h>
 #include <ogc/lwp_watchdog.h>
 #include <ogc/machine/processor.h>
 #include <ogc/semaphore.h>
@@ -600,8 +602,14 @@ static void crash_continue(void)
 				after_shot = waited;
 				LWP_SemPost(write_now);
 			}
-			if (!after_shot || shot_done || waited - after_shot >= SHOT_WAIT_MS)
+			if (!after_shot || shot_done || waited - after_shot >= SHOT_WAIT_MS) {
+				/* As the program's own end leaves it: with IOS's
+				 * network still open, the Homebrew Channel's stub
+				 * hangs on the way back (seen on a real Wii, not in
+				 * Dolphin). Aborts a bring-up in progress first. */
+				net_deinit();
 				_exit(1);
+			}
 		}
 	}
 }
