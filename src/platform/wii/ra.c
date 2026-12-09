@@ -87,8 +87,11 @@ static bool loader_start(void *user, void (*fn)(void *arg), void *arg)
 	(void)user;
 	loader_fn = fn;
 	loader_arg = arg;
-	return LWP_CreateThread(&loader_thread, loader_entry, NULL, NULL, LOADER_STACK,
-	                        LOADER_PRIORITY | LOADER_NO_TIMESLICE) >= 0;
+	if (LWP_CreateThread(&loader_thread, loader_entry, NULL, NULL, LOADER_STACK,
+	                     LOADER_PRIORITY | LOADER_NO_TIMESLICE) < 0)
+		return false;
+	lw_wii_crash_thread(loader_thread, "achievement set");
+	return true;
 }
 
 static void loader_join(void *user)
@@ -199,6 +202,7 @@ static bool start_network(void)
 		return true;
 	if (!lw_http_wii_start(&http, &http_config))
 		return false;
+	lw_wii_crash_thread(http.thread, "network");
 	net_started = true;
 	lw_cheevos_attach_http(&http.queue);
 	return true;

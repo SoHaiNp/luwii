@@ -175,6 +175,7 @@ bool lw_wii_save_writer_start(const size_t sizes[LW_BATTERY_KINDS], bool thread)
 		LWP_MutexDestroy(lock);
 		goto fail;
 	}
+	lw_wii_crash_thread(writer, "save writer");
 	started = true;
 	return true;
 fail:

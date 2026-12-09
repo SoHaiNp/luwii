@@ -18,10 +18,16 @@
 
 /* ---- video.c ---------------------------------------------------------- */
 
+struct _gx_rmodeobj;
+
 /* The video interface (VI) in the console's preferred mode (480i, 480p or
  * PAL, as set in the Wii's settings) and two framebuffers, black. First
  * thing at boot, so that an error can be shown on screen (lw_wii_video_text). */
 bool lw_wii_video_init(void);
+/* The mode and a framebuffer of it (the one shown first), for the crash
+ * screen (crash.c); NULL before lw_wii_video_init or if it failed. */
+struct _gx_rmodeobj *lw_wii_video_mode(void);
+void *lw_wii_video_xfb(void);
 /* The display's refresh rate: 50 Hz (PAL) or 59.94 Hz (all the others). */
 double lw_wii_video_refresh_hz(void);
 /* "640x480 interlaced, NTSC" and the like, for the log. */
@@ -86,6 +92,27 @@ bool lw_wii_video_set_scaler(const char *name);
  * ends with GX_DrawDone), so the list or a game can draw again after it
  * without starting the GPU a second time. */
 void lw_wii_video_text(void);
+
+/* ---- crash.c ------------------------------------------------------------ */
+
+/* Crash reports (#39): our handler of the CPU's exceptions in place of
+ * libogc's red screen. Call once the log is open, from the main thread:
+ * logs (a warning) a report an earlier run left and nobody has seen
+ * (luwii/crash/noticed.dat), and readies luwii/crash/<n>.txt for this one.
+ * no_one_watching (--frames, --bench): after a crash, back to the loader
+ * once the report is written, without waiting for a button. */
+void lw_wii_crash_install(const char *base, bool no_one_watching);
+/* Names a thread for the report ("network"); again for a thread made
+ * anew under the same name. The installing thread is "main". */
+void lw_wii_crash_thread(uint32_t thread, const char *name);
+/* The core of the game running ("" or NULL: none); the string must last. */
+void lw_wii_crash_set_core(const char *name);
+/* --test-crash: writes to address 0 (the planted crash of the tests). */
+void lw_wii_crash_test(void);
+/* --test-crash-shot: after the report, the TV's framebuffer as the crash
+ * screen left it goes to path, as it is (YUY2), after a line
+ * "LUWII-YUY2 <width> <height>". The string must last. */
+void lw_wii_crash_set_shot(const char *path);
 
 /* ---- build_id.c (made by the Makefile) --------------------------------- */
 

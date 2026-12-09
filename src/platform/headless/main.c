@@ -27,6 +27,7 @@
 #include "core/frontend.h"
 #include "core/log.h"
 #include "platform/common/cli.h"
+#include "platform/common/crash_posix.h"
 #include "platform/common/ra_account.h"
 #include "libretro/libretro.h"
 
@@ -293,6 +294,8 @@ static void usage(FILE *out)
 	        "  --test-slow-set MS  with --achievements: building the game's set takes MS\n"
 	        "                      ms longer, and the first frame does not wait for it\n"
 	        "  --test-reset-frame N  the console's Reset (as the HOME menu's) after frame N\n"
+	        "  --test-crash N      write to address 0 after frame N: the crash report's\n"
+	        "                      test (#39; tests/crash.py)\n"
 	        "  --test-no-game-info-ext  answer neither SET_CONTENT_INFO_OVERRIDE nor\n"
 	        "                      GET_GAME_INFO_EXT (as before #107: a core that takes\n"
 	        "                      its games in memory only that way gets a path)\n"
@@ -315,7 +318,7 @@ int main(int argc, char **argv)
 	struct lw_av_info av;
 	struct frame fr;
 	unsigned long frames = 300, hash_every = 0, slow_set_ms = 0, reset_frame = 0, retry_ms = 0, i;
-	unsigned long state_save = 0, state_load = 0;
+	unsigned long state_save = 0, state_load = 0, crash_frame = 0;
 	const char *state_dir = NULL;
 	const char *rom = NULL, *dump = NULL, *log_spec = NULL, *ra_login = NULL, *ra_steps = NULL;
 	bool core_debug = false;
@@ -329,6 +332,7 @@ int main(int argc, char **argv)
 
 	clock_gettime(CLOCK_MONOTONIC, &t0);
 	lw_log_init(clock_ms, log_to_stderr, NULL);
+	lw_crash_posix_install();
 
 	memset(&config, 0, sizeof config);
 	memset(&fr, 0, sizeof fr);
@@ -365,6 +369,11 @@ int main(int argc, char **argv)
 		if (strcmp(arg, "--frames") == 0) {
 			if (!lw_cli_parse_count(val, MAX_FRAMES, &frames) || frames == 0) {
 				fprintf(stderr, "bad --frames: %s\n", val);
+				return 2;
+			}
+		} else if (strcmp(arg, "--test-crash") == 0) {
+			if (!lw_cli_parse_count(val, MAX_FRAMES, &crash_frame) || crash_frame == 0) {
+				fprintf(stderr, "bad --test-crash: %s\n", val);
 				return 2;
 			}
 		} else if (strcmp(arg, "--test-reset-frame") == 0) {
@@ -461,6 +470,12 @@ int main(int argc, char **argv)
 	    !lw_frontend_load(rom, game.archive_file, game.data, game.size))
 		goto out;
 	{
+		struct lw_core_info info;
+
+		lw_frontend_core_info(&info);
+		lw_crash_posix_set_core(info.id);
+	}
+	{
 		size_t ram_size, clock_size;
 		void *ram = lw_frontend_memory(RETRO_MEMORY_SAVE_RAM, &ram_size);
 		void *rtc = lw_frontend_memory(RETRO_MEMORY_RTC, &clock_size);
@@ -494,6 +509,8 @@ int main(int argc, char **argv)
 
 	for (i = 1; i <= frames; i++) {
 		lw_frontend_run_frame();
+		if (i == crash_frame)
+			lw_crash_posix_test();
 		lw_cheevos_do_frame();
 		lw_cheevos_poll();
 		lw_battery_tick(&battery, clock_ms());

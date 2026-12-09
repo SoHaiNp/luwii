@@ -150,7 +150,7 @@ CPPFLAGS := -Isrc -Ithird_party -MMD -MP
 
 CORE_SRC     := $(wildcard src/core/*.c)
 CLI_SRC      := src/platform/common/cli.c src/platform/common/ra_account.c \
-                src/platform/common/http_posix.c
+                src/platform/common/http_posix.c src/platform/common/crash_posix.c
 HEADLESS_SRC := src/platform/headless/main.c $(CLI_SRC)
 SDL2_SRC     := $(wildcard src/platform/sdl2/*.c) $(CLI_SRC)
 
@@ -258,6 +258,10 @@ $(OUT)/test_osd: $(OUT)/obj/tests/unit/test_osd.o $(OUT)/obj/src/core/osd.o $(OU
 
 $(OUT)/test_game_list: $(OUT)/obj/tests/unit/test_game_list.o $(OUT)/obj/src/core/game_list.o \
   $(OUT)/obj/src/core/extensions.o $(OUT)/obj/src/core/nav.o $(OUT)/obj/src/core/osd.o $(OUT)/obj/src/core/font_8x16.o
+	$(CC) $(LINK_FLAGS) -o $@ $^
+
+$(OUT)/test_crash: $(OUT)/obj/tests/unit/test_crash.o $(OUT)/obj/src/core/crash.o \
+  $(OUT)/obj/src/core/log.o $(OUT)/obj/src/core/font_8x16.o
 	$(CC) $(LINK_FLAGS) -o $@ $^
 
 $(OUT)/test_console_list: $(OUT)/obj/tests/unit/test_console_list.o \
@@ -409,13 +413,17 @@ CORE_TEST = python3 tests/$(1).py --runner $(LINUX_BIN) --sdl2 $(SDL2_BIN) \
 # opens and no sound plays; the picture goes through SDL's software renderer
 # and is read back from the window. Images go to build/test-output (or
 # build/test-output-san), so the two kinds of run do not overwrite each other.
-test: $(LINUX_BIN) $(SDL2_BIN) $(UNIT_TESTS) $(if $(filter luwii,$(PROGRAM)),$(OUT)/test_cores) $(OUT)/test_osd $(OUT)/test_game_list $(OUT)/test_console_list $(OUT)/test_menu $(HTTP_LIVE)
+test: $(LINUX_BIN) $(SDL2_BIN) $(UNIT_TESTS) $(if $(filter luwii,$(PROGRAM)),$(OUT)/test_cores) $(OUT)/test_osd $(OUT)/test_game_list $(OUT)/test_console_list $(OUT)/test_crash $(OUT)/test_menu $(HTTP_LIVE)
 	@for t in $(UNIT_TESTS); do $$t || exit 1; done
 	@mkdir -p $(TEST_OUT)/osd && $(OUT)/test_osd tests/osd $(TEST_OUT)/osd
 	@$(OUT)/test_game_list tests/osd $(TEST_OUT)/osd
 	@$(OUT)/test_console_list tests/osd $(TEST_OUT)/osd
+	@$(OUT)/test_crash tests/osd $(TEST_OUT)/osd
 	@$(OUT)/test_menu tests/osd $(TEST_OUT)/osd
 	python3 tests/http_live.py --bin $(HTTP_LIVE) --out $(TEST_OUT)/http
+	@mkdir -p $(TEST_OUT)/crash && python3 tests/nes_rom.py $(TEST_OUT)/crash/nestest.nes
+	python3 tests/crash.py --runner $(LINUX_BIN) --out $(TEST_OUT)/crash $(if $(SAN_FLAGS),--sanitized) \
+	  $(if $(filter gambatte,$(CORES)),,--rom $(TEST_OUT)/crash/nestest.nes --core fceumm)
 	$(foreach t,$(CORE_TESTS),$(call CORE_TEST,$(t)) && )true
 ifeq ($(PROGRAM),luwii)
 	@mkdir -p $(TEST_OUT)/cores && python3 tests/nes_rom.py $(TEST_OUT)/cores/nestest.nes
@@ -629,6 +637,8 @@ $(WII_APP)/icon.png: dist/wii/icon.png
 # build. A failing `git status` counts as not clean.
 VERSION := $(shell sed -n 's/^\#define LW_VERSION "\(.*\)"/\1/p' src/core/version.h)
 RELEASE_ZIP := build/release/luwii-$(VERSION)-wii.zip
+# The program with its symbols, for crash reports (#39): tools/symbolize.py.
+RELEASE_ELF_ZIP := build/release/luwii-$(VERSION)-wii-elf.zip
 
 release: wii check-licenses
 	@test "$(PROGRAM)" = luwii || { \
@@ -636,7 +646,7 @@ release: wii check-licenses
 	       "CORES=$(CORES) is for testing" >&2; exit 1; }
 	python3 tools/make-release.py --app $(WII_APP) --version $(VERSION) --out $(RELEASE_ZIP) \
 	  $(foreach c,$(CORES),--require licenses/$($(c)_LICENSE_AS)) \
-	  $(if $(filter 1,$(RELEASE)),--release)
+	  --elf $(WII_ELF) --elf-out $(RELEASE_ELF_ZIP) $(if $(filter 1,$(RELEASE)),--release)
 
 # Local only: needs the Dolphin Flatpak and builds the Wii program through
 # Docker (tools/build.sh), so it is not part of `make test`.
