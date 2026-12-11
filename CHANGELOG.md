@@ -15,7 +15,7 @@ Every release of LuWii, newest first. Version numbers follow [Semantic Versionin
 
 - The release zip has a `luwii/roms/<console>/` folder per core (`tools/make-release.py --rom-folder`). The zips' index is kept per folder (`luwii/cache/zips-<console>.txt` for a console's folder). `core/settings` reads and writes `roms.<console>`; `core/game_list` keeps each name's folder; `core/console_list` can say a card's problem. Dolphin case `rom-folders`.
 - The cover file (`.cmp`): a 32-byte `LWCV` header and a GX CMPR texture, specified in `docs/covers.md`; `tests/covers.py` in `make test`.
-- Covers on the Wii (#16): `core/cover` (the `.cmp` header, a `.png` shrunk, a cover placed in a box; `test_cover`), `core/list_look` (the `list.*` settings), `core/game_list`'s layouts and `lw_game_list_slots`, `platform/wii/covers.c` (read and kept as GX textures) and `lw_wii_video_covers` (drawn under the list's screen, whose alpha shows them). `lw_osd_latin1` and `lw_osd_text_latin1` measure and draw text already in the font's Latin-1. Dolphin case `covers`; the `game-list` case's keys follow the carousel.
+- Covers on the Wii (#16): `core/cover` (the `.cmp` header, a `.png` shrunk, a cover placed in a box; `test_cover`), `core/list_look` (the `list.*` settings), `core/game_list`'s layouts and `lw_game_list_slots`, `platform/wii/covers.c` (read and kept as GX textures) and `lw_wii_video_covers` (drawn under the list's screen, whose alpha shows them). `lw_osd_latin1` and `lw_osd_text_latin1` measure and draw text already in the font's Latin-1. Dolphin case `covers`; the `game-list` case's keys follow the carousel. `--list-layout NAME` shows a layout for one run (a test app per layout on the card).
 
 ## [0.2.0] - 2026-12-09
 

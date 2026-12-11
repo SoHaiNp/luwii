@@ -152,6 +152,7 @@ Or copy `build/wii/apps/luwii/` to `apps/luwii/` on the SD card: it shows up in 
 - `list.no_cover=name` (a game without a cover: a box with its name; default) or `console` (the console's name).
 - `list.highlight=dim` (the selected cover in a gold frame, the others dimmed; default) or `frame` (the frame only).
 - Blanks around the `=` and the value are allowed; an unknown value is skipped (the default, or the line before, stays). The log says the layout taken (`game list: shown as carousel`).
+- `--list-layout NAME` (in `args.txt`, a test app's `meta.xml` or by wiiload) shows another layout for one run, without changing `settings.cfg` (`the game list as grid6 for this run` in the log): to try them all on a Wii.
 - The selected name scrolls when it is too long (1 s still, 40 pixels a second to its end, 1 s still, and again); the others are cut with "...".
 
 **Controllers.** The buttons players see are in the Wiki's [Controls](https://github.com/SoHaiNp/luwii/wiki/Controls). For cores: the Classic's x / y / L / R / ZL / ZR and the GameCube's X / Y / L / R are the RetroPad's X / Y / L / R (/ L2 / R2); the GameCube's Z is Select.
