@@ -17,8 +17,10 @@ roms.<console> in luwii/settings.cfg, and luwii/roms/ itself), it:
 
 A cover already there is left alone: a .cmp this made (unless --replace) and
 any .png, which is the player's own and which LuWii shows first. Nothing is
-written with --dry-run. Downloads (lists and pictures) are kept in --cache,
-so a second run fetches only what is new.
+written on the card with --dry-run. Downloads (lists, pictures, and which
+pictures do not exist) are kept in --cache for 30 days, so a second run
+fetches only what is new. Downloading sends the titles of the games to
+GitHub (raw.githubusercontent.com), as the pictures' addresses.
 
 Python 3.8 or later, standard library only.
 
@@ -28,10 +30,14 @@ Python 3.8 or later, standard library only.
 import argparse
 import binascii
 import concurrent.futures
+import http.client
 import os
 import re
 import struct
 import sys
+import tempfile
+import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -55,6 +61,11 @@ USER_AGENT = "LuWii-covers/1 (+https://github.com/SoHaiNp/luwii)"
 # The cover's box on the screen: the carousel's middle cover (#16). Larger
 # pictures are shrunk to fit it (aspect kept); smaller ones stay as they are.
 BOX_W, BOX_H = 168, 240
+# A picture larger than this is refused before it is decoded (a PNG's header
+# can claim any size: the pictures come from the internet).
+MAX_SIDE, MAX_PIXELS = 16384, 40_000_000
+# Downloads are kept this long; a picture found missing is asked again after it.
+CACHE_DAYS = 30
 PANEL = (0x1A, 0x0A, 0x06)  # behind a transparent picture: the screens' colour
 
 # File: a 32-byte header, then the picture as GX_TF_CMPR tiles (8x8 texels,
@@ -99,11 +110,20 @@ def png_decode(data):
         raise ValueError("unsupported PNG (type %d, depth %d)" % (ctype, depth))
     if ctype == 3 and not plte:
         raise ValueError("palette PNG without a palette")
-    raw = zlib.decompress(b"".join(idat))
+    if w > MAX_SIDE or h > MAX_SIDE or w * h > MAX_PIXELS:
+        raise ValueError("picture too large (%dx%d)" % (w, h))
     bits = channels * depth
-    out = [bytearray(w * 4) for _ in range(h)]
     passes = ([(0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4), (0, 2, 2, 4), (1, 0, 2, 2),
                (0, 1, 1, 2)] if interlace else [(0, 0, 1, 1)])
+    need = 0
+    for x0, y0, dx, dy in passes:
+        pw, ph = (w - x0 + dx - 1) // dx, (h - y0 + dy - 1) // dy
+        if pw > 0 and ph > 0:
+            need += ph * (1 + (pw * bits + 7) // 8)
+    raw = zlib.decompressobj().decompress(b"".join(idat), need)  # no more than the picture holds
+    if len(raw) < need:
+        raise ValueError("PNG data cut short")
+    out = [bytearray(w * 4) for _ in range(h)]
     at = 0
     for x0, y0, dx, dy in passes:
         pw, ph = (w - x0 + dx - 1) // dx, (h - y0 + dy - 1) // dy
@@ -150,32 +170,33 @@ def unfilter(line, prev, ft, bpp):
 def put_row(row, line, pw, x0, dx, ctype, depth, plte, trns):
     channels = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}[ctype]
     if depth == 16:
-        samples = [line[i] for i in range(0, len(line), 2)]  # the high byte
+        samples = struct.unpack(">%dH" % (len(line) // 2), line)
     elif depth == 8:
         samples = line
     else:
         mask = (1 << depth) - 1
         samples = [(byte >> (8 - depth - k)) & mask for byte in line for k in range(0, 8, depth)]
+    # To 8 bits: 16-bit samples keep their high byte, small ones are scaled.
+    shift = 8 if depth == 16 else 0
     scale = 255 // ((1 << depth) - 1) if depth < 8 else 1
-    key = None
+    key = None  # tRNS for grey and RGB: the one sample value that is transparent
     if trns and ctype in (0, 2):
-        vals = struct.unpack(">%dH" % (len(trns) // 2), trns[:len(trns) // 2 * 2])
-        key = tuple(v >> 8 if depth == 16 else v * scale for v in vals)
+        key = struct.unpack(">%dH" % (len(trns) // 2), trns[:len(trns) // 2 * 2])
     for x in range(pw):
-        s = samples[x * channels:(x + 1) * channels]
+        s = tuple(samples[x * channels:(x + 1) * channels])
         if ctype == 3:
             i = s[0]
             r, g, b = plte[i * 3:i * 3 + 3] if i * 3 + 3 <= len(plte) else (0, 0, 0)
             a = trns[i] if trns and i < len(trns) else 255
         elif ctype in (0, 4):
-            r = g = b = s[0] * scale
-            a = s[1] * scale if ctype == 4 else 255
-            if key and (r,) == key[:1]:
+            r = g = b = (s[0] >> shift) * scale
+            a = (s[1] >> shift) * scale if ctype == 4 else 255
+            if key and s[:1] == key[:1]:
                 a = 0
         else:
-            r, g, b = s[0] * scale, s[1] * scale, s[2] * scale
-            a = s[3] * scale if ctype == 6 else 255
-            if key and (r, g, b) == key[:3]:
+            r, g, b = ((v >> shift) * scale for v in s[:3])
+            a = (s[3] >> shift) * scale if ctype == 6 else 255
+            if key and s[:3] == key[:3]:
                 a = 0
         o = (x0 + x * dx) * 4
         row[o:o + 4] = bytes((r, g, b, a))
@@ -260,11 +281,16 @@ def from565(v):
 
 
 def palette(c0, c1):
+    """The block's four colours as the Wii's GPU makes them: with c0 > c1,
+    5/8 and 3/8 of the way (not DXT1's 1/3: Dolphin's DXTBlend, from tests
+    on the hardware); otherwise the average, and index 3 transparent (shown
+    here as the average: the tool never writes that mode)."""
     a, b = from565(c0), from565(c1)
     if c0 > c1:
-        return [a, b, tuple((2 * x + y) // 3 for x, y in zip(a, b)),
-                tuple((x + 2 * y) // 3 for x, y in zip(a, b))]
-    return [a, b, tuple((x + y) // 2 for x, y in zip(a, b)), (0, 0, 0)]
+        return [a, b, tuple((5 * x + 3 * y) >> 3 for x, y in zip(a, b)),
+                tuple((3 * x + 5 * y) >> 3 for x, y in zip(a, b))]
+    mid = tuple((x + y) // 2 for x, y in zip(a, b))
+    return [a, b, mid, mid]
 
 
 WEIGHT = (3, 4, 2)  # the eye's weights for R, G, B in the error
@@ -281,8 +307,9 @@ def encode_block(px):
     first = px[0]
     if all(p == first for p in px):
         c = to565(first)
-        # c0 > c1 for the four-colour mode: index 0 is c0.
-        return struct.pack(">HH", c, c - 1 if c else 0) + (b"\x00" * 4 if c else b"\x55" * 4)
+        # c0 > c1 for the four-colour mode: c0 itself, or for black (0)
+        # 1 and 0 with every pixel on index 1.
+        return struct.pack(">HH", c, c - 1) + b"\x00" * 4 if c else struct.pack(">HH", 1, 0) + b"\x55" * 4
     mean = [sum(p[k] for p in px) / 16 for k in range(3)]
     d = [[p[k] - mean[k] for k in range(3)] for p in px]
     cov = [[sum(v[i] * v[j] for v in d) for j in range(3)] for i in range(3)]
@@ -313,7 +340,7 @@ def encode_block(px):
         if best is None or err < best[0]:
             best = (err, c0, c1, idx)
         # Least squares: each pixel is t*A + (1-t)*B, t by its index.
-        tt = {0: 1.0, 1: 0.0, 2: 2 / 3, 3: 1 / 3}
+        tt = {0: 1.0, 1: 0.0, 2: 5 / 8, 3: 3 / 8}
         s_aa = sum(tt[i] ** 2 for i in idx)
         s_bb = sum((1 - tt[i]) ** 2 for i in idx)
         s_ab = sum(tt[i] * (1 - tt[i]) for i in idx)
@@ -395,7 +422,7 @@ class Game:
         return self.path + ("/" + self.member if self.member else "")
 
 
-def settings_folders(card, usb, warn):
+def settings_folders(card, sd, usb, warn):
     """{console: folder} from luwii/settings.cfg's roms.<console>= lines
     (read as LuWii reads them), as paths on this computer."""
     out = {}
@@ -415,37 +442,39 @@ def settings_folders(card, usb, warn):
             out.pop(system, None)
             continue
         dev, sep, rest = value.partition(":/")
-        if sep and dev.lower() == "sd":
-            out[system] = os.path.join(card, rest)
-        elif sep and dev.lower() == "usb" and usb:
-            out[system] = os.path.join(usb, rest)
+        rest = rest.lstrip("/")
+        root = {"sd": sd or card, "usb": usb}.get(dev.lower()) if sep else None
+        if root:
+            out[system] = os.path.join(root, *rest.split("/"))
         else:
-            warn("roms.%s=%s: not on this card (give --usb for a usb:/ folder): skipped"
+            warn("roms.%s=%s: not on this card (give --sd or --usb for that device's root): skipped"
                  % (system, value))
             out[system] = None
     return out
 
 
 def rom_member(path, extensions):
-    """In a .zip: the largest file with one of the extensions, or None."""
+    """In a .zip: the game LuWii plays (src/core/zip.h): the first file, in
+    the zip's order, with one of the extensions; not a folder, not a hidden
+    file, nothing under __MACOSX/. None if there is none."""
     try:
         with zipfile.ZipFile(path) as z:
-            best = None
             for info in z.infolist():
-                if info.is_dir() or "." not in info.filename:
+                base = info.filename.rsplit("/", 1)[-1]
+                if (info.is_dir() or not base or base.startswith(".") or "." not in base or
+                        info.filename.startswith("__MACOSX/")):
                     continue
-                if info.filename.rsplit(".", 1)[1].lower() in extensions:
-                    if best is None or info.file_size > best.file_size:
-                        best = info
-            return best.filename if best else None
-    except (OSError, zipfile.BadZipFile, ValueError):
+                if base.rsplit(".", 1)[1].lower() in extensions:
+                    return info.filename
+            return None
+    except (OSError, zipfile.BadZipFile, ValueError, RuntimeError, NotImplementedError):
         return None
 
 
-def find_games(card, consoles, usb, warn):
+def find_games(card, consoles, sd, usb, warn):
     """[Game] per console, as LuWii lists them: the console's folder first,
     then luwii/roms (a name in both counts once, from the console's)."""
-    configured = settings_folders(card, usb, warn)
+    configured = settings_folders(card, sd, usb, warn)
     flat = os.path.join(card, "luwii", "roms")
     games = {c: [] for c in consoles}
     for console in consoles:
@@ -457,7 +486,8 @@ def find_games(card, consoles, usb, warn):
                 continue
             for entry in sorted(os.listdir(folder), key=str.lower):
                 path = os.path.join(folder, entry)
-                if not os.path.isfile(path) or "." not in entry:
+                # Hidden files (macOS's "._Game.nes") are no games, as for LuWii.
+                if entry.startswith(".") or "." not in entry or not os.path.isfile(path):
                     continue
                 stem, dot_ext = entry.rsplit(".", 1)
                 dot_ext = dot_ext.lower()
@@ -527,7 +557,7 @@ class Database:
 
     def add(self, database, text):
         for m in re.finditer(r'game \(\s*name "((?:[^"\\]|\\.)*)"(.*?)\n\)', text, re.S):
-            entry = (database, m.group(1).replace('\\"', '"'))
+            entry = (database, re.sub(r"\\(.)", r"\1", m.group(1)))
             for crc in re.findall(r"\bcrc ([0-9A-Fa-f]{8})\b", m.group(2)):
                 bucket = self.by_crc.setdefault(crc.upper(), [])
                 if entry not in bucket:
@@ -568,28 +598,64 @@ def thumbnail_name(name):
 
 # ---- fetching ----------------------------------------------------------------------
 
-def fetch(url, cache_path, offline):
-    """The bytes at url, kept in cache_path; None if missing (404) or
-    offline without a cached copy. Raises OSError on other failures."""
-    if os.path.exists(cache_path):
-        with open(cache_path, "rb") as f:
-            return f.read()
-    if offline:
-        return None
-    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    try:
-        with urllib.request.urlopen(req, timeout=60) as r:
-            data = r.read()
-    except urllib.error.HTTPError as e:
-        if e.code == 404:
+_locks, _locks_lock = {}, threading.Lock()
+
+
+def whole_png(data):
+    """A downloaded picture is kept only whole: PNG signature to IEND."""
+    return data[:8] == b"\x89PNG\r\n\x1a\n" and b"IEND" in data[-16:]
+
+
+def fetch(url, cache_path, offline, check=None):
+    """The bytes at url, kept in cache_path for CACHE_DAYS; None if it does
+    not exist (404, remembered as cache_path + ".none" for as long) or offline
+    without a copy. check(data) refuses a partial answer. A list older than
+    that is fetched again, the old copy used if that fails. Raises OSError
+    on any other failure. One download per path at a time: two games may
+    want the same picture."""
+    with _locks_lock:
+        lock = _locks.setdefault(cache_path, threading.Lock())
+    with lock:
+        fresh = time.time() - CACHE_DAYS * 86400
+        for path, value in ((cache_path, True), (cache_path + ".none", None)):
+            if os.path.exists(path) and (offline or os.path.getmtime(path) > fresh):
+                if value is None:
+                    return None
+                with open(path, "rb") as f:
+                    return f.read()
+        if offline:
             return None
-        raise
-    os.makedirs(os.path.dirname(cache_path), exist_ok=True)
-    tmp = cache_path + ".tmp"
-    with open(tmp, "wb") as f:
-        f.write(data)
-    os.replace(tmp, cache_path)
-    return data
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+            try:
+                with urllib.request.urlopen(req, timeout=60) as r:
+                    data = r.read()
+                    size = r.headers.get("Content-Length")
+                if size is not None and size.isdigit() and int(size) != len(data):
+                    raise OSError("cut short: %d of %s bytes" % (len(data), size))
+                if check and not check(data):
+                    raise OSError("not a whole picture")
+            except urllib.error.HTTPError as e:
+                if e.code != 404:
+                    raise
+                data = None
+            except http.client.HTTPException as e:
+                raise OSError("%s: %s" % (type(e).__name__, e))
+        except OSError:
+            if os.path.exists(cache_path):  # an old copy is better than none
+                with open(cache_path, "rb") as f:
+                    return f.read()
+            raise
+        folder = os.path.dirname(cache_path)
+        os.makedirs(folder, exist_ok=True)
+        target = cache_path if data is not None else cache_path + ".none"
+        fd, tmp = tempfile.mkstemp(dir=folder, suffix=".tmp")
+        with os.fdopen(fd, "wb") as f:
+            f.write(data or b"")
+        os.replace(tmp, target)
+        if data is not None and os.path.exists(cache_path + ".none"):
+            os.remove(cache_path + ".none")
+        return data
 
 
 def wii_png_problem(path):
@@ -638,18 +704,24 @@ def main(argv=None):
     ap.add_argument("--from", dest="sources", action="append", default=[], metavar="DIR",
                     help="a folder of covers to use before downloading (repeatable)")
     ap.add_argument("--offline", action="store_true", help="download nothing")
+    ap.add_argument("--sd", metavar="DIR",
+                    help="the SD card's root, for sd:/ folders in settings.cfg (default: CARD)")
     ap.add_argument("--usb", metavar="DIR", help="the USB drive's root, for usb:/ folders")
     ap.add_argument("--console", action="append", choices=sorted(CONSOLES),
                     help="only this console (repeatable; default: all)")
     ap.add_argument("--replace", action="store_true",
                     help="make again the .cmp covers already there (a .png is never touched)")
-    ap.add_argument("--dry-run", action="store_true", help="say what would be done, write nothing")
+    ap.add_argument("--dry-run", action="store_true",
+                    help="say what would be done, write nothing on the card")
     ap.add_argument("--cache", default=os.path.join(os.path.expanduser("~"), ".cache", "luwii-covers"),
                     help="where downloads are kept (default: %(default)s)")
     ap.add_argument("--jobs", type=int, default=os.cpu_count() or 2, help="pictures made at once")
     ap.add_argument("--database-url", default=DATABASE_URL, help=argparse.SUPPRESS)
     ap.add_argument("--thumbnails-url", default=THUMBNAILS_URL, help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
+    for stream in (sys.stdout, sys.stderr):  # game names a console cannot print
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")
 
     if not os.path.isdir(os.path.join(args.card, "luwii")):
         print("%s: no luwii folder there (give the card's root)" % args.card, file=sys.stderr)
@@ -658,14 +730,14 @@ def main(argv=None):
         if not os.path.isdir(d):
             print("--from %s: no such folder" % d, file=sys.stderr)
             return 2
-    consoles = args.console or sorted(CONSOLES)
+    consoles = sorted(set(args.console or CONSOLES))
     warnings = []
 
     def warn(text):
         warnings.append(text)
         print("warning: " + text, file=sys.stderr)
 
-    games = find_games(args.card, consoles, args.usb, warn)
+    games = find_games(args.card, consoles, args.sd, args.usb, warn)
     totals = {"made": 0, "there": 0, "unknown": 0, "missing": 0, "failed": 0}
     missing = []
     for console in consoles:
@@ -693,15 +765,18 @@ def main(argv=None):
                                      os.path.join(args.cache, "database", database + ".dat"),
                                      args.offline)
                     except OSError as e:
-                        warn("%s: list not downloaded (%s): games are matched by file name only"
+                        warn("%s: list not downloaded (%s): its games are matched by file name only"
                              % (database, e))
-                        data = None
+                        continue
                     if data:
                         db.add(database, data.decode("utf-8", "replace"))
+                    else:
+                        warn("%s: list %s: its games are matched by file name only"
+                             % (database, "not kept (--offline)" if args.offline else "not found"))
                 loaded = True
             try:
                 candidates, how = db.lookup(game, crcs(game))
-            except (OSError, zipfile.BadZipFile) as e:
+            except Exception as e:  # a broken or odd zip: that game only
                 warn("%s: cannot be read (%s)" % (game.where(), e))
                 totals["failed"] += 1
                 continue
@@ -713,7 +788,7 @@ def main(argv=None):
         def download(item):
             game, target, candidates, how, source, title = item
             if source:
-                return item, title, None
+                return item, title, None, None
             for database, title in candidates[:4]:
                 name = thumbnail_name(title)
                 try:
@@ -723,23 +798,24 @@ def main(argv=None):
                         url = "%s/%s/master/Named_Boxarts/%s.png" % (
                             args.thumbnails_url, urllib.parse.quote(database.replace(" ", "_")),
                             urllib.parse.quote(name))
-                        data = fetch(url, os.path.join(args.cache, "thumbnails", database,
-                                                       name + ".png"), args.offline)
+                        cached = os.path.join(args.cache, "thumbnails", database, name + ".png")
+                        data = fetch(url, cached, args.offline, check=lambda d: whole_png(d) or (
+                            len(d) <= 512 and d.strip().endswith(b".png")))
                         if (not data or data[:8] == b"\x89PNG\r\n\x1a\n" or len(data) > 512 or
                                 not data.strip().endswith(b".png")):
                             break
                         name = os.path.basename(data.strip().decode("utf-8", "replace"))[:-4]
                 except OSError as e:
-                    return item, title, e
+                    return item, title, e, None
                 if data and data[:8] == b"\x89PNG\r\n\x1a\n":
-                    return item, title, data
-            return item, None, None
+                    return item, title, data, cached
+            return item, None, None, None
 
         with concurrent.futures.ThreadPoolExecutor(8) as pool:
             fetched = list(pool.map(download, todo))
 
         jobs = []
-        for (game, target, candidates, how, source, _), title, data in fetched:
+        for (game, target, candidates, how, source, _), title, data, cached in fetched:
             if isinstance(data, Exception):
                 warn("%s: download failed (%s)" % (game.name, data))
                 totals["failed"] += 1
@@ -753,10 +829,10 @@ def main(argv=None):
                                              "no cover for \"%s\"" % candidates[0][1] if candidates
                                              else "not identified"))
                 continue
-            jobs.append((game, target, title, how, source, data))
+            jobs.append((game, target, title, how, source, data, cached))
 
         if args.dry_run:
-            for game, target, title, how, source, _ in jobs:
+            for game, target, title, how, source, _, _ in jobs:
                 print("would make %s (%s%s)" % (os.path.relpath(target, args.card),
                                                 "from " + source if source else "downloaded",
                                                 ", matched by name: " + title if how == "name" else ""))
@@ -764,17 +840,27 @@ def main(argv=None):
             continue
         if jobs:
             os.makedirs(out_dir, exist_ok=True)
-        with concurrent.futures.ProcessPoolExecutor(max(1, args.jobs)) as pool:
+        # Windows takes at most 61 worker processes.
+        with concurrent.futures.ProcessPoolExecutor(max(1, min(args.jobs, 61))) as pool:
             results = pool.map(_make, [j[5] for j in jobs])
-            for (game, target, title, how, source, _), result in zip(jobs, results):
+            for (game, target, title, how, source, _, cached), result in zip(jobs, results):
                 if isinstance(result, str):
                     warn("%s: picture not read (%s)" % (game.name, result))
                     totals["failed"] += 1
+                    if cached and os.path.exists(cached):  # downloaded again next time
+                        os.remove(cached)
                     continue
                 tmp = target + ".tmp"
-                with open(tmp, "wb") as f:
-                    f.write(result)
-                os.replace(tmp, target)
+                try:
+                    with open(tmp, "wb") as f:
+                        f.write(result)
+                    os.replace(tmp, target)
+                except OSError as e:
+                    warn("%s: not written (%s)" % (os.path.relpath(target, args.card), e))
+                    totals["failed"] += 1
+                    if os.path.exists(tmp):
+                        os.remove(tmp)
+                    continue
                 totals["made"] += 1
                 if how == "name":
                     print("%s/%s: matched by name to \"%s\"" % (console, game.name, title))
@@ -793,8 +879,8 @@ def main(argv=None):
 def _make(data):
     try:
         return make_cover(data)[0]
-    except (ValueError, zlib.error, struct.error, IndexError) as e:
-        return str(e)
+    except Exception as e:  # a bad picture: that game only
+        return str(e) or type(e).__name__
 
 
 if __name__ == "__main__":

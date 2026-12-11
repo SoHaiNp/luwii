@@ -13,7 +13,7 @@ luwii/covers/<console>/<name>.png   put there by hand: shown first
 ```
 
 - `<console>` is the core's `CORE_SYSTEM` (`gb`, `nes`), as for saves.
-- `<name>` is the ROM's file name without its extension, as the game list shows it (`Contra.zip` → `Contra.cmp`). A game found in several folders (#113) has one cover.
+- `<name>` is the ROM's file name without its extension, as the game list shows it (`Contra.zip` → `Contra.cmp`). A game found in several folders (#113) has one cover, and so do two files that differ only by their extension (`Game.gb`, `Game.gbc`): the tool makes it for the first.
 - A `.png` beats the `.cmp`: it is how a player puts in a cover of their own.
   - The Wii reads it with `core/png.c`: 8-bit RGB or RGBA, not interlaced, at most 2048 pixels a side.
   - It takes about 20 ms to load at 168×240, against 4 ms for a `.cmp` (measured on a real Wii, [#128](https://github.com/SoHaiNp/luwii/issues/128)).
@@ -37,12 +37,12 @@ The picture as a GX texture in `GX_TF_CMPR`: the Wii's 4-bit-a-pixel compressed 
 **The tile data:**
 - **Tiles and blocks:** each 8×8 tile, left to right and then top to bottom, holds four 4×4 blocks: top left, top right, bottom left, bottom right.
 - **One block (8 bytes):** two RGB565 colours, big endian, then four bytes of 2-bit indices, one byte a row, the leftmost pixel in the top bits.
-- **Colours:** when colour 0 is greater than colour 1, indices 2 and 3 are the colours at 1/3 and 2/3 of the way between them. The tool always writes this four-colour mode.
+- **Colours:** when colour 0 is greater than colour 1, index 2 is 5/8 of colour 0 and 3/8 of colour 1, and index 3 the other way round: not DXT1's 1/3 (Dolphin's `DXTBlend`, from tests on the hardware). Otherwise index 2 is their average and index 3 transparent. The tool always writes the four-colour mode; a black block is colours 1 and 0, every pixel on index 1.
 - **Padding:** the edge pixels are repeated into the rounding.
 - **Size:** the data is `ceil8(w) * ceil8(h) / 2` bytes, and the 32-byte header keeps it 32-byte aligned when read into an aligned buffer, as GX wants.
 
 **Size on the card:**
-- Pictures are fitted into **168×240**, the carousel's middle cover, aspect kept, never enlarged. Smaller boxes on screen are drawn smaller by the GPU.
+- Pictures are fitted into **168×240**, the carousel's middle cover, aspect kept, never enlarged. 240 is a whole number of tiles (the screen preview's box was 168×238: #16 is to draw 168×240). Smaller boxes on screen are drawn smaller by the GPU.
 - A NES cover is 168×240, 20 KB. A square Game Boy one is 168×168.
 
 ## The tool
@@ -58,10 +58,10 @@ Python 3.8 or later, standard library only (Windows, macOS, Linux).
 ### Which games
 
 It looks where LuWii does:
-- `luwii/roms/<console>/`, or the folder of `roms.<console>` in `luwii/settings.cfg` (#113: `sd:/` is the card given; `usb:/` needs `--usb DIR`);
+- `luwii/roms/<console>/`, or the folder of `roms.<console>` in `luwii/settings.cfg` (#113). An `sd:/` folder is on the folder given (or on `--sd DIR`), a `usb:/` one on `--usb DIR`: with `luwii/` on a USB drive, give its root as both;
 - then `luwii/roms/`.
 
-Its extensions are the cores' (`CONSOLES` in the tool; `tests/covers.py` checks the consoles against `cores/*.mk`). In a `.zip`, the largest file with one of them.
+Its extensions are the cores' (`CONSOLES` in the tool; `tests/covers.py` checks the consoles against `cores/*.mk`). Hidden files (macOS's `._Game.nes`) are skipped, as LuWii skips them. In a `.zip`, the game is the one LuWii plays (`src/core/zip.h`): the first file in the zip's order with one of the extensions, not a folder, a hidden file or anything under `__MACOSX/`.
 
 ### How a game is named
 
@@ -91,13 +91,16 @@ Its extensions are the cores' (`CONSOLES` in the tool; `tests/covers.py` checks 
 2. **[libretro-thumbnails](https://github.com/libretro-thumbnails)**, downloaded from `raw.githubusercontent.com`. Not with `--offline`.
    - It tries the best title, then up to three more releases of the game.
    - Some files there are git links to another title's file: the tool follows them.
-   - The User-Agent is `LuWii-covers/1`.
+   - The User-Agent is `LuWii-covers/1 (+https://github.com/SoHaiNp/luwii)`.
+   - **Privacy:** a picture's address is its title, so downloading tells GitHub which games the card holds (their No-Intro titles, not the file names). `--offline` with `--from` sends nothing.
+   - A picture is kept only whole (PNG signature to `IEND`, and as long as the server said).
 
 ### The rest
 
-- **The cache:** downloads (lists and pictures) are kept in `--cache` (`~/.cache/luwii-covers`). A second run downloads only what is new.
+- **The cache:** downloads are kept in `--cache` (`~/.cache/luwii-covers`) for 30 days: the lists, the pictures, and which pictures do not exist (a `.none` file). A second run within that time downloads only what is new. After it a list is downloaded again (the old copy is used if that fails), and a missing picture asked for again. A picture in the cache that cannot be read is deleted, to be downloaded again next time. Deleting the folder is always safe.
 - **A player's `.png`:** never touched. The tool warns when LuWii cannot read it (not 8-bit RGB or RGBA, interlaced, or over 2048 a side).
-- **Never overwritten:** a cover already there is left alone: a `.cmp` unless `--replace`; for a game with a `.png`, no `.cmp` is made. Files are written through a `.tmp` and renamed. `--dry-run` writes nothing.
+- **Never overwritten:** a cover already there is left alone: a `.cmp` unless `--replace`; for a game with a `.png`, no `.cmp` is made. Files are written through a `.tmp` and renamed. `--dry-run` writes nothing on the card (it still downloads into the cache, to say which games have a picture).
+- **Failures stay with their game:** a zip that cannot be read, a download that fails or is cut short, a picture that cannot be read or a cover that cannot be written is said and counted, and the run goes on.
 - **The summary:** made, already there, not identified, no cover found, failed. The first 20 games without a cover are named. The tool exits 1 if something failed, and 2 on a bad argument.
 
 ### What it gave

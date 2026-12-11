@@ -192,22 +192,33 @@ It also checks `tools/release-notes.py`: only its version's section, never one s
 
 `tests/covers.py` checks `tools/covers.py` (#128, [covers.md](covers.md)) offline: a made-up card, with made-up No-Intro lists and thumbnails served from a local HTTP server (`--database-url`, `--thumbnails-url`).
 
-- **PNG:** each colour type and depth the tool reads (1-bit grey, RGB, a palette with transparency, 16-bit grey with alpha, RGBA, interlaced) reads back to its pixels; a GIF is refused.
+- **PNG:** every row of the test pictures uses the next filter (none, sub, up, average, Paeth).
+  - Read back to their pixels: RGB (also interlaced), RGBA, 16-bit RGBA, 1-, 2- and 4-bit grey, 16-bit grey with alpha, a palette with transparency, an RGB transparent colour, and a 16-bit grey one matched on all 16 bits.
+  - Refused: a GIF, a PNG claiming 60000×60000 (before any memory is taken), and one cut short.
 - **Fitting:** a picture is shrunk into 168×240 by averaging, its shape kept, never enlarged; transparency goes on the panel colour.
-- **CMPR:** the header and size. A flat picture and a two-colour block come back exact (after RGB565), and a gradient comes back close (over 35 dB). A 13×10 picture is padded to 16×16.
+- **CMPR**, read back with the test's own reading of the GX layout (`gx_decode`, Dolphin's 5/8 blend), not the tool's:
+  - the header and size; a flat block's bytes (c0 > c1; black as 1 and 0);
+  - a 16×8 picture with each 4×4 block its own colour (the tiles' and blocks' order, the colours' byte order);
+  - a block half red, half blue (the indices' bit order);
+  - a gradient that comes back close (over 35 dB);
+  - a 13×10 picture padded to 16×16 with its edge pixels.
+
+  A wrong order or byte order fails one of these.
 - **A run:**
-  - The games come from a console's folder, the folder of `roms.gb` in `settings.cfg`, and `luwii/roms/`.
-  - They are named by CRC (a `.nes` with its header, a game in a `.zip`) or by file name (a hack, to its USA release; a name that only one title starts with). A name that two titles start with is not guessed, and a game nobody knows is said.
+  - The games come from a console's folder, the folder of `roms.gb` in `settings.cfg`, `luwii/roms/`, and a `usb:/` folder with `--usb`. A hidden `._Alpha.nes` is no game.
+  - They are named by CRC: a `.nes` with its header, and a headered `.nes` in a `.zip`, the zip's first game file (a larger one after it and a `__MACOSX/` file are not taken). Or by file name: two hacks, to the USA release, from one download; a name that only one title starts with.
+  - A name that two titles start with is not guessed. A game nobody knows, and one with a title but no picture, are said.
   - A thumbnail that is a libretro-thumbnails link is followed. A `--from` picture named after the ROM is used.
-  - A player's `.png` is never touched, and one the Wii cannot read is said. No `.tmp` is left.
+  - A player's `.png` is never touched, and no `.cmp` is made beside it, though its game has a picture. One the Wii cannot read is said. No `.tmp` is left.
 - **Runs again:**
-  - A second run makes nothing and downloads nothing.
-  - `--dry-run` writes nothing.
-  - `--offline` downloads nothing and uses what an earlier run kept.
+  - A second run makes nothing and downloads nothing, the missing picture included.
+  - `--dry-run` writes nothing on the card.
+  - `--offline` downloads nothing (and says a list is not kept), and uses what an earlier run kept.
   - `--replace` makes the `.cmp` again.
-  - `--console` limits the run to one console.
+  - `--console` given twice looks once.
   - A folder without `luwii/` is refused, and a `usb:/` folder without `--usb` is said and skipped.
-- **The consoles** the tool knows are the cores' `CORE_SYSTEM` (`cores/*.mk`): a new core needs a line in its `CONSOLES`.
+- **Failures:** a zip whose data is broken, a picture cut short by the server and a bad picture in the cache each fail their game only, with no traceback, and the other games are made. The cut picture is not kept, and the bad one is deleted and downloaded again by the next run.
+- **The consoles** the tool knows are the cores' `CORE_SYSTEM`, and every `cores/*.mk` has one: a new core needs a line in its `CONSOLES`.
 
 ## `make SANITIZE=1 test`
 
