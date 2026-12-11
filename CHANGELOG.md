@@ -7,11 +7,13 @@ Every release of LuWii, newest first. Version numbers follow [Semantic Versionin
 ### For players
 
 - **A folder per console for your games** (#113): `luwii/roms/gb/` for Game Boy and Game Boy Color, `luwii/roms/nes/` for the NES, made by LuWii (and in the zip), empty. `luwii/roms/` itself still works as before, for every console: nothing has to move, and LuWii never moves your games. A game in both is listed once.
+- **Box art for your games, made on a computer** (#128): `tools/covers.py <card>` puts a cover for each game in `luwii/covers/<console>/`, found by the game's checksum (or its file name) and taken from a folder you give (`--from`, such as RetroArch's thumbnails) or downloaded from libretro-thumbnails. A `.png` of your own, named after the game's file, is used in its place. LuWii shows them from #16 on. See [docs/covers.md](docs/covers.md).
 - **A console's games can stay where they are** (#113): `roms.nes=usb:/roms/nes` in `luwii/settings.cfg` (a whole path, the SD card's `sd:/` or a USB drive's `usb:/`) reads that console's games from there, in place of `luwii/roms/nes/`. A folder LuWii cannot read is said on its console's card. Written by hand for now, until the settings screen.
 
 ### For developers
 
 - The release zip has a `luwii/roms/<console>/` folder per core (`tools/make-release.py --rom-folder`). The zips' index is kept per folder (`luwii/cache/zips-<console>.txt` for a console's folder). `core/settings` reads and writes `roms.<console>`; `core/game_list` keeps each name's folder; `core/console_list` can say a card's problem. Dolphin case `rom-folders`.
+- The cover file (`.cmp`): a 32-byte `LWCV` header and a GX CMPR texture, specified in `docs/covers.md`; `tests/covers.py` in `make test`.
 
 ## [0.2.0] - 2026-12-09
 
