@@ -1,6 +1,6 @@
 /* Unit tests for lw_savestate_find (src/core/savestate.c, #16): a game's
  * save states read from its folder alone, for the game list's details,
- * and the slot lw_savestate_open starts on (the one Continue loads) the
+ * and the slot lw_savestate_open starts on (the one Last state loads) the
  * same. Run by `make test`. The core's and the achievements' functions
  * savestate.c calls when saving and loading are stubs: only the folder is
  * read here. */

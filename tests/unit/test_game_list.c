@@ -459,8 +459,8 @@ static void details_checks(const char *ref, const char *out, bool update)
 	      count_alpha(640, 480, 0xFF) == 640 * 480 - (size_t)LW_COVER_W * LW_COVER_H);
 	CHECK(!lw_game_list_marquee_due(&l, 640, 480, 99999));
 	cover_reference(ref, out, update, "details-640x480.ppm", &l, 640, 480, 0);
-	/* Right to Continue (on: there are states), to Back, no further; up
-	 * and down do nothing; left back to Continue, which answers with the
+	/* Right to Last state (on: there are states), to Back, no further; up
+	 * and down do nothing; left back to Last state, which answers with the
 	 * newest slot (the list's selection kept). */
 	CHECK(press(&l, LW_LIST_RIGHT, 1048) == LW_LIST_MOVED && l.button == LW_DETAILS_CONTINUE);
 	cover_reference(ref, out, update, "details-continue-640x480.ppm", &l, 640, 480, 0);
@@ -471,7 +471,7 @@ static void details_checks(const char *ref, const char *out, bool update)
 	CHECK(press(&l, LW_LIST_LEFT, 1208) == LW_LIST_MOVED && l.button == LW_DETAILS_CONTINUE);
 	CHECK(press(&l, LW_LIST_PICK, 1240) == LW_LIST_CONTINUE && l.saves.newest == 2 && l.details &&
 	      l.selected == 3);
-	/* Without a state, Continue does nothing (dimmed, its hint says why);
+	/* Without a state, Last state does nothing (dimmed, its hint says why);
 	 * Play picks. */
 	set_saves(&l, false, 0, 0, 0, 0);
 	CHECK(press(&l, LW_LIST_PICK, 1272) == LW_LIST_NONE && l.details);
@@ -513,7 +513,7 @@ static void details_checks(const char *ref, const char *out, bool update)
 	/* HOME (the platform's): closes them. */
 	CHECK(press(&l, LW_LIST_PICK, 3600) == LW_LIST_DETAILS);
 	CHECK(lw_game_list_close_details(&l) && !l.details);
-	/* Continue's question: only when the battery save is after the state
+	/* Last state's question: only when the battery save is after the state
 	 * (a second is enough) and not inside it. The question's dates:
 	 * 1797450000 is 16 Dec 2026, 19:40 and 1797275000 14 Dec 2026, 19:03
 	 * (the console's clock, kept as UTC). */
@@ -539,7 +539,7 @@ static void details_checks(const char *ref, const char *out, bool update)
 	CHECK(press(&l, LW_LIST_RIGHT, 3664) == LW_LIST_MOVED && l.button == LW_DETAILS_CONTINUE);
 	cover_reference(ref, out, update, "details-newer-640x480.ppm", &l, 640, 480, 0);
 	/* A asks, Cancel selected: A on it, B and HOME go back to the
-	 * details, on Continue; right and A continue. */
+	 * details, on Last state; right and A continue. */
 	CHECK(press(&l, LW_LIST_PICK, 3696) == LW_LIST_MOVED && l.asking && l.ask_button == 0);
 	lw_game_list_draw(&l, pix, 640, 640, 480, 0);
 	/* The cover dimmed (none see-through), but where the question's box
@@ -565,7 +565,7 @@ static void details_checks(const char *ref, const char *out, bool update)
 	CHECK(press(&l, LW_LIST_BACK, 4048) == LW_LIST_MOVED && !l.details);
 	CHECK(press(&l, LW_LIST_PICK, 4080) == LW_LIST_DETAILS && !l.asking && !l.saves.states &&
 	      !l.saves.battery_time);
-	/* Without the question (the save older), Continue goes at once. */
+	/* Without the question (the save older), Last state goes at once. */
 	set_saves(&l, true, 1u << 4, 4, 1797275000LL, 1797450000LL);
 	CHECK(press(&l, LW_LIST_RIGHT, 4112) == LW_LIST_MOVED);
 	CHECK(press(&l, LW_LIST_PICK, 4144) == LW_LIST_CONTINUE && !l.asking);

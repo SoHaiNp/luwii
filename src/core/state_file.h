@@ -64,7 +64,7 @@ enum lw_state_kind lw_state_parse(const void *data, size_t size, struct lw_state
 
 /* Whether a state file (RetroArch's or the core's bytes alone) holds this
  * battery save, byte for byte, in its core's bytes: then loading the state
- * loses nothing of it (#16: Continue asks only when it would). Gambatte
+ * loses nothing of it (#16: Last state asks only when it would). Gambatte
  * and FCEUmm keep their save RAM as it is in their states (checked on
  * both); a core that keeps it another way is never matched, so the
  * question comes, on the safe side. An empty save is held by any state;

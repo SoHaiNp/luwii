@@ -355,7 +355,7 @@ size_t lw_wii_last_console(const char *base, const struct lw_wii_console *consol
  * A opens the game's details (#16, part 2): its battery save and save
  * states read from base/saves/<system>/<core> (and base/saves, if its core
  * adopts v0.1.0's) and base/states/<system>/<core>. HOME there goes back
- * to the list. Play picks the game (*state -1), Continue the game and its
+ * to the list. Play picks the game (*state -1), Last state the game and its
  * newest save state (*state its slot, from 0). */
 enum lw_wii_list lw_wii_game_list(const char *base, const struct lw_wii_console *consoles,
                                   size_t n, size_t console, const char *all,

@@ -62,7 +62,7 @@
 #define DET_BUTTON_RING 4 /* the selected one's gold ring */
 #define DET_BUTTON_TEXT_Y 12
 #define DET_HINT_Y 392
-/* Continue's question, over the details dimmed. */
+/* Last state's question, over the details dimmed. */
 #define ASK_W 528
 #define ASK_Y 104
 #define ASK_H 272
@@ -87,12 +87,12 @@ static const char title[] = "CHOOSE A GAME";
 static const char footer[] = "A (2 on the Wii Remote): choose    HOME: back";
 static const char footer_consoles[] = "A (2 on the Wii Remote): choose    HOME: consoles";
 static const char footer_details[] = "A (2 on the Wii Remote): choose    B (1): back";
-static const char *const button_words[LW_DETAILS_BUTTONS] = { "Play", "Continue", "Back" };
+static const char *const button_words[LW_DETAILS_BUTTONS] = { "Play", "Last state", "Back" };
 static const char ask_title[] = "REPLACE YOUR IN-GAME SAVE?";
 static const char *const ask_lines[] = { "Your in-game save is newer than this save state.",
-	                                     "Continue puts back the save of the state's moment:",
+	                                     "Last state puts back the save of the state's moment:",
 	                                     "what you saved after it is lost." };
-static const char *const ask_words[2] = { "Cancel", "Continue" };
+static const char *const ask_words[2] = { "Cancel", "Replace" };
 /* (On the GameCube controller, back is Start + Z held a second: input.c.) */
 
 void lw_game_list_init(struct lw_game_list *l)
@@ -345,7 +345,7 @@ bool lw_game_list_close_details(struct lw_game_list *l)
 	return true;
 }
 
-/* Continue's question: Cancel or Continue. */
+/* Last state's question: Cancel or Replace. */
 static enum lw_list_action ask_input(struct lw_game_list *l, unsigned ev)
 {
 	switch (ev) {
@@ -1081,7 +1081,7 @@ static void when_words(long long t, char *out, size_t size)
 	         tm.tm_hour, tm.tm_min);
 }
 
-/* Continue's question over the details, dimmed as the HOME menu dims the
+/* Last state's question over the details, dimmed as the HOME menu dims the
  * game (the cover too: its see-through pixels become the dimmed ones). */
 static void draw_question(struct lw_game_list *l, uint32_t *pixels, size_t pitch, int w, int h,
                           int s)

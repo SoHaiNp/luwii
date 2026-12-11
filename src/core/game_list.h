@@ -32,13 +32,13 @@
  * game; its details open (#16, part 2), as the maintainer chose from a
  * second preview (2026-12-11): its cover, its name in letters twice the
  * size, its console, file, battery save and save states, and the buttons
- * Play, Continue (from its newest save state; dimmed without one) and
+ * Play, Last state (from its newest save state; dimmed without one) and
  * Back. Left and right move between them, A presses one, B (and HOME,
  * through lw_game_list_close_details) goes back to the list on that game.
  * When the battery save was written after that state and is not the one
- * inside it (the platform reads both then), Continue
+ * inside it (the platform reads both then), Last state
  * would put the state's older save back: the line under the buttons says
- * so, and Continue asks first
+ * so, and Last state asks first
  * (Cancel selected; B, HOME and Cancel go back to the details), with the
  * two files' dates (the maintainer's choice, 2026-12-11).
  * Presses and repeats as core/nav.h: a button already held at the
@@ -95,14 +95,14 @@ enum lw_list_action {
 	LW_LIST_MOVED,   /* the selection moved: draw again */
 	LW_LIST_DETAILS, /* the selected game's details opened: its saves, then draw */
 	LW_LIST_PICKED,  /* Play: the selected game */
-	LW_LIST_CONTINUE /* Continue: the selected game from its newest save state */
+	LW_LIST_CONTINUE /* Last state: the selected game from its newest save state */
 };
 
 /* A game's saves, as the platform found them (for its details). */
 struct lw_list_saves {
 	bool battery;
 	unsigned states;          /* bit k: slot k + 1 (of LW_GAME_LIST_STATE_SLOTS) */
-	unsigned newest;          /* the newest state's slot (from 0): Continue's */
+	unsigned newest;          /* the newest state's slot (from 0): Last state's */
 	long long battery_time;   /* the files' times (seconds, the console's clock; */
 	long long state_time;     /* 0: unknown): the battery save's, the newest state's */
 	bool held;                /* the battery save is inside that state, byte for
@@ -153,8 +153,8 @@ struct lw_game_list {
 	bool marquee_started;
 	int marquee_drawn;   /* the selected name's offset last drawn (-1: it fits) */
 	/* The selected game's details (#16, part 2): open, the button on,
-	 * its saves as lw_game_list_set_saves gave them; Continue's question
-	 * open, and its button (0 Cancel, 1 Continue). */
+	 * its saves as lw_game_list_set_saves gave them; Last state's question
+	 * open, and its button (0 Cancel, 1 Last state). */
 	bool details;
 	unsigned button;
 	struct lw_list_saves saves;
@@ -207,13 +207,13 @@ enum lw_cover_state lw_game_list_cover_state(const struct lw_game_list *l, size_
 /* The selected game's saves, for its details (after LW_LIST_DETAILS):
  * copied (slots past LW_GAME_LIST_STATE_SLOTS dropped). */
 void lw_game_list_set_saves(struct lw_game_list *l, const struct lw_list_saves *saves);
-/* Whether the battery save is newer than the state Continue loads and not
- * held in it: Continue then asks first. (A state loaded writes its save
+/* Whether the battery save is newer than the state Last state loads and not
+ * held in it: Last state then asks first. (A state loaded writes its save
  * over the battery save, newer then but the same; a battery write handed
  * over just before a state may reach the card just after it, the same
  * too: no question for them. The times alone say only when to compare.) */
 bool lw_game_list_save_newer(const struct lw_game_list *l);
-/* Closes Continue's question, else the details (HOME there): one step
+/* Closes Last state's question, else the details (HOME there): one step
  * back. false if neither was open (HOME is then the platform's way out). */
 bool lw_game_list_close_details(struct lw_game_list *l);
 

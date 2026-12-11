@@ -918,7 +918,7 @@ struct session {
 	 * the same), set as each game loads. */
 	char save_dir[PATH_MAX_LEN], states_dir[PATH_MAX_LEN];
 	const char *old_save_dir; /* luwii/saves: v0.1.0's, all cores' (#109) */
-	int continue_slot; /* Continue in the game's details (#16): its slot, else -1 */
+	int continue_slot; /* Last state in the game's details (#16): its slot, else -1 */
 	const char *menu_keys, *menu_shot; /* --test-menu: the first game only */
 	unsigned menu_scripts, menu_opens; /* its scripts ('|'), the menus opened so far */
 	unsigned long max_frames, slow_ms, menu_frame, menu_gap;
@@ -1055,7 +1055,7 @@ static enum lw_savestate_result home_save_state(unsigned slot)
 
 	/* The battery save's changes not yet handed over go to the save
 	 * writer first, so they usually reach the card before the state (the
-	 * details' Continue compares the two, #16; one that lands after it
+	 * details' Last state compares the two, #16; one that lands after it
 	 * holds the state's save RAM, so it asks nothing for it). */
 	(void)lw_battery_flush(&battery, clock_ms());
 	return lw_savestate_save(slot, &frame);
@@ -1155,7 +1155,7 @@ static enum played play_game(struct session *ss, const char *rom)
 
 		(void)lw_savestate_open(ss->states_dir, strlen(ss->base), rom, &io);
 	}
-	/* Continue in the game's details (#16): its newest save state, before
+	/* Last state in the game's details (#16): its newest save state, before
 	 * the first frame. The achievements' set loads after it, so they start
 	 * from that moment (the state's progress is read only into a set
 	 * already loaded, as Load state in the HOME menu). Said on screen:
@@ -1166,7 +1166,7 @@ static enum played play_game(struct session *ss, const char *rom)
 		char said[64], text[128];
 
 		lw_savestate_message(r, slot, said, sizeof said);
-		snprintf(text, sizeof text, "continue: %s%s", said,
+		snprintf(text, sizeof text, "last state: %s%s", said,
 		         r == LW_SAVESTATE_LOADED ? "" : "; the game starts from its beginning");
 		if (r == LW_SAVESTATE_LOADED)
 			LW_LOGI(MOD, "%s", text);

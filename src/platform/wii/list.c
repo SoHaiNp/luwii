@@ -674,11 +674,11 @@ struct list_screen {
 	struct lw_game_list *l;
 	const char *base;
 	const struct lw_wii_console *console;
-	int state; /* Continue: the slot; else -1 */
+	int state; /* Last state: the slot; else -1 */
 };
 
 /* The largest battery save and state read to compare them (bigger: not
- * compared, so Continue asks). */
+ * compared, so Last state asks). */
 #define HELD_SAVE_MAX (1u << 20)
 #define HELD_STATE_MAX (8u << 20)
 
@@ -726,7 +726,7 @@ static unsigned char *read_small(const char *path, size_t max, size_t *size)
 
 /* Whether the battery save at save_path is inside the state of slot (from
  * 0) in dir: a state loaded since wrote its save over it, so it is newer
- * but loses nothing. Unread or too big: not held (Continue asks). */
+ * but loses nothing. Unread or too big: not held (Last state asks). */
 static bool save_held(const char *save_path, const char *dir, const char *game, unsigned slot)
 {
 	char path[LW_SAVE_PATH_MAX + 8], ext[16];
@@ -791,9 +791,9 @@ static enum screen_step list_input(void *ctx, unsigned buttons, uint32_t now_ms)
 	enum lw_list_action action = lw_game_list_input(ls->l, buttons, now_ms);
 
 	if (!asking && ls->l->asking)
-		LW_LOGI(MOD, "game list: Continue asks first (the battery save is newer)");
+		LW_LOGI(MOD, "game list: Last state asks first (the battery save is newer)");
 	else if (asking && !ls->l->asking)
-		LW_LOGI(MOD, "game list: Continue %s", action == LW_LIST_CONTINUE
+		LW_LOGI(MOD, "game list: Last state %s", action == LW_LIST_CONTINUE
 		                                               ? "confirmed: the battery save will be replaced"
 		                                               : "not asked: back to the details");
 	switch (action) {
@@ -823,7 +823,7 @@ static bool list_home(void *ctx)
 	if (!lw_game_list_close_details(ls->l))
 		return false;
 	LW_LOGI(MOD, "game list: %s by HOME",
-	        asking ? "Continue not asked: back to the details" : "details closed");
+	        asking ? "Last state not asked: back to the details" : "details closed");
 	return true;
 }
 
@@ -945,7 +945,7 @@ enum lw_wii_list lw_wii_game_list(const char *base, const struct lw_wii_console 
 
 		LW_LOGI(MOD, "game list: picked %s", name);
 		if (ls.state >= 0)
-			LW_LOGI(MOD, "game list: Continue, from its save state in slot %d", ls.state + 1);
+			LW_LOGI(MOD, "game list: Last state, from its save state in slot %d", ls.state + 1);
 		*state = ls.state;
 		if (len < 0 || len >= (int)size) {
 			LW_LOGE(MOD, "the path of %s is too long", name);

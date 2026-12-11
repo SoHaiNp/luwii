@@ -2572,14 +2572,14 @@ def run_save_states(dol, outdir):
 
 def run_details(dol, outdir):
     """A game's details (#16, part 2): A in the list opens them; B, HOME and
-    Back go back to the list; Play starts the game; Continue starts it from
+    Back go back to the list; Play starts the game; Last state starts it from
     its newest save state, before its first frame."""
     base = fresh_card()
     with open(os.path.join(base, "roms", "counter.gb"), "wb") as f:
         f.write(battery_rom.make_rom())
     # The list's first showing: the details opened and left by B, by HOME
     # and by Back, then Play. In the game: Save state into slot 1 (frame
-    # 30), Quit game (frame 90). The list again: the details, Continue.
+    # 30), Quit game (frame 90). The list again: the details, Last state.
     with open(os.path.join(base, "args.txt"), "w") as f:
         f.write(f"--frames {STATE_FRAMES} --no-achievements --test-consoles a "
                 "--test-list \"a,b,a,home,a,right,right,a,a,a|a,right,a\" "
@@ -2595,8 +2595,8 @@ def run_details(dol, outdir):
                               "[state] I saved slot 1: ", "[home] I chosen: Quit game",
                               "game list: details of counter.gb: battery save yes, save states "
                               "0x001 (newest slot 1)",
-                              "game list: Continue, from its save state in slot 1",
-                              "[state] I loaded slot 1: ", "continue: Loaded slot 1",
+                              "game list: Last state, from its save state in slot 1",
+                              "[state] I loaded slot 1: ", "last state: Loaded slot 1",
                               "pacing: "], "details")
     # Before the game's first frame: the load comes before the pacing's
     # line (the last before the game's loop) of the second game.
@@ -2604,17 +2604,17 @@ def run_details(dol, outdir):
         problems.append(f"the details opened {log.count('game list: details of counter.gb')} "
                         "times, expected 5 (four in the first showing, one after Quit game)")
     if log.count("game list: picked counter.gb") != 2:
-        problems.append("the game was not picked twice (Play, then Continue)")
+        problems.append("the game was not picked twice (Play, then Last state)")
     # The counter ROM counts each start in its save: Play counts 1, saved
-    # in the state; Continue loads the state before the game's first frame,
+    # in the state; Last state loads the state before the game's first frame,
     # so its start is not counted again (from its beginning: 2).
     srm = os.path.join(base, SAVES, "counter.srm")
     count = battery_rom.counter(open(srm, "rb").read()) if os.path.isfile(srm) else None
     if count != 1:
         problems.append(f"counter.srm holds {count} at exit, expected 1: the state's (2 if "
-                        "Continue started the game from its beginning)")
-    if "Continue asks first" in log:
-        problems.append("Continue asked, though the battery save was not newer than the state")
+                        "Last state started the game from its beginning)")
+    if "Last state asks first" in log:
+        problems.append("Last state asked, though the battery save was not newer than the state")
     problems += ["unexpected: " + n for n in ours_noisy(log)]
     problems += exit_problems(log, f"--frames {STATE_FRAMES} done")
     if problems:
@@ -2622,8 +2622,8 @@ def run_details(dol, outdir):
 
     # A battery save newer than the state: Play counts 1; Save state (the
     # battery save written first, so not newer); after DETAILS_GAP frames
-    # Reset counts 2, written seconds after the state; Quit game. Continue
-    # then says so and asks; B goes back to the details; Continue again,
+    # Reset counts 2, written seconds after the state; Quit game. Last state
+    # then says so and asks; B goes back to the details; Last state again,
     # right, A: the state's 1 at exit.
     base = fresh_card()
     srm = os.path.join(base, SAVES, "counter.srm")
@@ -2643,16 +2643,16 @@ def run_details(dol, outdir):
                               "[home] I chosen: Reset", "[home] I chosen: Quit game",
                               "save states 0x001 (newest slot 1); the battery save is newer than "
                               "that state",
-                              "game list: Continue asks first",
-                              "game list: Continue not asked: back to the details",
-                              "game list: Continue asks first",
-                              "game list: Continue confirmed: the battery save will be replaced",
-                              "game list: Continue, from its save state in slot 1",
+                              "game list: Last state asks first",
+                              "game list: Last state not asked: back to the details",
+                              "game list: Last state asks first",
+                              "game list: Last state confirmed: the battery save will be replaced",
+                              "game list: Last state, from its save state in slot 1",
                               "[state] I loaded slot 1: ", "pacing: "], "newer save")
     count = battery_rom.counter(open(srm, "rb").read()) if os.path.isfile(srm) else None
     if count != 1:
         problems.append(f"newer save: counter.srm holds {count} at exit, expected 1: the "
-                        "state's, once Continue was confirmed")
+                        "state's, once Last state was confirmed")
     problems += ["newer save, unexpected: " + n for n in ours_noisy(log)]
     problems += exit_problems(log, f"--frames {DETAILS_FRAMES} done")
     if problems:
@@ -2663,7 +2663,7 @@ def run_details(dol, outdir):
     # within one: Dolphin makes the card again from the folder at each
     # start): Save state (1), Reset (2), Load state (1 again, written over
     # the battery save), Quit game; the details say newer but the one
-    # inside the state, and Continue goes at once.
+    # inside the state, and Last state goes at once.
     base = fresh_card()
     srm = os.path.join(base, SAVES, "counter.srm")
     with open(os.path.join(base, "roms", "counter.gb"), "wb") as f:
@@ -2682,19 +2682,19 @@ def run_details(dol, outdir):
     problems = in_order(log, ["[home] I chosen: Save state", "[home] I chosen: Reset",
                               "[home] I chosen: Load state", "[home] I chosen: Quit game",
                               "the battery save is newer than that state, but the one inside it",
-                              "game list: Continue, from its save state in slot 1",
+                              "game list: Last state, from its save state in slot 1",
                               "[state] I loaded slot 1: "], "held save")
-    if "Continue asks first" in log:
-        problems.append("held save: Continue asked, though the battery save was the state's")
+    if "Last state asks first" in log:
+        problems.append("held save: Last state asked, though the battery save was the state's")
     count = battery_rom.counter(open(srm, "rb").read()) if os.path.isfile(srm) else None
     if count != 1:
         problems.append(f"held save: counter.srm holds {count} at exit, expected 1")
     problems += ["held save, unexpected: " + n for n in ours_noisy(log)]
     problems += exit_problems(log, f"--frames {HELD_FRAMES} done")
-    return problems or ("the details opened by A and left by B, HOME and Back; Play; Continue "
+    return problems or ("the details opened by A and left by B, HOME and Back; Play; Last state "
                         "loaded slot 1 before the first frame (the save at exit is the state's); "
-                        "with a battery save newer than the state, Continue asked, B went back, "
-                        "Continue confirmed loaded it; that save, newer but the state's, asked "
+                        "with a battery save newer than the state, Last state asked, B went back, "
+                        "Last state confirmed loaded it; that save, newer but the state's, asked "
                         "nothing")
 
 
