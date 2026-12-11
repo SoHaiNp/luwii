@@ -43,7 +43,7 @@ These are RetroArch's default keys (plus Backspace as a second Select), by physi
 - LuWii reads the first file inside with an extension the core takes (Gambatte: `.gb`, `.gbc`, `.dmg`); a readme before it does not matter.
 - Its battery save is named after the zip (`<game>.srm`, as RetroArch names it), so a game zipped or not shares the same save. RetroAchievements knows it by the game inside, as the loose ROM.
 - A zip that is damaged, holds no game, or holds a game over 8 MiB is refused with a message saying which. `.7z` is not read.
-- On the Wii, a console's game list shows a zip only if it holds a game of that console (#114, #115), and its card on the consoles screen counts it: a SNES game's zip is left out of both lists, and a zip holding a Game Boy and a NES game is in both (picked in one, it opens that list's game). Only the zip's directory is read (no game is decompressed), and only once: `luwii/cache/zips.txt` keeps the extensions of the files in each zip, with the zip's size and time, and a zip the same size and time is not opened again. The file is rebuilt if it is deleted or damaged. The log says how long reading `luwii/roms` took, how many zips were known and how many read, and names the zips left out (the first 10). A zip that cannot be read stays in the list (in every console's, counted on each card), so that opening it says why, and so does one whose files have names too long to read. The size and time come with the folder's listing, so a list of known zips opens no file. The SD card is mounted with a 2 MB cache (libfat's own is 128 KB), so that opening many zips the first time does not read the folder again for each: on a USB drive, which keeps libfat's cache, building the file is slower. Measured on a Wii with 706 zips on the SD card: 3.0 s the first time, 0.33 s after (11.9 s before the index and the larger cache).
+- On the Wii, a console's game list shows a zip only if it holds a game of that console (#114, #115), and its card on the consoles screen counts it: a SNES game's zip is left out of both lists, and a zip holding a Game Boy and a NES game is in both (picked in one, it opens that list's game). Only the zip's directory is read (no game is decompressed), and only once: a file per folder keeps the extensions of the files in each zip, with the zip's size and time, and a zip the same size and time is not opened again (`luwii/cache/zips.txt` for `luwii/roms`, `luwii/cache/zips-<console>.txt` for a console's folder, wherever it is: #113). In a console's folder, a zip with none of that console's games inside is left out. The file is rebuilt if it is deleted or damaged. The log says how long reading each folder took, how many zips were known and how many read, and names the zips left out (the first 10). A zip that cannot be read stays in the list (in every console's, counted on each card), so that opening it says why, and so does one whose files have names too long to read. The size and time come with the folder's listing, so a list of known zips opens no file. The SD card is mounted with a 2 MB cache (libfat's own is 128 KB), so that opening many zips the first time does not read the folder again for each: on a USB drive, which keeps libfat's cache, building the file is slower. Measured on a Wii with 706 zips on the SD card: 3.0 s the first time, 0.33 s after (11.9 s before the index and the larger cache).
 
 **The headless runner** (`build/linux/luwii-headless`) runs a game without a window, for tests: see [Testing](testing.md#the-headless-runner-by-hand). It talks to RetroAchievements only with `--achievements`, saves only with `--save-dir DIR`, and writes save states only with `--state-dir DIR` (`--test-state`, see [Save states](#save-states)).
 
@@ -105,11 +105,11 @@ On exit the program waits up to 5 s for requests still in flight (an unlock abov
 
 ## In Dolphin
 
-Flatpak `org.DolphinEmu.dolphin-emu`. Put a game in the virtual SD card's `luwii/roms/` folder, then:
+Flatpak `org.DolphinEmu.dolphin-emu`. Put a game in the virtual SD card's `luwii/roms/gb/` folder (or `luwii/roms/nes/`, or `luwii/roms/`), then:
 
 ```sh
-mkdir -p ~/.var/app/org.DolphinEmu.dolphin-emu/data/luwii-dev/sd/luwii/roms
-cp roms/<game>.gb ~/.var/app/org.DolphinEmu.dolphin-emu/data/luwii-dev/sd/luwii/roms/
+mkdir -p ~/.var/app/org.DolphinEmu.dolphin-emu/data/luwii-dev/sd/luwii/roms/gb
+cp roms/<game>.gb ~/.var/app/org.DolphinEmu.dolphin-emu/data/luwii-dev/sd/luwii/roms/gb/
 tools/build.sh . wii
 tools/run-dolphin.sh build/wii/luwii.dol 600     # at most 10 minutes (default 60 s)
 tools/run-dolphin.sh spikes/m0-hello/m0-hello.dol 40
@@ -138,6 +138,13 @@ Or copy `build/wii/apps/luwii/` to `apps/luwii/` on the SD card: it shows up in 
 - **What it takes:** a ROM path (it starts directly, without the consoles screen and the list), `--option KEY=VALUE`, `--log-level`, `--core-debug`, `--no-achievements`, `--ra-host URL`, `--overlay`.
 - **Tests:** the `--test-*` options are for the Dolphin test; see [Testing](testing.md#the-dolphin-test).
 - **Measuring:** `--bench N` and `--bench-keys`, what a core costs per frame; see [Benchmark](benchmark.md).
+
+**Where the Wii looks for games** (#113): each console in its own folder, then the old one.
+- `luwii/roms/<console>/`, the console being its core's `CORE_SYSTEM` (`luwii/roms/gb/`, `luwii/roms/nes/`, as the saves' folders): only that console's games are read there. LuWii makes these folders at start (and the release zip has them), empty.
+- `luwii/roms/`, the one folder of 0.1 and 0.2, is still read for every console: a loose file goes to the console whose extensions it has, a zip to each console it holds a game of (below). LuWii never moves a player's games.
+- A name in both is listed once (case ignored, as FAT does), from the console's folder (the log names the first 10 left in `luwii/roms`, `listed from luwii/roms/gb`). A file of another console in a console's folder is left out (counted in the log).
+- `roms.<console>=<folder>` in `luwii/settings.cfg` puts a console's games elsewhere, in place of `luwii/roms/<console>/`: a whole path, device included (`roms.nes=usb:/roms/nes`, `roms.gb=sd:/vbagx/roms`), blanks around the `=` and a trailing `/` dropped, an empty value back to the default. A `roms.` line that cannot be taken (a path over 255 bytes, a bad name) and one naming no console of the program (`roms.gbc`) are warned about in the log. A collection already somewhere else is used where it is; `luwii/roms/<console>/` is then neither read nor made. A folder set that cannot be read is named in the log and on its console's card ("Cannot read usb:/roms/nes", "Check roms.nes in luwii/settings.cfg."), shown whenever the card is selected (and the screen starts on it when no card has games); its games in `luwii/roms` still count. A program of one core, which has no consoles screen, says it on its "No game found" screen. Written by hand for now (the settings screen is #36): when a setting changes on the Wii (achievements on or off), the file is written again with every key LuWii knows, these included, and nothing else (comments go).
+- The last game of each console is kept by its file name (`luwii/last-game/<console>.dat`), whichever folder it is in.
 
 **Controllers.** The buttons players see are in the Wiki's [Controls](https://github.com/SoHaiNp/luwii/wiki/Controls). For cores: the Classic's x / y / L / R / ZL / ZR and the GameCube's X / Y / L / R are the RetroPad's X / Y / L / R (/ L2 / R2); the GameCube's Z is Select.
 

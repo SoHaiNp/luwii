@@ -618,7 +618,7 @@ ifeq ($(PROGRAM),luwii)
 	cp $< $@
 else
 	sed -e 's|<name>LuWii</name>|<name>LuWii ($(CORES))</name>|' \
-	    -e 's|^This version plays .*|This test build runs the $(CORES) core(s) only: games go in luwii/roms on the SD card or a USB drive, loose or inside a .zip, with battery saves.|' \
+	    -e 's|^This version plays .*|This test build runs the $(CORES) core(s) only: games go in luwii/roms/<console> (or luwii/roms) on the SD card or a USB drive, loose or inside a .zip, with battery saves.|' \
 	    $< > $@
 	@grep -q 'This test build runs the' $@ || { echo "meta.xml: the description was not replaced" >&2; exit 1; }
 endif
@@ -630,7 +630,8 @@ $(WII_APP)/icon.png: dist/wii/icon.png
 	cp $< $@
 
 # The release zip (#82): unpacked at the root of an SD card, it gives
-# apps/luwii/ (the app above) and an empty luwii/roms/ for the games.
+# apps/luwii/ (the app above) and luwii/roms/ with an empty folder per
+# console for its games (roms/gb/, roms/nes/: #113).
 # tools/make-release.py checks the app first (every file there, meta.xml's
 # version the program's, the icon's size, a commit in SOURCE.txt); CI's
 # release workflow (and the PR CI) add RELEASE=1, which also requires a clean
@@ -645,7 +646,7 @@ release: wii check-licenses
 	  echo "the release zip carries apps/luwii only, with every core ($(DEFAULT_CORES)):" \
 	       "CORES=$(CORES) is for testing" >&2; exit 1; }
 	python3 tools/make-release.py --app $(WII_APP) --version $(VERSION) --out $(RELEASE_ZIP) \
-	  $(foreach c,$(CORES),--require licenses/$($(c)_LICENSE_AS)) \
+	  $(foreach c,$(CORES),--require licenses/$($(c)_LICENSE_AS) --rom-folder $($(c)_SYSTEM)) \
 	  --elf $(WII_ELF) --elf-out $(RELEASE_ELF_ZIP) $(if $(filter 1,$(RELEASE)),--release)
 
 # Local only: needs the Dolphin Flatpak and builds the Wii program through

@@ -103,8 +103,8 @@ static size_t count_color(int w, int x0, int x1, int y0, int y1, uint32_t color)
 static void two(struct lw_console_list *l, size_t gb, size_t nes)
 {
 	lw_console_list_init(l);
-	CHECK(lw_console_list_add(l, "Game Boy", "Game Boy and Game Boy Color", GB, gb));
-	CHECK(lw_console_list_add(l, "NES", "NES and Famicom", NES, nes));
+	CHECK(lw_console_list_add(l, "Game Boy", "Game Boy and Game Boy Color", GB, "luwii/roms/gb", gb));
+	CHECK(lw_console_list_add(l, "NES", "NES and Famicom", NES, "luwii/roms/nes", nes));
 }
 
 int main(int argc, char **argv)
@@ -123,19 +123,24 @@ int main(int argc, char **argv)
 	two(&l, 3, 0);
 	CHECK(l.count == 2 && lw_console_list_games(&l) == 3);
 	CHECK(strcmp(l.cards[0].why[0], "No Game Boy games") == 0 &&
-	      strcmp(l.cards[0].why[1], "Put a .gb, .gbc, .dmg or .zip file in luwii/roms.") == 0);
+	      strcmp(l.cards[0].why[1], "Put a .gb, .gbc, .dmg or .zip file in luwii/roms/gb.") == 0);
 	CHECK(strcmp(l.cards[1].why[0], "No NES games") == 0 &&
 	      strcmp(l.cards[1].why[1],
-	             "Put a .fds, .nes, .unf, .unif or .zip file in luwii/roms.") == 0);
+	             "Put a .fds, .nes, .unf, .unif or .zip file in luwii/roms/nes.") == 0);
 	for (i = 2; i < LW_CONSOLE_LIST_MAX; i++)
-		CHECK(lw_console_list_add(&l, "More", "More", GB, 1));
-	CHECK(!lw_console_list_add(&l, "One too many", "", GB, 1) && l.count == LW_CONSOLE_LIST_MAX);
+		CHECK(lw_console_list_add(&l, "More", "More", GB, "luwii/roms/more", 1));
+	CHECK(!lw_console_list_add(&l, "One too many", "", GB, "x", 1) && l.count == LW_CONSOLE_LIST_MAX);
 	/* Too many extensions to name: none cut in the middle. */
 	memset(long_ext, 'x', sizeof long_ext - 1);
 	long_ext[sizeof long_ext - 1] = '\0';
 	lw_console_list_init(&l);
-	CHECK(lw_console_list_add(&l, "Odd", "Odd", long_ext, 0));
-	CHECK(strcmp(l.cards[0].why[1], "Put its games in luwii/roms.") == 0);
+	CHECK(lw_console_list_add(&l, "Odd", "Odd", long_ext, "luwii/roms/odd", 0));
+	CHECK(strcmp(l.cards[0].why[1], "Put its games in luwii/roms/odd.") == 0);
+	/* A folder set in settings.cfg (#113): named as written. */
+	lw_console_list_init(&l);
+	CHECK(lw_console_list_add(&l, "NES", "NES and Famicom", NES, "usb:/roms/nes", 0));
+	CHECK(strcmp(l.cards[0].why[1],
+	             "Put a .fds, .nes, .unf, .unif or .zip file in usb:/roms/nes.") == 0);
 
 	/* Where it starts: the last used if it has games, else the first that
 	 * has, else the first. */
@@ -243,6 +248,24 @@ int main(int argc, char **argv)
 	CHECK(count_color(640, 40, 600, 340, 420, LW_OSD_COLOR_TEXT) > 0);
 	CHECK(count_color(640, 40, 304, 110, 112, LW_OSD_COLOR_GOLD) == 264 * 2);
 
+	/* A console whose folder cannot be read (#113): its problem shows
+	 * whenever it is selected, before any pick, games or not; the other
+	 * card shows no message; a pick still opens it if it has games. */
+	two(&l, 3, 2);
+	lw_console_list_problem(&l, 1, "Cannot read usb:/roms/nes",
+	                        "Check roms.nes in luwii/settings.cfg.");
+	lw_console_list_problem(&l, 9, "no such card", "nothing happens");
+	CHECK(l.cards[1].problem && !l.cards[0].problem &&
+	      strcmp(l.cards[1].why[0], "Cannot read usb:/roms/nes") == 0);
+	lw_console_list_select(&l, 0);
+	lw_console_list_draw(&l, pix, 640, 640, 480);
+	CHECK(count_color(640, 40, 600, 340, 420, LW_OSD_COLOR_TEXT) == 0);
+	lw_console_list_select(&l, 1);
+	reference(argv[1], argv[2], update, "consoles-problem-640x480.ppm", &l, 640, 480);
+	CHECK(count_color(640, 40, 600, 340, 420, LW_OSD_COLOR_TEXT) > 0);
+	CHECK(lw_console_list_input(&l, 0, 0) == LW_CONSOLES_NONE);
+	CHECK(lw_console_list_input(&l, LW_NAV_PICK, 16) == LW_CONSOLES_PICKED);
+
 	/* Twice the size: everything twice as large (the gold rule). */
 	two(&l, 3, 1);
 	lw_console_list_draw(&l, pix, 1280, 1280, 960);
@@ -251,7 +274,7 @@ int main(int argc, char **argv)
 
 	/* Three consoles share the row inside the margins. */
 	two(&l, 3, 1);
-	CHECK(lw_console_list_add(&l, "Third", "A third console", GB, 2));
+	CHECK(lw_console_list_add(&l, "Third", "A third console", GB, "luwii/roms/third", 2));
 	lw_console_list_draw(&l, pix, 640, 640, 480);
 	CHECK(count_color(640, 0, 40, 0, 480, LW_OSD_COLOR_PANEL) == 40 * 480);
 	CHECK(count_color(640, 600, 640, 0, 480, LW_OSD_COLOR_PANEL) == 40 * 480);

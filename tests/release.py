@@ -3,8 +3,9 @@
 build needed.
 
 - A good app gives a zip with apps/luwii/ (every file, the licenses folder
-  included) and an empty luwii/roms/, nothing else; the same folder gives
-  the same bytes twice (reproducible).
+  included) and luwii/roms/ with an empty folder per --rom-folder (#113),
+  nothing else; the same folder gives the same bytes twice (reproducible);
+  a --rom-folder that is not one lowercase word is refused.
 - Each thing a player would trip on stops it, named: a missing file, a
   file left from an older build, an
   icon that is not 128x48 or not a PNG, meta.xml's version not the
@@ -81,10 +82,10 @@ def main():
             failures.append(what)
             print("FAIL " + what)
 
-    # A good app.
+    # A good app, with a folder per console for the games (#113).
     make_app(app)
     out = os.path.join(opts.out, "good.zip")
-    p = run(app, out)
+    p = run(app, out, "--rom-folder", "nes", "--rom-folder", "gb", "--rom-folder", "gb")
     check(p.returncode == 0, "a good app is zipped (%s)" % p.stderr.strip())
     if p.returncode == 0:
         with zipfile.ZipFile(out) as z:
@@ -93,12 +94,14 @@ def main():
                 "apps/", "apps/luwii/", "apps/luwii/boot.dol", "apps/luwii/icon.png",
                 "apps/luwii/licenses/", "apps/luwii/licenses/LuWii-MIT.txt",
                 "apps/luwii/licenses/SOURCE.txt", "apps/luwii/luwii-source.tar.gz",
-                "apps/luwii/meta.xml", "luwii/", "luwii/roms/"]),
-                  "the zip holds apps/luwii/ and an empty luwii/roms/, nothing else: %r" % names)
+                "apps/luwii/meta.xml", "luwii/", "luwii/roms/", "luwii/roms/gb/",
+                "luwii/roms/nes/"]),
+                  "the zip holds apps/luwii/ and luwii/roms/ with an empty folder per console, "
+                  "nothing else: %r" % names)
             check(z.read("apps/luwii/icon.png") == png(128, 48), "the files are copied as they are")
             check(z.testzip() is None, "the zip reads back without a CRC error")
         first = open(out, "rb").read()
-        p = run(app, out)
+        p = run(app, out, "--rom-folder", "gb", "--rom-folder", "nes")
         check(p.returncode == 0 and open(out, "rb").read() == first,
               "the same app gives the same bytes (reproducible)")
 
@@ -156,6 +159,10 @@ def main():
           "a file that is no ELF stops both zips (exit %d: %s)" % (p.returncode, p.stderr.strip()))
     p = run(app, out, "--elf", elf)
     check(p.returncode == 2, "--elf without --elf-out is refused (exit %d)" % p.returncode)
+    for bad in ("../x", "Game Boy", "NES", ""):
+        p = run(app, os.path.join(opts.out, "bad-folder.zip"), "--rom-folder", bad)
+        check(p.returncode == 2 and not os.path.exists(os.path.join(opts.out, "bad-folder.zip")),
+              "--rom-folder %r is refused (exit %d)" % (bad, p.returncode))
 
     # A core's license the Makefile requires (--require, #115).
     make_app(app)

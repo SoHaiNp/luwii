@@ -530,7 +530,9 @@ static const char *find_base(void)
 /* The first ROM in base/roms (one of the core's extensions, or a .zip
  * holding one: lw_cli_is_game_file), in
  * alphabetical order (case ignored): the game of a test run (--frames)
- * given none, as before the game list. */
+ * given none, as before the game list. Only base/roms, not the consoles'
+ * folders (#113): the Dolphin cases and the benchmark put their game
+ * there. */
 static bool first_rom(const char *base, const char *extensions, char *out, size_t size)
 {
 	char dir[PATH_MAX_LEN], best[256] = "";
@@ -554,6 +556,48 @@ static bool first_rom(const char *base, const char *extensions, char *out, size_
 	if (!best[0])
 		return false;
 	return snprintf(out, size, "%s/%s", dir, best) < (int)size;
+}
+
+/* The "no game" screen's words: where the games go. Too long to say
+ * whole: never a word cut in the middle. */
+static void no_game_message(char *out, size_t size, const struct lw_wii_console *consoles, size_t n,
+                            const char *extensions)
+{
+	char kinds[96];
+	size_t used, i;
+	int len;
+
+	if (n == 1 && consoles[0].folder_set && !is_dir(consoles[0].folder)) {
+		/* A program of one console has no consoles screen to say it. */
+		if (snprintf(out, size, "No game found: cannot read %s (roms.%s in luwii/settings.cfg).",
+		             consoles[0].folder, consoles[0].system) < (int)size)
+			return;
+		snprintf(out, size, "No game found: cannot read the folder of roms.%s in "
+		         "luwii/settings.cfg.", consoles[0].system);
+		return;
+	}
+	if (n == 1) {
+		/* "put a .gb, .gbc, .dmg or .zip file in luwii/roms/gb." */
+		if (lw_extensions_describe(extensions, kinds, sizeof kinds) &&
+		    snprintf(out, size, "No game found: put a %s file in %s.", kinds,
+		             consoles[0].shown) < (int)size)
+			return;
+		if (snprintf(out, size, "No game found: put a game in %s.", consoles[0].shown) <
+		    (int)size)
+			return;
+	} else if (n > 1) {
+		/* "put games in luwii/roms/gb or luwii/roms/nes." */
+		len = snprintf(out, size, "No game found: put games in");
+		for (i = 0; len > 0 && (size_t)len < size && i < n; i++) {
+			used = (size_t)len;
+			len = snprintf(out + used, size - used, "%s%s%s", i == 0 ? " " :
+			               i + 1 == n ? " or " : ", ", consoles[i].shown, i + 1 == n ? "." : "");
+			len = len < 0 ? -1 : (int)used + len;
+		}
+		if (len > 0 && (size_t)len < size)
+			return;
+	}
+	snprintf(out, size, "No game found: put a game in luwii/roms.");
 }
 
 /* base/args.txt, whole, NUL-terminated, in a static buffer (the words
@@ -1595,10 +1639,9 @@ int main(int argc, char **argv)
 	struct lw_frontend_config config;
 	struct lw_platform platform;
 	const char *extensions; /* every core's: what the program plays */
-	/* "No game found: put a .gb, .gbc, .dmg, .fds, .nes, .unf, .unif or .zip
-	 * file in luwii/roms." */
+	/* "No game found: put games in luwii/roms/gb or luwii/roms/nes." (one
+	 * console: "put a .gb, .gbc, .dmg or .zip file in luwii/roms/gb.") */
 	static char no_game[160];
-	char kinds[96];
 	/* The health overlay's text (each second) and the log's (#13). */
 	static struct lw_health health_screen, health_log;
 	static struct session ss;
@@ -1606,8 +1649,11 @@ int main(int argc, char **argv)
 	const char *base, *rom = NULL, *shot = NULL, *log_spec = NULL, *ra_host = NULL;
 	const char *list_keys = NULL, *list_shot = NULL, *menu_keys = NULL, *menu_shot = NULL;
 	const char *consoles_keys = NULL, *consoles_shot = NULL, *crash_shot = NULL;
-	/* The consoles screen's cards: the cores (#115). */
+	/* The consoles screen's cards: the cores (#115), with their games'
+	 * folders (#113). */
 	struct lw_wii_console consoles[LW_CORES_MAX];
+	static char rom_folders[LW_CORES_MAX][PATH_MAX_LEN], rom_shown[LW_CORES_MAX][PATH_MAX_LEN];
+	static struct lw_settings settings;
 	size_t n_consoles = 0, console = 0;
 	bool at_consoles;
 	unsigned long max_frames = 0, games = 0, menu_frame = MENU_TEST_FRAME, bench_frames = 0;
@@ -1943,6 +1989,9 @@ int main(int argc, char **argv)
 		show_error(wait, "The emulator did not start (see the log).");
 		goto out;
 	}
+	/* settings.cfg: the games' folders set by hand (#113), then the rest
+	 * for the session (achievements). */
+	lw_wii_settings_load(base, &settings);
 	/* Each core's saves folder, luwii/saves/<console>/<core> (#109, #115),
 	 * before any of its games: what GET_SAVE_DIRECTORY answered. */
 	for (i = 0; i < lw_frontend_core_count(); i++) {
@@ -1953,14 +2002,48 @@ int main(int argc, char **argv)
 		if (snprintf(dir, sizeof dir, "%s/saves/%s/%s", base, core.system, core.id) <
 		    (int)sizeof dir)
 			make_folders(dir, strlen(base));
-		/* Its card on the consoles screen (#115). */
+		/* Its card on the consoles screen (#115), and its games' folder
+		 * (#113): the one set in settings.cfg, else luwii/roms/<console>,
+		 * made here for the player to see where its games go. */
 		if (n_consoles < LW_CORES_MAX) {
-			consoles[n_consoles].system = core.system;
-			consoles[n_consoles].name = core.console;
-			consoles[n_consoles].subtitle = core.console_subtitle;
-			consoles[n_consoles].extensions = core.extensions;
+			struct lw_wii_console *c = &consoles[n_consoles];
+			const char *set = lw_settings_roms_folder(&settings, core.system);
+
+			c->system = core.system;
+			c->name = core.console;
+			c->subtitle = core.console_subtitle;
+			c->extensions = core.extensions;
+			c->folder_set = set != NULL;
+			if (set) {
+				snprintf(rom_folders[n_consoles], sizeof rom_folders[0], "%s", set);
+				snprintf(rom_shown[n_consoles], sizeof rom_shown[0], "%s", set);
+			} else {
+				snprintf(rom_folders[n_consoles], sizeof rom_folders[0], "%s/roms/%s", base,
+				         core.system);
+				snprintf(rom_shown[n_consoles], sizeof rom_shown[0], "luwii/roms/%s",
+				         core.system);
+				make_folders(rom_folders[n_consoles], strlen(base));
+			}
+			c->folder = rom_folders[n_consoles];
+			c->shown = rom_shown[n_consoles];
 			n_consoles++;
 		}
+	}
+	/* A folder set for a console this program does not play ("roms.gbc"):
+	 * never used, so said. */
+	for (i = 0; i < settings.n_roms; i++) {
+		char systems[LW_CORES_MAX * 16] = "";
+		size_t k;
+
+		for (k = 0; k < n_consoles && strcmp(consoles[k].system, settings.roms[i].system); k++)
+			;
+		if (k < n_consoles)
+			continue;
+		for (k = 0; k < n_consoles; k++)
+			snprintf(systems + strlen(systems), sizeof systems - strlen(systems), "%s%s",
+			         k ? ", " : "", consoles[k].system);
+		LW_LOGW(MOD, "settings: roms.%s names no console of this program (%s)",
+		        settings.roms[i].system, systems);
 	}
 	/* One console: no consoles screen, its list at once. */
 	at_consoles = n_consoles > 1;
@@ -1971,12 +2054,9 @@ int main(int argc, char **argv)
 	if (at_consoles)
 		console = lw_wii_last_console(base, consoles, n_consoles);
 	/* The games the list shows and the "no game" message follow the
-	 * cores (#101, #115). */
+	 * cores and their folders (#101, #115, #113). */
 	extensions = lw_frontend_extensions();
-	if (lw_extensions_describe(extensions, kinds, sizeof kinds))
-		snprintf(no_game, sizeof no_game, "No game found: put a %s file in luwii/roms.", kinds);
-	else /* too many to name: never one cut in the middle */
-		snprintf(no_game, sizeof no_game, "No game found: put a game in luwii/roms.");
+	no_game_message(no_game, sizeof no_game, consoles, n_consoles, extensions);
 	if (video_ok)
 		lw_wii_home_prepare();
 
@@ -1999,7 +2079,7 @@ int main(int argc, char **argv)
 	ss.overlay = overlay;
 	ss.health_screen = &health_screen;
 	ss.health_log = &health_log;
-	lw_wii_settings_load(base, &ss.settings);
+	ss.settings = settings;
 	/* No game given: the list, for the player to pick one (a test run
 	 * without --test-list has no one to pick: its first game). Again after
 	 * each "Quit game". */

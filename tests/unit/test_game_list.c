@@ -162,6 +162,31 @@ int main(int argc, char **argv)
 	lw_game_list_free(&l);
 	CHECK(l.count == 0 && l.names == NULL);
 
+	/* Two folders (#113): each name keeps its folder through the sort; a
+	 * name of the first folder (sorted) is found, case ignored (FAT's). */
+	lw_game_list_init(&l);
+	CHECK(lw_game_list_selected_folder(&l) == 0);
+	CHECK(lw_game_list_add_from(&l, "Metroid.nes", 0) && lw_game_list_add_from(&l, "Kirby.nes", 0) &&
+	      lw_game_list_add_from(&l, "Contra.nes", 0) && lw_game_list_add_from(&l, "kirby.nes", 0));
+	lw_game_list_sort(&l);
+	CHECK(lw_game_list_contains(&l, l.count, "Kirby.nes") &&
+	      lw_game_list_contains(&l, l.count, "kirby.nes") &&
+	      lw_game_list_contains(&l, l.count, "Contra.nes") &&
+	      lw_game_list_contains(&l, l.count, "Metroid.nes") &&
+	      lw_game_list_contains(&l, l.count, "KIRBY.NES") &&
+	      lw_game_list_contains(&l, l.count, "contra.NES") &&
+	      !lw_game_list_contains(&l, l.count, "Kirby.ne") &&
+	      !lw_game_list_contains(&l, l.count, "Zelda.nes") &&
+	      !lw_game_list_contains(&l, l.count, "") && !lw_game_list_contains(&l, 0, "Kirby.nes"));
+	CHECK(lw_game_list_add(&l, "Battletoads.nes") && lw_game_list_add_from(&l, "Zelda.nes", 1));
+	CHECK(lw_game_list_contains(&l, 99, "Metroid.nes")); /* n past the count: the count */
+	lw_game_list_sort(&l);
+	CHECK(strcmp(lw_game_list_selected(&l), "Battletoads.nes") == 0 &&
+	      lw_game_list_selected_folder(&l) == 0);
+	CHECK(lw_game_list_select(&l, "Zelda.nes") && lw_game_list_selected_folder(&l) == 1);
+	CHECK(lw_game_list_select(&l, "kirby.nes") && lw_game_list_selected_folder(&l) == 0);
+	lw_game_list_free(&l);
+
 	/* At most LW_GAME_LIST_MAX. */
 	fill_list(&l, LW_GAME_LIST_MAX);
 	CHECK(!lw_game_list_add(&l, "one more.gb") && l.count == LW_GAME_LIST_MAX && l.left_out == 1);

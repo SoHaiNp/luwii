@@ -43,7 +43,7 @@ void lw_console_list_init(struct lw_console_list *l)
 }
 
 bool lw_console_list_add(struct lw_console_list *l, const char *name, const char *subtitle,
-                         const char *extensions, size_t games)
+                         const char *extensions, const char *folder, size_t games)
 {
 	struct lw_console_card *c;
 	char kinds[LW_CONSOLE_MESSAGE_MAX + 1];
@@ -56,13 +56,30 @@ bool lw_console_list_add(struct lw_console_list *l, const char *name, const char
 	snprintf(c->subtitle, sizeof c->subtitle, "%s", subtitle);
 	c->games = games;
 	snprintf(c->why[0], sizeof c->why[0], "No %.*s games", LW_CONSOLE_NAME_MAX, name);
-	/* ".gb, .gbc, .dmg or .zip"; too many to name: none cut in the middle. */
+	/* ".gb, .gbc, .dmg or .zip"; too many to name, or a folder too long
+	 * for the line: never one cut in the middle. */
 	if (lw_extensions_describe(extensions, kinds, sizeof kinds) &&
-	    (size_t)snprintf(c->why[1], sizeof c->why[1], "Put a %s file in luwii/roms.", kinds) <
-	        sizeof c->why[1])
+	    snprintf(c->why[1], sizeof c->why[1], "Put a %s file in %s.", kinds, folder) <=
+	        LW_CONSOLE_MESSAGE_FITS)
 		return true;
-	snprintf(c->why[1], sizeof c->why[1], "Put its games in luwii/roms.");
+	if (snprintf(c->why[1], sizeof c->why[1], "Put its games in %s.", folder) <=
+	    LW_CONSOLE_MESSAGE_FITS)
+		return true;
+	snprintf(c->why[1], sizeof c->why[1], "Put its games in its folder (luwii/settings.cfg).");
 	return true;
+}
+
+void lw_console_list_problem(struct lw_console_list *l, size_t index, const char *line1,
+                             const char *line2)
+{
+	struct lw_console_card *c;
+
+	if (index >= l->count)
+		return;
+	c = &l->cards[index];
+	snprintf(c->why[0], sizeof c->why[0], "%s", line1);
+	snprintf(c->why[1], sizeof c->why[1], "%s", line2);
+	c->problem = true;
 }
 
 void lw_console_list_select(struct lw_console_list *l, size_t index)
@@ -201,7 +218,7 @@ void lw_console_list_draw(const struct lw_console_list *l, uint32_t *pixels, siz
 			snprintf(count, sizeof count, "no games");
 		centred(pixels, pitch, w, h, cx, y + COUNT_Y * s, s, count, text_w / cw, number);
 	}
-	if (l->message && l->selected < l->count) {
+	if (l->selected < l->count && (l->message || l->cards[l->selected].problem)) {
 		for (i = 0; i < 2; i++)
 			centred(pixels, pitch, w, h, w / 2, (MESSAGE_Y + i * MESSAGE_H) * s, s,
 			        l->cards[l->selected].why[i], inner / cw, LW_OSD_COLOR_TEXT);
