@@ -209,7 +209,7 @@ UNIT_TESTS := $(OUT)/test_audio_ring $(OUT)/test_log $(OUT)/test_http $(OUT)/tes
               $(OUT)/test_missed $(OUT)/test_dropout $(OUT)/test_health $(OUT)/test_battery \
               $(OUT)/test_settings $(OUT)/test_zip $(OUT)/test_extensions \
               $(OUT)/test_bench $(OUT)/test_picture $(OUT)/test_game_file \
-              $(OUT)/test_zip_index $(OUT)/test_state_file
+              $(OUT)/test_zip_index $(OUT)/test_state_file $(OUT)/test_cover
 
 # Files of ours that tools/build-core.sh copies over the core's own (see
 # cores/overrides/), the submodule's checked-out commit, its .mk and the
@@ -257,6 +257,7 @@ $(OUT)/test_osd: $(OUT)/obj/tests/unit/test_osd.o $(OUT)/obj/src/core/osd.o $(OU
 	$(CC) $(LINK_FLAGS) -o $@ $^
 
 $(OUT)/test_game_list: $(OUT)/obj/tests/unit/test_game_list.o $(OUT)/obj/src/core/game_list.o \
+  $(OUT)/obj/src/core/cover.o $(OUT)/obj/src/core/list_look.o \
   $(OUT)/obj/src/core/extensions.o $(OUT)/obj/src/core/nav.o $(OUT)/obj/src/core/osd.o $(OUT)/obj/src/core/font_8x16.o
 	$(CC) $(LINK_FLAGS) -o $@ $^
 
@@ -301,7 +302,8 @@ $(OUT)/test_cheevos_account: $(OUT)/obj/tests/unit/test_cheevos_account.o \
   $(OUT)/obj/src/core/cheevos_account.o
 	$(CC) $(LINK_FLAGS) -o $@ $^
 
-$(OUT)/test_settings: $(OUT)/obj/tests/unit/test_settings.o $(OUT)/obj/src/core/settings.o
+$(OUT)/test_settings: $(OUT)/obj/tests/unit/test_settings.o $(OUT)/obj/src/core/settings.o \
+  $(OUT)/obj/src/core/list_look.o
 	$(CC) $(LINK_FLAGS) -o $@ $^
 
 # zlib: the system's on Linux (zlib1g-dev), devkitPro's ppc-zlib on the Wii.
@@ -312,6 +314,9 @@ $(OUT)/test_zip: $(OUT)/obj/tests/unit/test_zip.o $(OUT)/obj/src/core/zip.o \
 $(OUT)/test_state_file: $(OUT)/obj/tests/unit/test_state_file.o \
   $(OUT)/obj/src/core/state_file.o $(OUT)/obj/src/core/png.o
 	$(CC) $(LINK_FLAGS) -o $@ $^ -lz
+
+$(OUT)/test_cover: $(OUT)/obj/tests/unit/test_cover.o $(OUT)/obj/src/core/cover.o
+	$(CC) $(LINK_FLAGS) -o $@ $^
 
 $(OUT)/test_zip_index: $(OUT)/obj/tests/unit/test_zip_index.o $(OUT)/obj/src/core/zip_index.o
 	$(CC) $(LINK_FLAGS) -o $@ $^

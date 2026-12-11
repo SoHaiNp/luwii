@@ -80,7 +80,7 @@ static void reference(const char *ref, const char *out, bool update, const char 
 
 	snprintf(rpath, sizeof rpath, "%s/%s", ref, name);
 	snprintf(opath, sizeof opath, "%s/%s", out, name);
-	lw_game_list_draw(l, pix, (size_t)w, w, h);
+	lw_game_list_draw(l, pix, (size_t)w, w, h, 0);
 	CHECK(write_ppm(update ? rpath : opath, pix, w, h));
 	if (!update && !same_file(rpath, opath)) {
 		fprintf(stderr, "%s differs from %s (look at both; --update if the change is right)\n",
@@ -100,17 +100,317 @@ static size_t count_color(int w, int h, int y0, int y1, uint32_t color)
 	return n;
 }
 
+/* The list's look with its layout changed from the default. */
+static void set_layout(struct lw_game_list *l, enum lw_list_layout layout)
+{
+	struct lw_list_look look;
+
+	lw_list_look_defaults(&look);
+	look.layout = layout;
+	lw_game_list_set_look(l, &look);
+}
+
+static size_t count_alpha(int w, int h, uint32_t alpha)
+{
+	size_t n = 0;
+	int i;
+
+	for (i = 0; i < w * h; i++)
+		n += pix[i] >> 24 == alpha;
+	return n;
+}
+
 static void fill_list(struct lw_game_list *l, size_t n)
 {
 	char name[64];
 	size_t i;
 
 	lw_game_list_init(l);
+	set_layout(l, LW_LAYOUT_LIST); /* up and down a game, pages left and right */
 	for (i = 0; i < n; i++) {
 		snprintf(name, sizeof name, "Game %02lu.gb", (unsigned long)i);
 		CHECK(lw_game_list_add(l, name));
 	}
 	lw_game_list_sort(l);
+}
+
+/* A made-up cover's colour at (x, y) of its picture: a stripe per game,
+ * so that each cover and its edges can be told apart in the images. */
+static uint32_t fake_cover(size_t game, int x, int y, int w, int h)
+{
+	static const uint32_t tints[] = { 0xC03030, 0x3060C0, 0x30A050, 0xC0A030, 0x8040B0 };
+	uint32_t t = tints[game % 5];
+	int k = (x * 2 / (w ? w : 1) + y * 3 / (h ? h : 1)) % 2;
+
+	return 0xFF000000u | (k ? t : (t >> 1 & 0x7F7F7F));
+}
+
+/* The screen as the Wii shows it: the covers drawn first, the list's
+ * pixels over them, blended by their alpha. */
+static void composite(struct lw_game_list *l, int w, int h, uint32_t now)
+{
+	static uint32_t under[MAX_W * MAX_H];
+	struct lw_list_slot slots[LW_GAME_LIST_SLOTS];
+	size_t n, i;
+	int x, y, k;
+
+	for (i = 0; i < (size_t)(w * h); i++)
+		under[i] = 0xFF000000u;
+	n = lw_game_list_slots(l, w, h, slots, LW_GAME_LIST_SLOTS);
+	for (i = 0; i < n; i++) {
+		const struct lw_cover_rect *r = &slots[i].cover;
+
+		if (lw_game_list_cover_state(l, slots[i].game) != LW_COVER_SHOWN)
+			continue;
+		for (y = 0; y < r->h; y++)
+			for (x = 0; x < r->w; x++)
+				if (r->x + x >= 0 && r->x + x < w && r->y + y >= 0 && r->y + y < h)
+					under[(r->y + y) * w + r->x + x] = fake_cover(slots[i].game, x, y, r->w, r->h);
+	}
+	lw_game_list_draw(l, pix, (size_t)w, w, h, now);
+	for (i = 0; i < (size_t)(w * h); i++) {
+		uint32_t a = pix[i] >> 24, out = 0xFF000000u;
+
+		for (k = 0; k < 24; k += 8)
+			out |= ((pix[i] >> k & 0xFF) * a + (under[i] >> k & 0xFF) * (255 - a) + 127) / 255 << k;
+		pix[i] = out;
+	}
+}
+
+/* reference(), with the covers composited under the list. */
+static void cover_reference(const char *ref, const char *out, bool update, const char *name,
+                            struct lw_game_list *l, int w, int h, uint32_t now)
+{
+	char rpath[512], opath[512];
+
+	snprintf(rpath, sizeof rpath, "%s/%s", ref, name);
+	snprintf(opath, sizeof opath, "%s/%s", out, name);
+	composite(l, w, h, now);
+	CHECK(write_ppm(update ? rpath : opath, pix, w, h));
+	if (!update && !same_file(rpath, opath)) {
+		fprintf(stderr, "%s differs from %s (look at both; --update if the change is right)\n",
+		        opath, rpath);
+		failures++;
+	}
+}
+
+/* NES games, some with a cover (every third without), names short and
+ * long: the covers' screens. */
+static void nes_list(struct lw_game_list *l, size_t n, enum lw_list_layout layout)
+{
+	static const char *const names[] = {
+		"Contra (USA).nes",
+		"Super Mario Bros. 3 (USA) (Rev 1).nes",
+		"Castlevania III - Dracula's Curse (USA).zip",
+		"Mega Man 2 (USA).nes",
+		"The Legend of Zelda (USA) (Rev 1).nes",
+		"Kirby's Adventure (USA) (Rev 1).nes",
+		"Metroid (USA).nes",
+		"Duck Tales (USA).nes",
+		"Ninja Gaiden II - The Dark Sword of Chaos (USA).nes",
+		"Punch-Out!! (USA).nes",
+	};
+	char name[96];
+	size_t i;
+
+	lw_game_list_init(l);
+	for (i = 0; i < n; i++) {
+		if (i < sizeof names / sizeof names[0])
+			snprintf(name, sizeof name, "%s", names[i]);
+		else
+			snprintf(name, sizeof name, "Game %02lu.nes", (unsigned long)i);
+		CHECK(lw_game_list_add(l, name));
+	}
+	lw_game_list_sort(l);
+	lw_game_list_set_console(l, "NES");
+	set_layout(l, layout);
+	for (i = 0; i < l->count; i++)
+		CHECK(lw_game_list_cover_state(l, i) == LW_COVER_UNKNOWN);
+	for (i = 0; i < l->count; i++) /* most 168 x 240; one wide, one tall */
+		lw_game_list_set_cover(l, i, i % 3 == 2 ? 0 : i % 7 == 4 ? 168 : 150,
+		                       i % 3 == 2 ? 0 : i % 7 == 4 ? 120 : 240);
+}
+
+static bool inside(const struct lw_cover_rect *in, const struct lw_cover_rect *out)
+{
+	return in->x >= out->x && in->y >= out->y && in->x + in->w <= out->x + out->w &&
+	       in->y + in->h <= out->y + out->h;
+}
+
+static void covers_checks(const char *ref, const char *out, bool update)
+{
+	struct lw_game_list l;
+	struct lw_list_slot slots[LW_GAME_LIST_SLOTS];
+	struct lw_list_look look;
+	size_t n, i, holes;
+
+	/* Covers: unknown until set; none (0 x 0); a sort forgets them. */
+	nes_list(&l, 10, LW_LAYOUT_CAROUSEL);
+	CHECK(lw_game_list_cover_state(&l, 2) == LW_COVER_NONE &&
+	      lw_game_list_cover_state(&l, 0) == LW_COVER_SHOWN &&
+	      lw_game_list_cover_state(&l, 99) == LW_COVER_NONE);
+	lw_game_list_set_cover(&l, 99, 10, 10); /* past the end: nothing */
+	lw_game_list_sort(&l);
+	CHECK(lw_game_list_cover_state(&l, 0) == LW_COVER_UNKNOWN);
+	lw_game_list_free(&l);
+
+	/* The carousel: the selected cover in the middle, two on each side
+	 * (fewer at the ends), left and right one game, up and down ten. */
+	nes_list(&l, 30, LW_LAYOUT_CAROUSEL);
+	n = lw_game_list_slots(&l, 640, 480, slots, LW_GAME_LIST_SLOTS);
+	CHECK(n == 3); /* the first game: two to its right */
+	CHECK(slots[n - 1].selected && slots[n - 1].game == 0 && slots[n - 1].box.w == 168 &&
+	      slots[n - 1].box.h == 240 && slots[n - 1].box.x == 320 - 84 && !slots[n - 1].dimmed);
+	CHECK(slots[0].game == 1 && slots[0].box.x == 320 + 84 + 12 && slots[0].box.w == 86 &&
+	      slots[0].dimmed && slots[1].box.x == 320 + 84 + 12 + 86 + 10);
+	l.selected = 15;
+	n = lw_game_list_slots(&l, 640, 480, slots, LW_GAME_LIST_SLOTS);
+	CHECK(n == 5 && slots[0].game == 13 && slots[0].box.x == 320 - 84 - 12 - 86 - 10 - 86 &&
+	      slots[1].box.x == 320 - 84 - 12 - 86);
+	for (i = 0; i < n; i++) { /* the side covers centred on the middle one */
+		CHECK(slots[i].box.y + slots[i].box.h / 2 == slots[4].box.y + 120);
+		CHECK(inside(&slots[i].cover, &slots[i].box));
+	}
+	CHECK(lw_game_list_input(&l, 0, 0) == LW_LIST_NONE);
+	CHECK(lw_game_list_input(&l, LW_LIST_RIGHT, 16) == LW_LIST_MOVED && l.selected == 16);
+	CHECK(lw_game_list_input(&l, 0, 32) == LW_LIST_NONE);
+	CHECK(lw_game_list_input(&l, LW_LIST_DOWN, 48) == LW_LIST_MOVED && l.selected == 26);
+	CHECK(lw_game_list_input(&l, 0, 64) == LW_LIST_NONE);
+	CHECK(lw_game_list_input(&l, LW_LIST_DOWN, 80) == LW_LIST_MOVED && l.selected == 29);
+	CHECK(lw_game_list_input(&l, 0, 96) == LW_LIST_NONE);
+	CHECK(lw_game_list_input(&l, LW_LIST_UP, 112) == LW_LIST_MOVED && l.selected == 19);
+	CHECK(lw_game_list_input(&l, 0, 128) == LW_LIST_NONE);
+	CHECK(lw_game_list_input(&l, LW_LIST_LEFT, 144) == LW_LIST_MOVED && l.selected == 18);
+
+	/* A shown cover's pixels: see-through when selected, the dim alpha
+	 * when not; a game without one opaque. */
+	l.selected = 4; /* covers 2..6: 2 and 5 without */
+	lw_game_list_draw(&l, pix, 640, 640, 480, 0);
+	n = lw_game_list_slots(&l, 640, 480, slots, LW_GAME_LIST_SLOTS);
+	for (i = 0, holes = 0; i < n; i++) {
+		const struct lw_cover_rect *r = &slots[i].cover;
+		uint32_t mid = pix[(r->y + r->h / 2) * 640 + r->x + r->w / 2] >> 24;
+
+		if (lw_game_list_cover_state(&l, slots[i].game) != LW_COVER_SHOWN)
+			CHECK(mid == 0xFF);
+		else if (slots[i].selected)
+			CHECK(mid == 0 && ++holes);
+		else
+			CHECK(mid == LW_GAME_LIST_DIM_ALPHA);
+	}
+	CHECK(holes == 1);
+	/* The outside of the covers opaque. */
+	CHECK(pix[10 * 640 + 10] >> 24 == 0xFF && pix[470 * 640 + 630] >> 24 == 0xFF);
+	cover_reference(ref, out, update, "covers-carousel-640x480.ppm", &l, 640, 480, 0);
+
+	/* Highlight by the frame only: nothing dimmed. */
+	lw_list_look_defaults(&look);
+	look.dim_others = false;
+	look.no_cover_name = false;
+	look.names_each = false;
+	lw_game_list_set_look(&l, &look);
+	n = lw_game_list_slots(&l, 640, 480, slots, LW_GAME_LIST_SLOTS);
+	for (i = 0; i < n; i++)
+		CHECK(!slots[i].dimmed);
+	lw_game_list_draw(&l, pix, 640, 640, 480, 0);
+	CHECK(count_alpha(640, 480, LW_GAME_LIST_DIM_ALPHA) == 0);
+	cover_reference(ref, out, update, "covers-carousel-frame-640x480.ppm", &l, 640, 480, 0);
+	lw_game_list_free(&l);
+
+	/* The grids: their cells, a row up and down, the rows scrolled. */
+	nes_list(&l, 30, LW_LAYOUT_GRID4);
+	n = lw_game_list_slots(&l, 640, 480, slots, LW_GAME_LIST_SLOTS);
+	CHECK(n == 8 && slots[0].box.x == 40 && slots[0].box.y == 72 && slots[0].box.w == 128 &&
+	      slots[1].box.x == 40 + 128 + 16 && slots[4].box.y > slots[0].box.y + slots[0].box.h);
+	for (i = 0; i < n; i++)
+		CHECK(inside(&slots[i].cover, &slots[i].box) && slots[i].box.y + slots[i].box.h <= 448);
+	CHECK(lw_game_list_input(&l, 0, 0) == LW_LIST_NONE);
+	CHECK(lw_game_list_input(&l, LW_LIST_DOWN, 16) == LW_LIST_MOVED && l.selected == 4);
+	CHECK(lw_game_list_input(&l, 0, 32) == LW_LIST_NONE);
+	CHECK(lw_game_list_input(&l, LW_LIST_DOWN, 48) == LW_LIST_MOVED && l.selected == 8);
+	n = lw_game_list_slots(&l, 640, 480, slots, LW_GAME_LIST_SLOTS);
+	CHECK(l.top == 1 && slots[0].game == 4);
+	cover_reference(ref, out, update, "covers-grid4-640x480.ppm", &l, 640, 480, 0);
+	lw_game_list_free(&l);
+
+	nes_list(&l, 12, LW_LAYOUT_GRID5);
+	l.selected = 11; /* the last row partly empty */
+	n = lw_game_list_slots(&l, 640, 480, slots, LW_GAME_LIST_SLOTS);
+	CHECK(l.top == 1 && n == 7 && slots[0].game == 5 && slots[6].game == 11);
+	cover_reference(ref, out, update, "covers-grid5-640x480.ppm", &l, 640, 480, 0);
+	lw_game_list_free(&l);
+
+	nes_list(&l, 30, LW_LAYOUT_GRID6);
+	lw_list_look_defaults(&look);
+	look.layout = LW_LAYOUT_GRID6;
+	look.names_each = false;
+	lw_game_list_set_look(&l, &look);
+	l.selected = 7;
+	n = lw_game_list_slots(&l, 640, 480, slots, LW_GAME_LIST_SLOTS);
+	CHECK(n == 18 && slots[0].box.w == 80);
+	for (i = 0; i < n; i++)
+		CHECK(slots[i].box.y + slots[i].box.h <= 404);
+	cover_reference(ref, out, update, "covers-grid6-640x480.ppm", &l, 640, 480, 0);
+	lw_game_list_free(&l);
+
+	/* The list with the selected game's cover on its right. */
+	nes_list(&l, 30, LW_LAYOUT_LIST);
+	l.selected = 1;
+	n = lw_game_list_slots(&l, 640, 480, slots, LW_GAME_LIST_SLOTS);
+	CHECK(n == 1 && slots[0].selected && slots[0].box.x == 390 && slots[0].box.y == 72 &&
+	      slots[0].box.w == 210 && slots[0].box.h == 300);
+	cover_reference(ref, out, update, "covers-list-640x480.ppm", &l, 640, 480, 0);
+	lw_game_list_free(&l);
+
+	/* The marquee: a long name still for a second, then 40 px a second to
+	 * its end, still again; a redraw due only when it moved. */
+	nes_list(&l, 10, LW_LAYOUT_GRID4);
+	CHECK(lw_game_list_select(&l, "Ninja Gaiden II - The Dark Sword of Chaos (USA).nes"));
+	lw_game_list_draw(&l, pix, 640, 640, 480, 1000);
+	CHECK(l.marquee_drawn == 0);
+	CHECK(!lw_game_list_marquee_due(&l, 640, 480, 1999));
+	CHECK(lw_game_list_marquee_due(&l, 640, 480, 2025));
+	lw_game_list_draw(&l, pix, 640, 640, 480, 2025);
+	CHECK(l.marquee_drawn == 1 && !lw_game_list_marquee_due(&l, 640, 480, 2049));
+	lw_game_list_draw(&l, pix, 640, 640, 480, 2000 + 25 * 40);
+	CHECK(l.marquee_drawn == 40);
+	cover_reference(ref, out, update, "covers-marquee-640x480.ppm", &l, 640, 480, 3000);
+	/* A move starts it again: down a row, to another long name, still
+	 * for a second from the move. */
+	CHECK(lw_game_list_input(&l, 0, 4000) == LW_LIST_NONE);
+	CHECK(lw_game_list_input(&l, LW_LIST_DOWN, 4016) == LW_LIST_MOVED &&
+	      strcmp(lw_game_list_selected(&l), "The Legend of Zelda (USA) (Rev 1).nes") == 0);
+	lw_game_list_draw(&l, pix, 640, 640, 480, 4016);
+	CHECK(l.marquee_drawn == 0 && !lw_game_list_marquee_due(&l, 640, 480, 4016 + 999) &&
+	      lw_game_list_marquee_due(&l, 640, 480, 4016 + 1025));
+	/* Too small a screen draws nothing: never due. */
+	CHECK(!lw_game_list_marquee_due(&l, 160, 144, 9000));
+	/* A short name that fits: never due. */
+	CHECK(lw_game_list_select(&l, "Contra (USA).nes"));
+	lw_game_list_draw(&l, pix, 640, 640, 480, 5000);
+	CHECK(l.marquee_drawn == -1 && !lw_game_list_marquee_due(&l, 640, 480, 9000));
+	lw_game_list_free(&l);
+
+	/* A PAL screen and twice the size: the slots stay on the screen. */
+	{
+		static const int sizes[][2] = { { 640, 528 }, { 1280, 960 } };
+		size_t k;
+		int lay;
+
+		for (k = 0; k < 2; k++)
+			for (lay = 0; lay < LW_LAYOUT_COUNT; lay++) {
+				nes_list(&l, 30, (enum lw_list_layout)lay);
+				l.selected = 12;
+				n = lw_game_list_slots(&l, sizes[k][0], sizes[k][1], slots, LW_GAME_LIST_SLOTS);
+				CHECK(n > 0);
+				for (i = 0; i < n; i++)
+					CHECK(slots[i].box.x >= 0 && slots[i].box.y > 0 &&
+					      slots[i].box.x + slots[i].box.w <= sizes[k][0] &&
+					      slots[i].box.y + slots[i].box.h < sizes[k][1] - 32);
+				lw_game_list_draw(&l, pix, (size_t)sizes[k][0], sizes[k][0], sizes[k][1], 0);
+				lw_game_list_free(&l);
+			}
+	}
 }
 
 int main(int argc, char **argv)
@@ -252,7 +552,7 @@ int main(int argc, char **argv)
 	CHECK(lw_game_list_input(&l, 0, 2128) == LW_LIST_NONE);
 	/* Pages: a screen's rows (set by drawing it), stopping at the ends. */
 	CHECK(lw_game_list_rows(640, 480) == 14);
-	lw_game_list_draw(&l, pix, 640, 640, 480);
+	lw_game_list_draw(&l, pix, 640, 640, 480, 0);
 	CHECK(l.rows == 14);
 	CHECK(lw_game_list_input(&l, LW_LIST_RIGHT, 3000) == LW_LIST_MOVED && l.selected == 14);
 	CHECK(lw_game_list_input(&l, 0, 3016) == LW_LIST_NONE);
@@ -271,13 +571,13 @@ int main(int argc, char **argv)
 
 	/* Scrolling keeps the selection in view, and the last page full. */
 	l.selected = 39;
-	lw_game_list_draw(&l, pix, 640, 640, 480);
+	lw_game_list_draw(&l, pix, 640, 640, 480, 0);
 	CHECK(l.top == 26);
 	l.selected = 30;
-	lw_game_list_draw(&l, pix, 640, 640, 480);
+	lw_game_list_draw(&l, pix, 640, 640, 480, 0);
 	CHECK(l.top == 26);
 	l.selected = 5;
-	lw_game_list_draw(&l, pix, 640, 640, 480);
+	lw_game_list_draw(&l, pix, 640, 640, 480, 0);
 	CHECK(l.top == 5);
 	lw_game_list_free(&l);
 
@@ -289,7 +589,7 @@ int main(int argc, char **argv)
 	lw_game_list_init(&l);
 	CHECK(lw_game_list_input(&l, 0, 0) == LW_LIST_NONE &&
 	      lw_game_list_input(&l, LW_LIST_PICK, 16) == LW_LIST_NONE);
-	lw_game_list_draw(&l, pix, 640, 640, 480);
+	lw_game_list_draw(&l, pix, 640, 640, 480, 0);
 	lw_game_list_free(&l);
 
 	/* The console's name in the title (#115): upper case, cut to fit. */
@@ -300,7 +600,10 @@ int main(int argc, char **argv)
 	lw_game_list_set_console(&l, "A console with a name far too long for the title");
 	CHECK(strlen(l.title) == LW_GAME_LIST_TITLE_MAX);
 	lw_game_list_free(&l);
-	CHECK(l.title[0] == '\0');
+	CHECK(l.title[0] == '\0' && l.console[0] == '\0');
+	/* A program with one console: its name for the boxes, not the title. */
+	lw_game_list_set_console_name(&l, "Game Boy");
+	CHECK(strcmp(l.console, "Game Boy") == 0 && l.title[0] == '\0');
 
 	/* The Dolphin case's screen: three games of the Game Boy (from the
 	 * consoles screen), the second selected. */
@@ -321,9 +624,53 @@ int main(int argc, char **argv)
 		CHECK(write_ppm(cpath, pix, 640, 480) && !same_file(rpath, cpath));
 		pix[640 * 100 + 300] ^= 0x00010000u;
 	}
-	/* The selection is a gold bar (its row only), the rest the panel. */
-	CHECK(count_color(640, 480, 66 + 24, 66 + 48, LW_OSD_COLOR_GOLD) > 560 * 20);
-	CHECK(count_color(640, 480, 66, 66 + 24, LW_OSD_COLOR_GOLD) == 0);
+	/* The carousel (the default): no cover on the card, so every pixel
+	 * opaque; the selected box's gold frame. */
+	CHECK(l.look.layout == LW_LAYOUT_CAROUSEL);
+	CHECK(count_alpha(640, 480, 0xFF) == 640 * 480);
+	CHECK(count_color(640, 480, 0, 480, LW_OSD_COLOR_GOLD) > 4 * 3 * 240);
+	lw_game_list_free(&l);
+
+	covers_checks(argv[1], argv[2], update);
+
+	/* The Dolphin case "covers": the three games, cgb-acid2.gbc with a
+	 * full-size .cmp cover, counter.gb with a 120 x 200 .png, dmg-acid2.gb
+	 * without one. What the GPU draws under the screen (any pixel not
+	 * opaque) is left the stand-in colour that tests/dolphin.py skips. */
+	lw_game_list_init(&l);
+	for (i = 0; i < sizeof dolphin_names / sizeof dolphin_names[0]; i++)
+		CHECK(lw_game_list_add(&l, dolphin_names[i]));
+	lw_game_list_sort(&l);
+	lw_game_list_set_console(&l, "Game Boy");
+	lw_game_list_set_cover(&l, 0, 168, 240);
+	lw_game_list_set_cover(&l, 1, 120, 200);
+	lw_game_list_set_cover(&l, 2, 0, 0);
+	{
+		struct lw_list_slot slots[LW_GAME_LIST_SLOTS];
+		size_t n = lw_game_list_slots(&l, 640, 480, slots, LW_GAME_LIST_SLOTS);
+
+		/* Where tests/dolphin.py looks for each cover. */
+		CHECK(n == 3 && slots[2].selected && slots[2].cover.x == 236 && slots[2].cover.y == 108 &&
+		      slots[2].cover.w == 168 && slots[2].cover.h == 240);
+		CHECK(slots[0].game == 1 && slots[0].cover.x == 422 && slots[0].cover.y == 167 &&
+		      slots[0].cover.w == 73 && slots[0].cover.h == 122 && slots[0].dimmed);
+	}
+	lw_game_list_draw(&l, pix, 640, 640, 480, 0);
+	for (i = 0; i < 640 * 480; i++)
+		if (pix[i] >> 24 != 0xFF)
+			pix[i] = 0xFF203040u; /* cheevos_live.popup_matches's stand-in */
+	{
+		char rpath[512], opath[512];
+
+		snprintf(rpath, sizeof rpath, "%s/covers-dolphin-640x480.ppm", argv[1]);
+		snprintf(opath, sizeof opath, "%s/covers-dolphin-640x480.ppm", argv[2]);
+		CHECK(write_ppm(update ? rpath : opath, pix, 640, 480));
+		if (!update && !same_file(rpath, opath)) {
+			fprintf(stderr, "%s differs from %s (look at both; --update if the change is right)\n",
+			        opath, rpath);
+			failures++;
+		}
+	}
 	lw_game_list_free(&l);
 
 	/* A long list on a PAL screen: scrolled, names cut with "...", one

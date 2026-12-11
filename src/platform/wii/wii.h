@@ -9,6 +9,7 @@
 #include <gctypes.h>
 
 #include "core/battery.h"
+#include "core/list_look.h"
 #include "core/cheevos.h"
 #include "core/frontend.h"
 #include "core/log.h"
@@ -66,6 +67,18 @@ void lw_wii_video_size(int *w, int *h);
  * change. false if it cannot show (no memory: only before the first game). */
 bool lw_wii_video_screen(const uint32_t *pixels);
 void lw_wii_video_screen_end(void);
+/* A cover under the game list's screen (#16): its texture (a GXTexObj),
+ * its picture's size in it, and where it goes, in screen pixels. */
+struct lw_wii_video_cover {
+	void *obj;
+	unsigned pic_w, pic_h, tex_w, tex_h;
+	int x, y, w, h;
+};
+/* The covers lw_wii_video_draw draws before the screen (whose alpha 0
+ * shows them, core/game_list.h), until the next call or
+ * lw_wii_video_screen_end: at most LW_WII_VIDEO_COVERS, copied. */
+#define LW_WII_VIDEO_COVERS 18
+void lw_wii_video_covers(const struct lw_wii_video_cover *covers, size_t n);
 /* Writes what lw_wii_video_draw left in the GPU's framebuffer (EFB) as a
  * PPM (for tests); call between draw and show. */
 bool lw_wii_video_screenshot(const char *path);
@@ -333,7 +346,8 @@ size_t lw_wii_last_console(const char *base, const struct lw_wii_console *consol
  * lw_wii_video_screenshot. With test_keys, nothing picked in 600 refreshes
  * is a failure. */
 enum lw_wii_list lw_wii_game_list(const char *base, const struct lw_wii_console *consoles,
-                                  size_t n, size_t console, const char *all, bool (*stop)(void),
+                                  size_t n, size_t console, const char *all,
+                                  const struct lw_list_look *look, bool (*stop)(void),
                                   const char *test_keys, const char *test_shot, char *rom,
                                   size_t size);
 /* The game last picked in the list loaded: its name goes to its console's
@@ -343,6 +357,26 @@ enum lw_wii_list lw_wii_game_list(const char *base, const struct lw_wii_console 
 void lw_wii_list_remember(const char *base);
 /* A --test-list or --test-consoles value that the screens take. */
 bool lw_wii_list_test_valid(const char *keys);
+
+/* ---- covers.c --------------------------------------------------------- */
+
+struct lw_cover_rect;
+
+/* The covers of a console's games (#16, core/cover.h): base/covers/<system>/,
+ * read as the list shows them. lw_wii_covers_close frees them all (and
+ * logs how many were read, how many games had none, the time it took). */
+void lw_wii_covers_open(const char *base, const char *system);
+void lw_wii_covers_close(void);
+/* Before each draw of the list: the covers drawn from here on are kept
+ * first when memory is short. */
+void lw_wii_covers_frame(void);
+/* Game number game's cover (its file name: the cover's has its stem), read
+ * if it is not yet: its picture's size, or false (none, or it cannot be
+ * read: logged). */
+bool lw_wii_covers_load(size_t game, const char *file_name, unsigned *w, unsigned *h);
+/* A loaded cover, to draw at rectangle at: false if it is not loaded (it
+ * may have been dropped for room: load it again). */
+bool lw_wii_covers_get(size_t game, const struct lw_cover_rect *at, struct lw_wii_video_cover *out);
 
 /* ---- home.c ----------------------------------------------------------- */
 

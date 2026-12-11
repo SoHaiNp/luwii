@@ -43,7 +43,9 @@
  * Before a game, a whole screen (the game list, core/game_list.h) can be
  * shown the same way: drawn into an ARGB buffer the size of the EFB, made
  * an RGBA8 texture, drawn by lw_wii_video_draw while no game frame came
- * (1.4 MB on a 640x528 screen, freed by lw_wii_video_screen_end).
+ * (1.4 MB on a 640x528 screen, made once and kept). The game list's covers
+ * (#16, lw_wii_video_covers, textures of covers.c) are drawn first, the
+ * screen over them: its alpha 0 shows a cover, its partial alpha dims one.
  */
 #include "platform/wii/wii.h"
 
@@ -122,6 +124,9 @@ static unsigned screen_tex_w, screen_tex_h;
 static GXTexObj screen_obj;
 static struct lw_osd_box screen_box;
 static bool screen_ready;
+/* The game list's covers, drawn under the screen (lw_wii_video_covers). */
+static struct lw_wii_video_cover covers[LW_WII_VIDEO_COVERS];
+static size_t n_covers;
 
 static void on_retrace(u32 count)
 {
@@ -594,7 +599,22 @@ void lw_wii_video_draw(void)
 	unsigned sw, sh;
 
 	if (!frame_w) {
+		size_t i;
+
 		GX_InvalidateTexAll();
+		/* The covers first, as they are; the screen over them, its alpha
+		 * 0 where a cover shows, half where one is dimmed. */
+		for (i = 0; screen_ready && i < n_covers; i++) {
+			const struct lw_wii_video_cover *c = &covers[i];
+			/* At its own size, each texel a pixel (filtering would
+			 * blend in a little of the next); scaled, filtered. */
+			u8 filter = (unsigned)c->w == c->pic_w && (unsigned)c->h == c->pic_h ? GX_NEAR
+			                                                                     : GX_LINEAR;
+
+			GX_InitTexObjFilterMode(c->obj, filter, filter);
+			draw_quad(c->obj, (s16)c->x, (s16)c->y, (s16)(c->x + c->w), (s16)(c->y + c->h),
+			          (f32)c->pic_w / (f32)c->tex_w, (f32)c->pic_h / (f32)c->tex_h);
+		}
 		if (screen_ready)
 			draw_box(&screen_obj, &screen_box, screen_tex_w, screen_tex_h);
 		if (osd_ready && lw_osd_showing())
@@ -663,6 +683,16 @@ bool lw_wii_video_screen(const uint32_t *pixels)
 void lw_wii_video_screen_end(void)
 {
 	screen_ready = false; /* the texture stays, for the next screen */
+	n_covers = 0;
+}
+
+void lw_wii_video_covers(const struct lw_wii_video_cover *list, size_t n)
+{
+	if (n > LW_WII_VIDEO_COVERS)
+		n = LW_WII_VIDEO_COVERS;
+	if (n)
+		memcpy(covers, list, n * sizeof covers[0]);
+	n_covers = n;
 }
 
 void lw_wii_video_panel_hide(void)

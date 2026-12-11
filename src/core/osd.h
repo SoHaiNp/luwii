@@ -123,4 +123,12 @@ int lw_osd_scale(int w, int h);
 void lw_osd_text(uint32_t *pixels, size_t pitch, int w, int h, int x, int y, int scale,
                  const char *text, int max_chars, uint32_t color);
 
+/* text (UTF-8, or Latin-1 bytes) as the Latin-1 bytes the font draws, one
+ * per character (typographic quotes and dashes made plain, anything else
+ * '?'), NUL-terminated in out: its length. */
+size_t lw_osd_latin1(char *out, size_t cap, const char *text);
+/* lw_osd_text for such bytes, drawn as they are: n characters. */
+void lw_osd_text_latin1(uint32_t *pixels, size_t pitch, int w, int h, int x, int y, int scale,
+                        const char *latin1, int n, uint32_t color);
+
 #endif

@@ -832,6 +832,9 @@ static const char usage_text[] =
 	"  --no-achievements   do not use luwii/retroachievements.cfg\n"
 	"  --ra-host URL       RetroAchievements server, http:// only\n"
 	"                      (default http://retroachievements.org)\n"
+	"  --list-layout NAME  the game list's layout for this run: carousel, grid4,\n"
+	"                      grid5, grid6 or list (list.layout in settings.cfg\n"
+	"                      is not changed)\n"
 	;
 
 static const char usage_tests[] =
@@ -1649,6 +1652,8 @@ int main(int argc, char **argv)
 	const char *base, *rom = NULL, *shot = NULL, *log_spec = NULL, *ra_host = NULL;
 	const char *list_keys = NULL, *list_shot = NULL, *menu_keys = NULL, *menu_shot = NULL;
 	const char *consoles_keys = NULL, *consoles_shot = NULL, *crash_shot = NULL;
+	const char *layout_arg = NULL; /* --list-layout: this run's, never saved */
+	struct lw_list_look list_look;
 	/* The consoles screen's cards: the cores (#115), with their games'
 	 * folders (#113). */
 	struct lw_wii_console consoles[LW_CORES_MAX];
@@ -1827,6 +1832,13 @@ int main(int argc, char **argv)
 			needs_frames = true;
 		} else if (strcmp(arg, "--test-consoles-shot") == 0) {
 			consoles_shot = val;
+		} else if (strcmp(arg, "--list-layout") == 0) {
+			lw_list_look_defaults(&list_look);
+			if (!val || !lw_list_look_set(&list_look, "list.layout", 11, val, strlen(val))) {
+				show_error(wait, "Bad --list-layout (carousel, grid4, grid5, grid6 or list).");
+				goto out_log;
+			}
+			layout_arg = val;
 		} else if (strcmp(arg, "--test-scaler") == 0) {
 			if (!lw_wii_video_set_scaler(val)) {
 				show_error(wait, "Bad --test-scaler (nearest, linear or sharp).");
@@ -1992,6 +2004,13 @@ int main(int argc, char **argv)
 	/* settings.cfg: the games' folders set by hand (#113), then the rest
 	 * for the session (achievements). */
 	lw_wii_settings_load(base, &settings);
+	/* The game list's look: settings.cfg's, its layout replaced for this
+	 * run by --list-layout (never written back). */
+	list_look = settings.look;
+	if (layout_arg) {
+		lw_list_look_set(&list_look, "list.layout", 11, layout_arg, strlen(layout_arg));
+		LW_LOGI(MOD, "the game list as %s for this run (--list-layout)", layout_arg);
+	}
 	/* Each core's saves folder, luwii/saves/<console>/<core> (#109, #115),
 	 * before any of its games: what GET_SAVE_DIRECTORY answered. */
 	for (i = 0; i < lw_frontend_core_count(); i++) {
@@ -2109,7 +2128,7 @@ int main(int argc, char **argv)
 		}
 		if (from_list) {
 			switch (video_ok ? lw_wii_game_list(base, consoles, n_consoles, console, extensions,
-			                                    stop_requested, list_keys,
+			                                    &list_look, stop_requested, list_keys,
 			                                    games ? NULL : list_shot, rom_path,
 			                                    sizeof rom_path)
 			                 : LW_WII_LIST_FAILED) {

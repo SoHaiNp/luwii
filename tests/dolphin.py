@@ -76,11 +76,18 @@ and the acid2 references:
     runs, its picture as in the dmg-acid2 case (the GPU started by the
     list, then the game's texture), and is remembered in
     last-game/gb.dat and last-console.dat (#115). A second run with 20
-    games and no last game starts on the first and takes down, down,
-    right (a page), up, left (a page): any key that did nothing would pick
-    another game. A ROM in args.txt starts directly, without the screens,
+    games and no last game starts on the first and takes, in the
+    carousel (#16), right, right, down (ten games), left, up (ten): any
+    key that did nothing would pick another game. A ROM in args.txt starts directly, without the screens,
     and writes no last game. With no game on the card, the error screen
     says "No game found" as before, the consoles screen never shown.
+  - the covers (#16): the game list in the carousel with a .cmp cover
+    (made by tools/covers.py's encoder), a player's .png and a game
+    without one; where the screen is opaque, pixel for pixel
+    test_game_list's covers-dolphin-640x480.ppm; the middle cover, drawn
+    1:1, exactly the texels tests/covers.py's independent GX reading gives
+    (a negative control: not the picture before CMPR); the .png's side
+    cover its colour dimmed by the screen's alpha.
   - the consoles (#115): consoles -> NES -> its game -> Quit game -> the
     NES list -> HOME -> the consoles, on the NES -> Game Boy -> its game,
     each step in the log in order, each game in its core, and each
@@ -1562,13 +1569,13 @@ def run_game_list(dol, outdir):
     if problems:
         return problems
 
-    # 20 games, no last-game.dat: starts on game-00; down, down, right (14
-    # rows a page), up, left: 0, 1, 2, 16, 15, 1. Any one key doing
-    # nothing ends elsewhere (14, 0, 2 or 15).
+    # 20 games, no last-game.dat, the carousel (the default look, #16):
+    # starts on game-00; right, right, down (ten games), left, up: 0, 1, 2,
+    # 12, 11, 1. Any one key doing nothing ends elsewhere (0, 0, 0, 2 or 11).
     base = list_card(None, many=20)
     with open(os.path.join(base, "args.txt"), "w") as f:
         f.write(f"--frames {LIST_FRAMES} --test-consoles a "
-                f"--test-list down,down,right,up,left,a\n")
+                f"--test-list right,right,down,left,up,a\n")
     if os.path.exists(sd_image()):
         os.remove(sd_image())
     proc, log = run_dolphin(dol)
@@ -1607,6 +1614,91 @@ def run_game_list(dol, outdir):
                         "remembered per console; with 20 games and no last game, on the first, "
                         "each of up, down, left and right moving it; a ROM in args.txt starts "
                         "directly and writes no last game")
+
+
+def load_module(name, path):
+    """A Python file of the repository as a module (tools/covers.py and
+    tests/covers.py share their name)."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+# Where test_game_list says the covers of the "covers" case go (x, y, w, h).
+COVER_MIDDLE = (236, 108, 168, 240)  # cgb-acid2: its .cmp, 1:1, selected
+COVER_SIDE = (422, 167, 73, 122)     # counter: its .png (120 x 200), smaller, dimmed
+COVER_PNG_COLOR = (200, 100, 50)
+DIM_ALPHA = 140                      # LW_GAME_LIST_DIM_ALPHA
+PANEL = (0x1A, 0x0A, 0x06)
+
+
+def run_covers(dol, outdir):
+    """The game list's covers (#16), drawn by the GPU under the screen."""
+    tool = load_module("covers_tool", os.path.join(REPO, "tools", "covers.py"))
+    checks = load_module("covers_checks", os.path.join(REPO, "tests", "covers.py"))
+    base = list_card(None)
+    folder = os.path.join(base, "covers", "gb")
+    os.makedirs(folder)
+    # A picture with something everywhere: gradients and a checkerboard.
+    w, h = 168, 240
+    rgb = bytearray()
+    for y in range(h):
+        for x in range(w):
+            rgb += bytes((x * 255 // (w - 1), y * 255 // (h - 1),
+                          200 if (x // 21 + y // 30) % 2 else 30))
+    cmp_data = tool.encode_cmpr(w, h, bytes(rgb))
+    with open(os.path.join(folder, "cgb-acid2.cmp"), "wb") as f:
+        f.write(cmp_data)
+    with open(os.path.join(folder, "counter.png"), "wb") as f:
+        f.write(checks.rgb_png(120, 200, lambda x, y: COVER_PNG_COLOR))
+    with open(os.path.join(base, "args.txt"), "w") as f:
+        f.write(f"--frames {LIST_FRAMES} --test-consoles a --test-list a --no-achievements "
+                f"--test-list-shot sd:/luwii/list.ppm\n")
+    proc, log = run_dolphin(dol)
+    with open(os.path.join(outdir, "covers.log"), "w") as f:
+        f.write(log)
+    problems = list_run_problems(log, proc, "cgb-acid2.gbc", "cgb-acid2.gbc", LIST_FRAMES)
+    for line in ("game list: shown as carousel",
+                 "covers: 2 read, 1 game without one, 0 could not be read"):
+        if line not in log:
+            problems.append(f"no '{line}' line")
+    shot = os.path.join(base, "list.ppm")
+    if not os.path.isfile(shot):
+        return problems + ["the list's screenshot was not written"]
+    acid2.write_png(os.path.join(outdir, "covers-list.png"), acid2.read_ppm(shot))
+    # The screen where it is opaque: pixel for pixel the PC's.
+    problems += screen_problems(shot, os.path.join(REPO, "tests", "osd",
+                                                   "covers-dolphin-640x480.ppm"), outdir)
+    sw, sh, spx = cheevos_live.read_ppm(shot)
+
+    def at(x, y):
+        return tuple(spx[(y * sw + x) * 3:(y * sw + x) * 3 + 3])
+    # The middle cover, drawn 1:1: the texels as GX reads CMPR, exactly.
+    want = checks.gx_decode(cmp_data)
+    x0, y0, cw, ch = COVER_MIDDLE
+    off = [(x, y) for y in range(ch) for x in range(cw)
+           if at(x0 + x, y0 + y) != tuple(want[(y * cw + x) * 3:(y * cw + x) * 3 + 3])]
+    if off:
+        problems.append(f"the middle cover differs from the .cmp's texels in {len(off)} pixels "
+                        f"(first at {off[0]})")
+    # Negative control: the picture before CMPR is not what was drawn.
+    if all(at(x0 + x, y0 + y) == tuple(rgb[(y * cw + x) * 3:(y * cw + x) * 3 + 3])
+           for y in range(ch) for x in range(cw)):
+        problems.append("negative control: the middle cover equals the picture before CMPR")
+    # The side cover: the .png's colour, dimmed by the screen's alpha (the
+    # GPU's blend: give or take 3); its middle, away from the filtered edge.
+    x0, y0, cw, ch = COVER_SIDE
+    dim = tuple((c * (255 - DIM_ALPHA) + p * DIM_ALPHA) / 255 for c, p in zip(COVER_PNG_COLOR, PANEL))
+    bad = [(x, y, at(x, y)) for y in range(y0 + 3, y0 + ch - 3) for x in range(x0 + 3, x0 + cw - 3)
+           if any(abs(a - b) > 3 for a, b in zip(at(x, y), dim))]
+    if bad:
+        problems.append(f"the dimmed .png cover is not {tuple(round(d) for d in dim)} in "
+                        f"{len(bad)} pixels (first {bad[0]})")
+    return problems or ("the list's covers drawn by the GPU under the screen: the .cmp 1:1 "
+                        "exactly as GX reads CMPR, the player's .png shrunk and dimmed, a game "
+                        "without one in its box; the rest of the screen pixel for pixel the PC's")
 
 
 def run_consoles(dol, outdir):
@@ -2846,6 +2938,7 @@ def main():
              ("crash", run_crash),
              ("big-set", run_big_set), ("big-set-inline", run_big_set_inline),
              ("slow-set", run_slow_set), ("game-list", run_game_list),
+             ("covers", run_covers),
              ("zip-game", run_zip_game), ("consoles", run_consoles),
              ("rom-folders", run_rom_folders),
              ("bench", lambda d, o: run_bench(d, o, opts.runner)),
