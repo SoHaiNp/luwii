@@ -46,18 +46,38 @@
 #define LIST_COVER_H 300
 #define LIST_COVER_Y 72
 
+/* A game's details (#16, part 2): the preview's. */
+#define DET_TOP 72
+#define DET_INFO_X (MARGIN_X + LW_COVER_W + 24) /* the name and the rows, right of the cover */
+#define DET_NAME_LINES 3
+#define DET_NAME_GAP 14 /* under the name */
+#define DET_LABEL_W 80  /* a row's label, then its value */
+#define DET_ROW_H 18
+#define DET_ROW_GAP 6
+#define DET_BUTTONS_Y 336
+#define DET_BUTTON_W 128
+#define DET_BUTTON_H 40
+#define DET_BUTTON_GAP 16
+#define DET_BUTTON_RING 4 /* the selected one's gold ring */
+#define DET_BUTTON_TEXT_Y 12
+#define DET_HINT_Y 392
+
 #define COLOR_BOX 0xFF2A1810u /* a cover's box, when there is no cover */
 #define COLOR_DIM 0xFF7A6A5Au /* its edge, a dimmed name */
 #define COLOR_HOLE 0x00000000u /* see-through: a cover is drawn under it */
 #define COLOR_DIMMED ((uint32_t)LW_GAME_LIST_DIM_ALPHA << 24 | (LW_OSD_COLOR_PANEL & 0xFFFFFFu))
+#define COLOR_OFF 0xFF5A4A3Au       /* a button that does nothing now, selected */
+#define COLOR_OFF_TEXT 0xFFA89888u  /* its word */
 
 /* The marquee: still at each end, then this many milliseconds a pixel. */
 #define MARQUEE_HOLD_MS 1000
 #define MARQUEE_MS_PER_PX 25 /* 40 pixels a second */
 
 static const char title[] = "CHOOSE A GAME";
-static const char footer[] = "A (2 on the Wii Remote): play    HOME: back";
-static const char footer_consoles[] = "A (2 on the Wii Remote): play    HOME: consoles";
+static const char footer[] = "A (2 on the Wii Remote): choose    HOME: back";
+static const char footer_consoles[] = "A (2 on the Wii Remote): choose    HOME: consoles";
+static const char footer_details[] = "A (2 on the Wii Remote): choose    B (1): back";
+static const char *const button_words[LW_DETAILS_BUTTONS] = { "Play", "Continue", "Back" };
 /* (On the GameCube controller, back is Start + Z held a second: input.c.) */
 
 void lw_game_list_init(struct lw_game_list *l)
@@ -280,14 +300,69 @@ static bool step(struct lw_game_list *l, unsigned move)
 	return l->selected != old;
 }
 
+void lw_game_list_set_saves(struct lw_game_list *l, bool battery, unsigned states,
+                            unsigned newest)
+{
+	l->battery = battery;
+	l->states = states & ((1u << LW_GAME_LIST_STATE_SLOTS) - 1);
+	l->newest = newest < LW_GAME_LIST_STATE_SLOTS ? newest : 0;
+}
+
+bool lw_game_list_close_details(struct lw_game_list *l)
+{
+	if (!l->details)
+		return false;
+	l->details = false;
+	l->nav.repeat_move = 0; /* a move held in the details does not run on in the list */
+	l->marquee_started = false; /* the name starts still again, at the next draw */
+	return true;
+}
+
+/* A button in the details: one of the three moved to or pressed. */
+static enum lw_list_action details_input(struct lw_game_list *l, unsigned ev)
+{
+	switch (ev) {
+	case LW_LIST_LEFT:
+		if (!l->button)
+			return LW_LIST_NONE;
+		l->button--;
+		return LW_LIST_MOVED;
+	case LW_LIST_RIGHT:
+		if (l->button + 1 >= LW_DETAILS_BUTTONS)
+			return LW_LIST_NONE;
+		l->button++;
+		return LW_LIST_MOVED;
+	case LW_LIST_PICK:
+		if (l->button == LW_DETAILS_PLAY)
+			return LW_LIST_PICKED;
+		if (l->button == LW_DETAILS_CONTINUE)
+			return l->states ? LW_LIST_CONTINUE : LW_LIST_NONE;
+		lw_game_list_close_details(l); /* Back */
+		return LW_LIST_MOVED;
+	case LW_LIST_BACK:
+		lw_game_list_close_details(l);
+		return LW_LIST_MOVED;
+	}
+	return LW_LIST_NONE;
+}
+
 enum lw_list_action lw_game_list_input(struct lw_game_list *l, unsigned buttons, uint32_t now_ms)
 {
 	unsigned ev = lw_nav_poll(&l->nav, buttons, now_ms);
 
-	if (!l->count || !ev || (ev & LW_NAV_PRESSES && ev != LW_NAV_PICK))
+	if (!l->count || !ev)
 		return LW_LIST_NONE;
-	if (ev == LW_NAV_PICK)
-		return LW_LIST_PICKED;
+	if (l->details)
+		return details_input(l, ev);
+	if (ev & LW_NAV_PRESSES && ev != LW_NAV_PICK)
+		return LW_LIST_NONE;
+	if (ev == LW_NAV_PICK) {
+		l->details = true;
+		l->button = LW_DETAILS_PLAY;
+		l->nav.repeat_move = 0; /* a move held in the list does not run on in the details */
+		lw_game_list_set_saves(l, false, 0, 0);
+		return LW_LIST_DETAILS;
+	}
 	if (!step(l, ev))
 		return LW_LIST_NONE;
 	l->marquee_t0 = now_ms; /* the new name starts still */
@@ -305,9 +380,11 @@ size_t lw_game_list_rows(int w, int h)
 {
 	int s = lw_osd_scale(w, h), room = footer_y(h, s) - FOOTER_GAP * s - ROWS_Y * s;
 
-	/* The carousel's five covers and the list's cover beside its names. */
+	/* The carousel's five covers and the list's cover beside its names;
+	 * the details' hint above the footer. */
 	if (w < 2 * MARGIN_X * s + (CAR_W + 2 * (SIDE_GAP + SIDES_GAP) + 4 * SIDE_W) * s ||
 	    footer_y(h, s) - (RULE_Y + RULE_H) * s < (CAR_H + NAME_H + CAR_NAME_GAP + 2 * FRAME_GAP) * s ||
+	    footer_y(h, s) - FOOTER_GAP * s < (DET_HINT_Y + LW_FONT_H) * s ||
 	    room < ROW_H * s)
 		return 0;
 	return (size_t)(room / (ROW_H * s));
@@ -575,6 +652,13 @@ size_t lw_game_list_slots(struct lw_game_list *l, int w, int h, struct lw_list_s
 	l->rows = lw_game_list_rows(w, h);
 	if (!l->rows || !l->count)
 		return 0;
+	if (l->details) {
+		add_slot(l, out, &n, max, l->selected, MARGIN_X * s, DET_TOP * s, LW_COVER_W * s,
+		         LW_COVER_H * s);
+		if (n)
+			out[0].selected = out[0].dimmed = false; /* no frame, never dimmed */
+		return n;
+	}
 	switch (l->look.layout) {
 	case LW_LAYOUT_CAROUSEL: {
 		int top = carousel_top(h, s), cy = top + CAR_H * s / 2, cx = w / 2;
@@ -680,22 +764,29 @@ static void draw_slot(struct lw_game_list *l, uint32_t *pixels, size_t pitch, in
 	}
 }
 
-/* Up to two lines of max characters of a name; a longer one ends in
- * "..." (the carousel's side covers). */
-static size_t two_lines(const char *name, size_t max, char out[2][LW_GAME_LIST_NAME_MAX + 4])
+/* Up to keep lines of max characters of a text (keep < WRAP_LINES); a
+ * longer one ends in "..." (the carousel's side covers, the details). */
+static size_t some_lines(const char *text, size_t max, size_t keep,
+                         char (*out)[LW_GAME_LIST_NAME_MAX + 4])
 {
 	char lines[WRAP_LINES][LW_GAME_LIST_NAME_MAX + 4], rest[2 * LW_GAME_LIST_NAME_MAX + 8];
-	size_t n = wrap(name, max, lines), i;
+	size_t n = wrap(text, max, lines), i;
 
-	if (n <= 2) {
+	if (n <= keep) {
 		for (i = 0; i < n; i++)
 			memcpy(out[i], lines[i], strlen(lines[i]) + 1);
 		return n;
 	}
-	memcpy(out[0], lines[0], strlen(lines[0]) + 1);
-	snprintf(rest, sizeof rest, "%s %s", lines[1], lines[2]);
-	cut(rest, max + 1, max, out[1]); /* always cut: more follows */
-	return 2;
+	for (i = 0; i + 1 < keep; i++)
+		memcpy(out[i], lines[i], strlen(lines[i]) + 1);
+	snprintf(rest, sizeof rest, "%s %s", lines[keep - 1], lines[keep]);
+	cut(rest, max + 1, max, out[keep - 1]); /* always cut: more follows */
+	return keep;
+}
+
+static size_t two_lines(const char *name, size_t max, char out[2][LW_GAME_LIST_NAME_MAX + 4])
+{
+	return some_lines(name, max, 2, out);
 }
 
 /* How wide the selected name's room is in this layout (pixels), where it
@@ -798,6 +889,117 @@ static void draw_names(struct lw_game_list *l, uint32_t *pixels, size_t pitch, i
 	}
 }
 
+/* "none", "slot 3", "slots 1, 2, 5", "all 10 slots". */
+static void states_words(unsigned states, char *out, size_t size)
+{
+	unsigned k, n = 0;
+	size_t len;
+	bool first = true;
+
+	for (k = 0; k < LW_GAME_LIST_STATE_SLOTS; k++)
+		n += states >> k & 1;
+	if (!n) {
+		snprintf(out, size, "none");
+		return;
+	}
+	if (n == LW_GAME_LIST_STATE_SLOTS) {
+		snprintf(out, size, "all %u slots", n);
+		return;
+	}
+	len = (size_t)snprintf(out, size, "%s", n == 1 ? "slot" : "slots");
+	for (k = 0; k < LW_GAME_LIST_STATE_SLOTS && len < size; k++)
+		if (states >> k & 1) {
+			len += (size_t)snprintf(out + len, size - len, "%s%u", first ? " " : ", ", k + 1);
+			first = false;
+		}
+}
+
+/* A row of the details: its label, then its value (Latin-1) in up to two
+ * lines. Where the next row starts. */
+static int detail_row(uint32_t *pixels, size_t pitch, int w, int h, int s, int x, int y,
+                      int room, const char *label, const char *value)
+{
+	char lines[WRAP_LINES][LW_GAME_LIST_NAME_MAX + 4];
+	size_t n = some_lines(value, (size_t)((room - DET_LABEL_W * s) / (LW_FONT_W * s)), 2, lines), i;
+
+	text_at(pixels, pitch, w, h, x, y, s, label, COLOR_DIM);
+	for (i = 0; i < n; i++)
+		text_at(pixels, pitch, w, h, x + DET_LABEL_W * s, y + (int)i * DET_ROW_H * s, s, lines[i],
+		        LW_OSD_COLOR_TEXT);
+	return y + (int)(n ? n : 1) * DET_ROW_H * s + DET_ROW_GAP * s;
+}
+
+/* The selected game's details: its cover (or box) left, its name and
+ * rows right, the buttons under them, what the selected one does. */
+static void draw_details(struct lw_game_list *l, uint32_t *pixels, size_t pitch, int w, int h,
+                         int s, const struct lw_list_slot *slots, size_t n)
+{
+	char name[LW_GAME_LIST_NAME_MAX + 4], value[LW_GAME_LIST_NAME_MAX + 4];
+	char lines[WRAP_LINES][LW_GAME_LIST_NAME_MAX + 4], hint[96], shown[96];
+	int x = DET_INFO_X * s, room = w - MARGIN_X * s - x, y = DET_TOP * s, k = 2 * s;
+	int max_chars = (w - 2 * MARGIN_X * s) / (LW_FONT_W * s);
+	size_t m, i;
+	unsigned b;
+
+	if (n)
+		draw_slot(l, pixels, pitch, w, h, s, &slots[0]);
+	/* The name, twice the size. */
+	shown_name(l->names[l->selected], name, sizeof name);
+	m = some_lines(name, (size_t)(room / (LW_FONT_W * k)), DET_NAME_LINES, lines);
+	for (i = 0; i < m; i++)
+		text_at(pixels, pitch, w, h, x, y + (int)i * (LW_FONT_H + 2) * k, k, lines[i],
+		        LW_OSD_COLOR_GOLD);
+	y += (int)m * (LW_FONT_H + 2) * k + DET_NAME_GAP * s;
+	lw_osd_latin1(value, sizeof value, l->console);
+	y = detail_row(pixels, pitch, w, h, s, x, y, room, "Console", value);
+	lw_osd_latin1(value, sizeof value, l->names[l->selected]);
+	y = detail_row(pixels, pitch, w, h, s, x, y, room, "File", value);
+	y = detail_row(pixels, pitch, w, h, s, x, y, room, "Save", l->battery ? "yes" : "none");
+	states_words(l->states, value, sizeof value);
+	detail_row(pixels, pitch, w, h, s, x, y, room, "States", value);
+
+	for (b = 0; b < LW_DETAILS_BUTTONS; b++) {
+		struct lw_cover_rect r = { (MARGIN_X + (int)b * (DET_BUTTON_W + DET_BUTTON_GAP)) * s,
+			                       DET_BUTTONS_Y * s, DET_BUTTON_W * s, DET_BUTTON_H * s };
+		bool on = b != LW_DETAILS_CONTINUE || l->states, sel = b == l->button;
+		uint32_t color;
+
+		if (sel) {
+			fill(pixels, pitch, w, h, r.x - DET_BUTTON_RING * s, r.y - DET_BUTTON_RING * s,
+			     r.x + r.w + DET_BUTTON_RING * s, r.y + r.h + DET_BUTTON_RING * s,
+			     LW_OSD_COLOR_GOLD);
+			fill(pixels, pitch, w, h, r.x, r.y, r.x + r.w, r.y + r.h,
+			     on ? LW_OSD_COLOR_GOLD : COLOR_OFF);
+			color = on ? LW_OSD_COLOR_PANEL : COLOR_OFF_TEXT;
+		} else {
+			fill(pixels, pitch, w, h, r.x, r.y, r.x + r.w, r.y + r.h, COLOR_BOX);
+			edge(pixels, pitch, w, h, &r, s, COLOR_DIM);
+			color = on ? LW_OSD_COLOR_TEXT : COLOR_DIM;
+		}
+		centered(pixels, pitch, w, h, r.x + r.w / 2, r.y + DET_BUTTON_TEXT_Y * s, s,
+		         button_words[b], color);
+	}
+	switch (l->button) {
+	case LW_DETAILS_PLAY:
+		snprintf(hint, sizeof hint, "%s",
+		         l->battery ? "Starts the game from its battery save." : "Starts the game.");
+		break;
+	case LW_DETAILS_CONTINUE:
+		if (l->states)
+			snprintf(hint, sizeof hint, "Starts the game from its newest save state (slot %u).",
+			         l->newest + 1);
+		else
+			snprintf(hint, sizeof hint, "No save state yet: save one from the HOME menu.");
+		break;
+	default:
+		snprintf(hint, sizeof hint, "Back to the games.");
+		break;
+	}
+	cut(hint, strlen(hint), (size_t)max_chars < sizeof shown - 1 ? (size_t)max_chars : sizeof shown - 1,
+	    shown);
+	text_at(pixels, pitch, w, h, MARGIN_X * s, DET_HINT_Y * s, s, shown, COLOR_DIM);
+}
+
 void lw_game_list_draw(struct lw_game_list *l, uint32_t *pixels, size_t pitch, int w, int h,
                        uint32_t now_ms)
 {
@@ -820,8 +1022,19 @@ void lw_game_list_draw(struct lw_game_list *l, uint32_t *pixels, size_t pitch, i
 	if (!l->rows)
 		return;
 
-	lw_osd_text(pixels, pitch, w, h, MARGIN_X * s, TITLE_Y * s, s, l->title[0] ? l->title : title,
-	            max_chars, LW_OSD_COLOR_GOLD);
+	if (l->details && l->console[0]) {
+		/* The details: the console's name alone. */
+		char upper[LW_GAME_LIST_CONSOLE_MAX + 1], *p;
+
+		snprintf(upper, sizeof upper, "%s", l->console);
+		for (p = upper; *p; p++)
+			*p = (char)toupper((unsigned char)*p);
+		lw_osd_text(pixels, pitch, w, h, MARGIN_X * s, TITLE_Y * s, s, upper, max_chars,
+		            LW_OSD_COLOR_GOLD);
+	} else {
+		lw_osd_text(pixels, pitch, w, h, MARGIN_X * s, TITLE_Y * s, s,
+		            l->title[0] ? l->title : title, max_chars, LW_OSD_COLOR_GOLD);
+	}
 	if (l->count) {
 		int len = snprintf(count, sizeof count, "%lu / %lu", (unsigned long)(l->selected + 1),
 		                   (unsigned long)l->count);
@@ -835,6 +1048,11 @@ void lw_game_list_draw(struct lw_game_list *l, uint32_t *pixels, size_t pitch, i
 	if (!l->count) {
 		lw_osd_text(pixels, pitch, w, h, (MARGIN_X + ROW_PAD_X) * s, (ROWS_Y + ROW_TEXT_Y) * s,
 		            s, "No games", max_chars, LW_OSD_COLOR_TEXT);
+	} else if (l->details) {
+		draw_details(l, pixels, pitch, w, h, s, slots, n);
+		lw_osd_text(pixels, pitch, w, h, MARGIN_X * s, footer_y(h, s), s, footer_details,
+		            max_chars, LW_OSD_COLOR_GOLD);
+		return;
 	} else {
 		draw_names(l, pixels, pitch, w, h, s, slots, n);
 		for (i = 0; i < n; i++) {
@@ -860,7 +1078,7 @@ bool lw_game_list_marquee_due(struct lw_game_list *l, int w, int h, uint32_t now
 	bool center;
 	uint32_t color;
 
-	if (!l->count || !l->marquee_started || !lw_game_list_rows(w, h))
+	if (!l->count || l->details || !l->marquee_started || !lw_game_list_rows(w, h))
 		return false;
 	n = lw_game_list_slots(l, w, h, slots, LW_GAME_LIST_SLOTS);
 	for (i = 0; i < n; i++)

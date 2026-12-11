@@ -155,6 +155,13 @@ Or copy `build/wii/apps/luwii/` to `apps/luwii/` on the SD card: it shows up in 
 - `--list-layout NAME` (in `args.txt`, a test app's `meta.xml` or by wiiload) shows another layout for one run, without changing `settings.cfg` (`the game list as grid6 for this run` in the log): to try them all on a Wii.
 - The selected name scrolls when it is too long (1 s still, 40 pixels a second to its end, 1 s still, and again); the others are cut with "...".
 
+**A game's details** (#16, part 2): A on a game opens them, in the look the maintainer chose from a preview: its cover on the left (168×240, or the box with its name), its name in letters twice the size (three lines at most), its console, its file name, `Save` (`yes` when `luwii/saves/<console>/<core>/` holds its `.srm`, or `luwii/saves/` for a core that takes v0.1.0's saves) and `States` (its slots in `luwii/states/<console>/<core>/`: `slots 1, 3`, `all 10 slots`, `none`), then the buttons:
+- **Play** starts the game, as A did before;
+- **Continue** starts it from its newest save state (by the file's time, the slot Load state starts on), loaded before the game's first frame; dimmed, and doing nothing, when it has none. The achievements' set loads after it, so they start from that moment. A state that cannot be loaded is said on screen and the game starts from its beginning (`continue: ...` in the log);
+- **Back** goes back to the list, as B does, and HOME there.
+
+Left and right move between the buttons; the line under them says what the selected one does. The log names each game opened (`game list: details of <file>: battery save yes, save states 0x005 (newest slot 3)`).
+
 **Controllers.** The buttons players see are in the Wiki's [Controls](https://github.com/SoHaiNp/luwii/wiki/Controls). For cores: the Classic's x / y / L / R / ZL / ZR and the GameCube's X / Y / L / R are the RetroPad's X / Y / L / R (/ L2 / R2); the GameCube's Z is Select.
 
 **Exit and the network.** On exit the Wii waits up to 5 s for requests in flight (only with the network up) and 3 s for the network to stop (15 s more if it is still aborting the bring-up), then leaves a stuck network behind and goes on closing. `--log-level ra=debug,net=debug,http=debug` shows the login, each name lookup and connection, and every request, redacted.

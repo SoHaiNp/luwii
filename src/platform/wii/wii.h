@@ -292,6 +292,11 @@ struct lw_wii_console {
 	const char *folder;
 	const char *shown;
 	bool folder_set;
+	/* Its core's id ("gambatte"), and whether that core takes v0.1.0's
+	 * saves from base/saves (#109): where a game's battery save and save
+	 * states are, for its details (#16). */
+	const char *core_id;
+	bool adopts_old_saves;
 };
 
 enum lw_wii_list {
@@ -341,15 +346,22 @@ size_t lw_wii_last_console(const char *base, const struct lw_wii_console *consol
  * test_keys (--test-list, else NULL): core/test_keys.h's scripts, the
  * first for the list's first showing, the next for the next showing (after
  * a "Quit game", or HOME and a console picked again), e.g.
- * "held-a,down,a|a"; no script for a showing is a failure. test_shot (or
+ * "held-a,down,a,a|a,a" (A opens the details, A again on Play); no script
+ * for a showing is a failure. test_shot (or
  * NULL): the screen at the 10th refresh of the first showing, as
  * lw_wii_video_screenshot. With test_keys, nothing picked in 600 refreshes
- * is a failure. */
+ * is a failure.
+ *
+ * A opens the game's details (#16, part 2): its battery save and save
+ * states read from base/saves/<system>/<core> (and base/saves, if its core
+ * adopts v0.1.0's) and base/states/<system>/<core>. HOME there goes back
+ * to the list. Play picks the game (*state -1), Continue the game and its
+ * newest save state (*state its slot, from 0). */
 enum lw_wii_list lw_wii_game_list(const char *base, const struct lw_wii_console *consoles,
                                   size_t n, size_t console, const char *all,
                                   const struct lw_list_look *look, bool (*stop)(void),
                                   const char *test_keys, const char *test_shot, char *rom,
-                                  size_t size);
+                                  size_t size, int *state);
 /* The game last picked in the list loaded: its name goes to its console's
  * base/last-game/<system>.dat and the console to base/last-console.dat
  * (once; nothing if none was picked since, and no write if they hold it

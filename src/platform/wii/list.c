@@ -43,7 +43,9 @@
 #include "core/console_list.h"
 #include "core/game_list.h"
 #include "core/log.h"
+#include "core/battery.h"
 #include "core/save_file.h"
+#include "core/savestate.h"
 #include "core/settings.h"
 #include "core/extensions.h"
 #include "core/test_keys.h"
@@ -474,6 +476,9 @@ struct screen {
 	void (*draw)(void *ctx, uint32_t *pixels, int w, int h, uint32_t now_ms);
 	/* Whether to draw again with no input (the game list's marquee), or NULL. */
 	bool (*due)(void *ctx, int w, int h, uint32_t now_ms);
+	/* HOME pressed: true if the screen took it (a game's details closed:
+	 * draw again), else it leaves the screen. NULL: it always leaves. */
+	bool (*home)(void *ctx);
 	void *ctx;
 };
 
@@ -507,6 +512,7 @@ static enum lw_wii_list run_screen(const struct screen *sc, bool (*stop)(void),
 	for (refresh = 0;; refresh++) {
 		unsigned buttons;
 		enum screen_step step;
+		bool taken = false; /* HOME taken by the screen: draw again */
 
 		if (stop()) {
 			result = LW_WII_LIST_QUIT;
@@ -521,8 +527,13 @@ static enum lw_wii_list run_screen(const struct screen *sc, bool (*stop)(void),
 		if (!lw_wii_input_home()) {
 			home_up = true;
 		} else if (home_up) {
-			result = LW_WII_LIST_BACK;
-			break;
+			if (!sc->home || !sc->home(sc->ctx)) {
+				result = LW_WII_LIST_BACK;
+				break;
+			}
+			/* Taken: it must be up again before it counts again. */
+			home_up = false;
+			taken = true;
 		}
 		buttons = lw_wii_input_nav();
 		if (test) {
@@ -538,7 +549,7 @@ static enum lw_wii_list run_screen(const struct screen *sc, bool (*stop)(void),
 			result = LW_WII_LIST_PICKED;
 			break;
 		}
-		if (step == STEP_DRAW || (sc->due && sc->due(sc->ctx, w, h, now))) {
+		if (step == STEP_DRAW || taken || (sc->due && sc->due(sc->ctx, w, h, now))) {
 			uint32_t t0 = lw_log_now_ms(), took;
 
 			sc->draw(sc->ctx, pixels, w, h, now);
@@ -594,7 +605,7 @@ enum lw_wii_list lw_wii_consoles(const char *base, const struct lw_wii_console *
 	static struct lw_game_list lists[LW_CONSOLE_LIST_MAX];
 	bool problem[LW_CONSOLE_LIST_MAX], any_problem = false;
 	size_t i;
-	struct screen sc = { "--test-consoles", &shown, consoles_input, consoles_draw, NULL, &l };
+	struct screen sc = { "--test-consoles", &shown, consoles_input, consoles_draw, NULL, NULL, &l };
 	enum lw_wii_list result;
 	int w, h;
 
@@ -657,10 +668,68 @@ enum lw_wii_list lw_wii_consoles(const char *base, const struct lw_wii_console *
 
 /* ---- a console's games ------------------------------------------------- */
 
+/* The game list's screen: the list, and where its console's saves are. */
+struct list_screen {
+	struct lw_game_list *l;
+	const char *base;
+	const struct lw_wii_console *console;
+	int state; /* Continue: the slot; else -1 */
+};
+
+/* Whether file (its .tmp from a write stopped before its rename too)
+ * exists: dir/<game without its extension><ext>. */
+static bool save_there(const char *dir, const char *game, const char *ext)
+{
+	char path[LW_SAVE_PATH_MAX + 8];
+	struct stat st;
+	size_t n;
+
+	if (!lw_battery_path(path, sizeof path - 4, dir, game, ext))
+		return false;
+	if (stat(path, &st) == 0)
+		return true;
+	n = strlen(path);
+	memcpy(path + n, ".tmp", 5);
+	return stat(path, &st) == 0;
+}
+
+/* The selected game's battery save and save states, for its details:
+ * where play_game (main.c) and core/savestate.h look for them. */
+static void find_saves(struct list_screen *ls)
+{
+	const struct lw_wii_console *c = ls->console;
+	const char *name = lw_game_list_selected(ls->l);
+	char dir[LW_SAVE_PATH_MAX];
+	bool battery = false;
+	unsigned states = 0, newest = 0;
+
+	if (snprintf(dir, sizeof dir, "%s/saves/%s/%s", ls->base, c->system, c->core_id) <
+	    (int)sizeof dir)
+		battery = save_there(dir, name, ".srm");
+	if (!battery && c->adopts_old_saves &&
+	    snprintf(dir, sizeof dir, "%s/saves", ls->base) < (int)sizeof dir)
+		battery = save_there(dir, name, ".srm"); /* moved at its next start (#109) */
+	if (snprintf(dir, sizeof dir, "%s/states/%s/%s", ls->base, c->system, c->core_id) <
+	    (int)sizeof dir)
+		states = lw_savestate_find(dir, name, &newest);
+	lw_game_list_set_saves(ls->l, battery, states, newest);
+	LW_LOGI(MOD, "game list: details of %s: battery save %s, save states 0x%03x (newest slot %u)",
+	        name, battery ? "yes" : "none", states, states ? newest + 1 : 0);
+}
+
 static enum screen_step list_input(void *ctx, unsigned buttons, uint32_t now_ms)
 {
-	switch (lw_game_list_input(ctx, buttons, now_ms)) {
+	struct list_screen *ls = ctx;
+
+	switch (lw_game_list_input(ls->l, buttons, now_ms)) {
+	case LW_LIST_DETAILS:
+		find_saves(ls);
+		return STEP_DRAW;
 	case LW_LIST_PICKED:
+		ls->state = -1;
+		return STEP_PICKED;
+	case LW_LIST_CONTINUE:
+		ls->state = (int)ls->l->newest;
 		return STEP_PICKED;
 	case LW_LIST_MOVED:
 		return STEP_DRAW;
@@ -670,12 +739,23 @@ static enum screen_step list_input(void *ctx, unsigned buttons, uint32_t now_ms)
 	return STEP_NONE;
 }
 
+/* HOME in a game's details: back to the list. */
+static bool list_home(void *ctx)
+{
+	struct list_screen *ls = ctx;
+
+	if (!lw_game_list_close_details(ls->l))
+		return false;
+	LW_LOGI(MOD, "game list: details closed by HOME");
+	return true;
+}
+
 /* The list's covers (#16): each one the screen shows read if it was not
  * yet (its shape moves its frame: the slots asked again), then handed to
  * the video with the screen. */
 static void list_draw(void *ctx, uint32_t *pixels, int w, int h, uint32_t now_ms)
 {
-	struct lw_game_list *l = ctx;
+	struct lw_game_list *l = ((struct list_screen *)ctx)->l;
 	struct lw_list_slot slots[LW_GAME_LIST_SLOTS];
 	struct lw_wii_video_cover shown[LW_GAME_LIST_SLOTS];
 	size_t n, i, k = 0;
@@ -723,19 +803,20 @@ static void list_draw(void *ctx, uint32_t *pixels, int w, int h, uint32_t now_ms
 
 static bool list_due(void *ctx, int w, int h, uint32_t now_ms)
 {
-	return lw_game_list_marquee_due(ctx, w, h, now_ms);
+	return lw_game_list_marquee_due(((struct list_screen *)ctx)->l, w, h, now_ms);
 }
 
 enum lw_wii_list lw_wii_game_list(const char *base, const struct lw_wii_console *consoles,
                                   size_t n, size_t console, const char *all,
                                   const struct lw_list_look *look, bool (*stop)(void),
                                   const char *test_keys, const char *test_shot, char *rom,
-                                  size_t size)
+                                  size_t size, int *state)
 {
 	static struct lw_game_list lists[LW_CONSOLE_LIST_MAX];
 	static struct lw_game_list list;
 	static unsigned shown; /* times the list showed: the test's script */
-	struct screen sc = { "--test-list", &shown, list_input, list_draw, list_due, &list };
+	struct list_screen ls = { &list, base, NULL, -1 };
+	struct screen sc = { "--test-list", &shown, list_input, list_draw, list_due, list_home, &ls };
 	char last[LAST_BYTES];
 	bool from_old;
 	int w, h;
@@ -743,8 +824,10 @@ enum lw_wii_list lw_wii_game_list(const char *base, const struct lw_wii_console 
 
 	if (n > LW_CONSOLE_LIST_MAX)
 		n = LW_CONSOLE_LIST_MAX;
+	*state = -1;
 	if (console >= n)
 		return LW_WII_LIST_FAILED;
+	ls.console = &consoles[console];
 	scan(base, consoles, n, all, console, lists, NULL);
 	list = lists[console]; /* the others are empty */
 	lw_game_list_init(&lists[console]);
@@ -784,6 +867,9 @@ enum lw_wii_list lw_wii_game_list(const char *base, const struct lw_wii_console 
 		              : snprintf(rom, size, "%s/roms/%s", base, name);
 
 		LW_LOGI(MOD, "game list: picked %s", name);
+		if (ls.state >= 0)
+			LW_LOGI(MOD, "game list: Continue, from its save state in slot %d", ls.state + 1);
+		*state = ls.state;
 		if (len < 0 || len >= (int)size) {
 			LW_LOGE(MOD, "the path of %s is too long", name);
 			result = LW_WII_LIST_FAILED;

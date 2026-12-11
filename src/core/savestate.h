@@ -100,6 +100,13 @@ struct lw_savestate_slot {
 bool lw_savestate_open(const char *dir, size_t keep_len, const char *game_path,
                        const struct lw_savestate_io *io);
 void lw_savestate_close(void);
+/* The slots holding a state of the game in dir, from the folder alone
+ * (nothing opened nor renamed: the game list's details, #16): bit k for
+ * slot k + 1, a state file or its .tmp alone (a write stopped before its
+ * rename, put in place when loaded); *newest the one saved last, by its
+ * file's time (0 if none): the slot lw_savestate_open starts on, which
+ * uses this. */
+unsigned lw_savestate_find(const char *dir, const char *game_path, unsigned *newest);
 
 /* The slot the menu shows (0 to LW_SAVESTATE_SLOTS - 1): the last one
  * saved or loaded. */

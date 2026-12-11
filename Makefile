@@ -209,7 +209,8 @@ UNIT_TESTS := $(OUT)/test_audio_ring $(OUT)/test_log $(OUT)/test_http $(OUT)/tes
               $(OUT)/test_missed $(OUT)/test_dropout $(OUT)/test_health $(OUT)/test_battery \
               $(OUT)/test_settings $(OUT)/test_zip $(OUT)/test_extensions \
               $(OUT)/test_bench $(OUT)/test_picture $(OUT)/test_game_file \
-              $(OUT)/test_zip_index $(OUT)/test_state_file $(OUT)/test_cover
+              $(OUT)/test_zip_index $(OUT)/test_state_file $(OUT)/test_cover \
+              $(OUT)/test_savestate_find
 
 # Files of ours that tools/build-core.sh copies over the core's own (see
 # cores/overrides/), the submodule's checked-out commit, its .mk and the
@@ -317,6 +318,12 @@ $(OUT)/test_state_file: $(OUT)/obj/tests/unit/test_state_file.o \
 
 $(OUT)/test_cover: $(OUT)/obj/tests/unit/test_cover.o $(OUT)/obj/src/core/cover.o
 	$(CC) $(LINK_FLAGS) -o $@ $^
+
+$(OUT)/test_savestate_find: $(OUT)/obj/tests/unit/test_savestate_find.o \
+  $(OUT)/obj/src/core/savestate.o $(OUT)/obj/src/core/battery.o \
+  $(OUT)/obj/src/core/save_file.o $(OUT)/obj/src/core/state_file.o \
+  $(OUT)/obj/src/core/png.o $(OUT)/obj/src/core/log.o
+	$(CC) $(LINK_FLAGS) -o $@ $^ -lz -lpthread
 
 $(OUT)/test_zip_index: $(OUT)/obj/tests/unit/test_zip_index.o $(OUT)/obj/src/core/zip_index.o
 	$(CC) $(LINK_FLAGS) -o $@ $^

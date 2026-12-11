@@ -9,6 +9,11 @@
  *   lw_game_list_select(&list, last_played)      optional: start on it
  *   each refresh:
  *     switch (lw_game_list_input(&list, buttons, now_ms)) ...
+ *       LW_LIST_DETAILS: the selected game's details opened: give its
+ *         saves (lw_game_list_set_saves), draw
+ *       LW_LIST_PICKED / LW_LIST_CONTINUE: play it (from its newest
+ *         save state)
+ *     HOME in its details: lw_game_list_close_details (back to the list)
  *     if it changed, or lw_game_list_marquee_due(&list, now_ms):
  *       n = lw_game_list_slots(&list, w, h, slots, LW_GAME_LIST_SLOTS)
  *       for a slot whose game's cover is LW_COVER_UNKNOWN: look for it,
@@ -24,7 +29,13 @@
  * and the list with the selected game's cover. Moving: left and right one
  * game, up and down ten in the carousel and a row in a grid; in the list,
  * up and down one game and left and right a page. A picks the selected
- * game. Presses and repeats as core/nav.h: a button already held at the
+ * game; its details open (#16, part 2), as the maintainer chose from a
+ * second preview (2026-12-11): its cover, its name in letters twice the
+ * size, its console, file, battery save and save states, and the buttons
+ * Play, Continue (from its newest save state; dimmed without one) and
+ * Back. Left and right move between them, A presses one, B (and HOME,
+ * through lw_game_list_close_details) goes back to the list on that game.
+ * Presses and repeats as core/nav.h: a button already held at the
  * first input (the A that started the program from the Homebrew Channel,
  * a direction) does nothing until released. Start does not pick: on the
  * GameCube controller, Start + Z is the way out. Quitting (HOME, Start +
@@ -60,21 +71,33 @@
 #define LW_GAME_LIST_REPEAT_MS LW_NAV_REPEAT_MS
 #define LW_GAME_LIST_SLOTS 18 /* covers a screen shows at most: the 6 x 3 grid */
 #define LW_GAME_LIST_CONSOLE_MAX 31
+#define LW_GAME_LIST_STATE_SLOTS 10 /* core/savestate.h's LW_SAVESTATE_SLOTS */
 
 /* Buttons: core/nav.h's (what each moves depends on the layout: see
- * above; BACK does nothing). */
+ * above; BACK closes the details). */
 enum {
 	LW_LIST_UP = LW_NAV_UP,
 	LW_LIST_DOWN = LW_NAV_DOWN,
 	LW_LIST_LEFT = LW_NAV_LEFT,
 	LW_LIST_RIGHT = LW_NAV_RIGHT,
-	LW_LIST_PICK = LW_NAV_PICK
+	LW_LIST_PICK = LW_NAV_PICK,
+	LW_LIST_BACK = LW_NAV_BACK
 };
 
 enum lw_list_action {
 	LW_LIST_NONE,    /* nothing changed */
 	LW_LIST_MOVED,   /* the selection moved: draw again */
-	LW_LIST_PICKED   /* the selected game was picked */
+	LW_LIST_DETAILS, /* the selected game's details opened: its saves, then draw */
+	LW_LIST_PICKED,  /* Play: the selected game */
+	LW_LIST_CONTINUE /* Continue: the selected game from its newest save state */
+};
+
+/* The details' buttons, left to right. */
+enum lw_details_button {
+	LW_DETAILS_PLAY,
+	LW_DETAILS_CONTINUE,
+	LW_DETAILS_BACK,
+	LW_DETAILS_BUTTONS
 };
 
 enum lw_cover_state {
@@ -112,6 +135,13 @@ struct lw_game_list {
 	uint32_t marquee_t0; /* when the selection last moved (or the first draw) */
 	bool marquee_started;
 	int marquee_drawn;   /* the selected name's offset last drawn (-1: it fits) */
+	/* The selected game's details (#16, part 2): open, the button on,
+	 * its battery save, its save states (bit k: slot k + 1) and the
+	 * newest of them (from 0), as lw_game_list_set_saves gave them. */
+	bool details;
+	unsigned button;
+	bool battery;
+	unsigned states, newest;
 };
 
 void lw_game_list_init(struct lw_game_list *l);
@@ -156,6 +186,16 @@ void lw_game_list_set_look(struct lw_game_list *l, const struct lw_list_look *lo
 void lw_game_list_set_cover(struct lw_game_list *l, size_t game, unsigned w, unsigned h);
 enum lw_cover_state lw_game_list_cover_state(const struct lw_game_list *l, size_t game);
 
+/* The selected game's saves, for its details (after LW_LIST_DETAILS):
+ * whether it has a battery save, its save states' slots (bit k: slot k +
+ * 1, of LW_GAME_LIST_STATE_SLOTS) and the newest one (from 0): the one
+ * Continue loads. */
+void lw_game_list_set_saves(struct lw_game_list *l, bool battery, unsigned states,
+                            unsigned newest);
+/* Closes the details (HOME there): back to the list, on that game. false
+ * if they were not open (HOME is then the platform's way out). */
+bool lw_game_list_close_details(struct lw_game_list *l);
+
 /* Selects the game of that file name, if there is one. */
 bool lw_game_list_select(struct lw_game_list *l, const char *name);
 
@@ -173,7 +213,7 @@ size_t lw_game_list_rows(int w, int h);
 
 /* The games the screen shows with a cover, at most max (LW_GAME_LIST_SLOTS
  * is enough), in out: their number. Scrolls so that the selection is
- * shown. */
+ * shown. In the details, the selected game alone. */
 size_t lw_game_list_slots(struct lw_game_list *l, int w, int h, struct lw_list_slot *out,
                           size_t max);
 
@@ -187,7 +227,7 @@ void lw_game_list_draw(struct lw_game_list *l, uint32_t *pixels, size_t pitch, i
                        uint32_t now_ms);
 
 /* Whether the selected name's marquee has moved since it was last drawn:
- * time to draw again. */
+ * time to draw again (never in the details: the name is wrapped). */
 bool lw_game_list_marquee_due(struct lw_game_list *l, int w, int h, uint32_t now_ms);
 
 #endif

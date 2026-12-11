@@ -43,9 +43,9 @@
  * controller) opens the HOME menu (home.c): Resume, Save state, Load
  * state, Achievements, Reset, Quit game (back to the list; the core and
  * the achievements' login stay).
- * In the game list, HOME goes back to the consoles (with one console in
- * the program, to the loader); on the consoles, HOME goes back to the
- * loader. The console's Reset button
+ * In a game's details (#16), HOME goes back to the list; in the game list,
+ * to the consoles (with one console in the program, to the loader); on the
+ * consoles, to the loader. The console's Reset button
  * quits at once; its Power button (or a Wii Remote's) turns the Wii off.
  */
 /* newlib: fileno, fsync and usleep with -std=c99. */
@@ -82,6 +82,7 @@
 #include "core/log.h"
 #include "core/health.h"
 #include "core/missed.h"
+#include "core/osd.h"
 #include "core/settings.h"
 #include "core/test_keys.h"
 #include "core/version.h"
@@ -888,8 +889,9 @@ static const char usage_screens[] =
 	"                      --test-list when the program has more than one console\n"
 	"  --test-consoles-shot FILE  with --test-consoles: its screen (PPM)\n"
 	"  --test-list KEYS    with --frames and no ROM: the game list, with these\n"
-	"                      buttons pressed in turn, e.g. down,up,a (up, down,\n"
-	"                      left, right, a; a first held-a holds A from the start)\n"
+	"                      buttons pressed in turn, e.g. down,a,a (up, down,\n"
+	"                      left, right, a, b, home; a first held-a holds A from\n"
+	"                      the start; A opens a game's details, A again plays)\n"
 	"  --test-list-shot FILE  with --test-list: the list's screen (PPM)\n"
 	"                      (several scripts separated by |: one each time the\n"
 	"                      list shows, after a Quit game in the HOME menu, a\n"
@@ -914,6 +916,7 @@ struct session {
 	 * the same), set as each game loads. */
 	char save_dir[PATH_MAX_LEN], states_dir[PATH_MAX_LEN];
 	const char *old_save_dir; /* luwii/saves: v0.1.0's, all cores' (#109) */
+	int continue_slot; /* Continue in the game's details (#16): its slot, else -1 */
 	const char *menu_keys, *menu_shot; /* --test-menu: the first game only */
 	unsigned menu_scripts, menu_opens; /* its scripts ('|'), the menus opened so far */
 	unsigned long max_frames, slow_ms, menu_frame;
@@ -1144,6 +1147,27 @@ static enum played play_game(struct session *ss, const char *rom)
 			                                   state_failures };
 
 		(void)lw_savestate_open(ss->states_dir, strlen(ss->base), rom, &io);
+	}
+	/* Continue in the game's details (#16): its newest save state, before
+	 * the first frame. The achievements' set loads after it, so they start
+	 * from that moment (the state's progress is read only into a set
+	 * already loaded, as Load state in the HOME menu). Said on screen:
+	 * loaded, or why the game starts from its beginning instead. */
+	if (ss->continue_slot >= 0) {
+		unsigned slot = (unsigned)ss->continue_slot;
+		enum lw_savestate_result r = lw_savestate_load(slot, lw_cheevos_hardcore());
+		char said[64], text[128];
+
+		lw_savestate_message(r, slot, said, sizeof said);
+		snprintf(text, sizeof text, "continue: %s%s", said,
+		         r == LW_SAVESTATE_LOADED ? "" : "; the game starts from its beginning");
+		if (r == LW_SAVESTATE_LOADED)
+			LW_LOGI(MOD, "%s", text);
+		else
+			LW_LOGW(MOD, "%s", text);
+		/* As Load state's in the HOME menu (home.c). */
+		lw_osd_push(r == LW_SAVESTATE_LOADED ? LW_OSD_INFO : LW_OSD_PROBLEM, "SAVE STATE", said,
+		            NULL);
 	}
 	/* Logging in (with the first game, once: it lasts from game to game)
 	 * and identifying the game happen on the network thread while the game
@@ -2032,6 +2056,8 @@ int main(int argc, char **argv)
 			c->name = core.console;
 			c->subtitle = core.console_subtitle;
 			c->extensions = core.extensions;
+			c->core_id = core.id;
+			c->adopts_old_saves = core.adopts_old_saves;
 			c->folder_set = set != NULL;
 			if (set) {
 				snprintf(rom_folders[n_consoles], sizeof rom_folders[0], "%s", set);
@@ -2080,6 +2106,7 @@ int main(int argc, char **argv)
 		lw_wii_home_prepare();
 
 	memset(&ss, 0, sizeof ss);
+	ss.continue_slot = -1;
 	ss.base = base;
 	ss.old_save_dir = old_save_dir;
 	ss.shot = shot;
@@ -2130,7 +2157,7 @@ int main(int argc, char **argv)
 			switch (video_ok ? lw_wii_game_list(base, consoles, n_consoles, console, extensions,
 			                                    &list_look, stop_requested, list_keys,
 			                                    games ? NULL : list_shot, rom_path,
-			                                    sizeof rom_path)
+			                                    sizeof rom_path, &ss.continue_slot)
 			                 : LW_WII_LIST_FAILED) {
 			case LW_WII_LIST_PICKED:
 				rom = rom_path;
@@ -2173,6 +2200,8 @@ int main(int argc, char **argv)
 		}
 		games++;
 		ss.from_list = from_list;
+		if (!from_list)
+			ss.continue_slot = -1; /* a game given in args.txt: from its beginning */
 		ss.extensions = from_list ? consoles[console].extensions : extensions;
 		if (bench_frames) {
 			status = bench_game(&ss, rom, bench_frames, bench_keys_spec) == PLAYED_DONE ? 0 : 1;

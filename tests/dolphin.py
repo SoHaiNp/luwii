@@ -207,6 +207,10 @@ POPUP_LEFT, POPUP_BOTTOM, POPUP_H = 40, 32, 66  # core/osd.h on 640x480
 # interpreter, and 59 or 61 frames, are clean): #84's Dolphin defect.
 LIST_FRAMES = 90
 LIST_SHOT_FRAMES = 240  # the achievements case's: the picture still by then
+# The game-list case's first run: not 240 since the details (#16) added a
+# press: with 240, it ends in writes inside memset after the last log line,
+# with Dolphin's JIT only (the interpreter, 239 and 241 are clean): #84 again.
+GAME_LIST_FRAMES = 241
 LIST_LAST_BYTES = 256  # list.c's LAST_BYTES: the name, NUL-padded
 LIST_CONSOLE_BYTES = 32  # list.c's CONSOLE_BYTES: the console's system, NUL-padded
 MENU_FRAMES = 90
@@ -1308,7 +1312,7 @@ def run_no_game(dol, outdir):
     # The same through the game list (what a player gets).
     base = fresh_card()
     with open(os.path.join(base, "args.txt"), "w") as f:
-        f.write(f"--frames {FRAMES} --test-consoles a --test-list a\n")
+        f.write(f"--frames {FRAMES} --test-consoles a --test-list a,a\n")
     proc, log = run_dolphin(dol)
     with open(os.path.join(outdir, "no-game-list.log"), "w") as f:
         f.write(log)
@@ -1524,15 +1528,15 @@ def run_game_list(dol, outdir):
     dmg = next(c for c in CASES if c["name"] == "dmg-acid2")
     with open(os.path.join(base, "args.txt"), "w") as f:
         # --no-achievements: no "Not logged in" popup over the game's picture.
-        f.write(f"--frames {LIST_SHOT_FRAMES} --test-consoles held-a,a "
-                f"--test-consoles-shot sd:/luwii/consoles.ppm --test-list held-a,down,a "
+        f.write(f"--frames {GAME_LIST_FRAMES} --test-consoles held-a,a "
+                f"--test-consoles-shot sd:/luwii/consoles.ppm --test-list held-a,down,a,a "
                 f"--no-achievements "
                 f"--test-list-shot sd:/luwii/list.ppm --screenshot sd:/luwii/shot.ppm\n"
                 + " ".join(option_args(dmg["options"])) + "\n")
     proc, log = run_dolphin(dol)
     with open(os.path.join(outdir, "game-list.log"), "w") as f:
         f.write(log)
-    problems = list_run_problems(log, proc, "counter.gb", "dmg-acid2.gb", LIST_SHOT_FRAMES)
+    problems = list_run_problems(log, proc, "counter.gb", "dmg-acid2.gb", GAME_LIST_FRAMES)
     if "game list: picked counter.gb" in log:
         problems.append("the A held at start picked the first game shown")
     for line in ("consoles: Game Boy, 3 games", "consoles: NES, 1 game",
@@ -1575,7 +1579,7 @@ def run_game_list(dol, outdir):
     base = list_card(None, many=20)
     with open(os.path.join(base, "args.txt"), "w") as f:
         f.write(f"--frames {LIST_FRAMES} --test-consoles a "
-                f"--test-list right,right,down,left,up,a\n")
+                f"--test-list right,right,down,left,up,a,a\n")
     if os.path.exists(sd_image()):
         os.remove(sd_image())
     proc, log = run_dolphin(dol)
@@ -1654,7 +1658,7 @@ def run_covers(dol, outdir):
     with open(os.path.join(folder, "counter.png"), "wb") as f:
         f.write(checks.rgb_png(120, 200, lambda x, y: COVER_PNG_COLOR))
     with open(os.path.join(base, "args.txt"), "w") as f:
-        f.write(f"--frames {LIST_FRAMES} --test-consoles a --test-list a --no-achievements "
+        f.write(f"--frames {LIST_FRAMES} --test-consoles a --test-list a,a --no-achievements "
                 f"--test-list-shot sd:/luwii/list.ppm\n")
     proc, log = run_dolphin(dol)
     with open(os.path.join(outdir, "covers.log"), "w") as f:
@@ -1716,7 +1720,7 @@ def run_consoles(dol, outdir):
     # left, A (the Game Boy); its list: A (dmg-acid2.gb), run to the end.
     with open(os.path.join(base, "args.txt"), "w") as f:
         f.write(f"--frames {LIST_FRAMES} --no-achievements --test-consoles \"right,a|left,a\" "
-                f"--test-list \"a|home|a\" --test-menu down,down,down,down,down,a\n")
+                f"--test-list \"a,a|home|a,a\" --test-menu down,down,down,down,down,a\n")
     proc, log = run_dolphin(dol)
     with open(os.path.join(outdir, "consoles.log"), "w") as f:
         f.write(log)
@@ -1747,7 +1751,7 @@ def run_consoles(dol, outdir):
     with open(os.path.join(base, "last-console.dat"), "wb") as f:
         f.write(b"nes".ljust(LIST_CONSOLE_BYTES, b"\0"))
     with open(os.path.join(base, "args.txt"), "w") as f:
-        f.write(f"--frames {LIST_FRAMES} --test-consoles right,a,home --test-list a\n")
+        f.write(f"--frames {LIST_FRAMES} --test-consoles right,a,home --test-list a,a\n")
     if os.path.exists(sd_image()):
         os.remove(sd_image())
     proc, log = run_dolphin(dol)
@@ -1781,7 +1785,7 @@ def run_consoles(dol, outdir):
         with open(os.path.join(base, path), "wb") as f:
             f.write(text.encode().ljust(size, b"\0"))
     with open(os.path.join(base, "args.txt"), "w") as f:
-        f.write(f"--frames {LIST_FRAMES} --no-achievements --test-consoles left,a --test-list a\n")
+        f.write(f"--frames {LIST_FRAMES} --no-achievements --test-consoles left,a --test-list a,a\n")
     if os.path.exists(sd_image()):
         os.remove(sd_image())
     proc, log = run_dolphin(dol)
@@ -1835,7 +1839,7 @@ def run_zip_game(dol, outdir):
     shutil.copy(os.path.join(acid2.ROMS, "cgb-acid2", "cgb-acid2.gbc"), roms)
     dmg = next(c for c in CASES if c["name"] == "dmg-acid2")
     with open(os.path.join(base, "args.txt"), "w") as f:
-        f.write(f"--frames {LIST_SHOT_FRAMES} --test-consoles a --test-list up,a|down,a --test-error-home "
+        f.write(f"--frames {LIST_SHOT_FRAMES} --test-consoles a --test-list up,a,a|down,a,a --test-error-home "
                 f"--no-achievements "
                 f"--test-list-shot sd:/luwii/list.ppm --screenshot sd:/luwii/shot.ppm\n"
                 + " ".join(option_args(dmg["options"])) + "\n")
@@ -1931,7 +1935,7 @@ def zip_index_problems(dol, base, outdir, log):
         z.writestr("readme.txt", "Now with a game.\n")
         z.write(os.path.join(acid2.ROMS, "dmg-acid2", "dmg-acid2.gb"), "Readme game.gb")
     with open(os.path.join(base, "args.txt"), "w") as f:
-        f.write(f"--frames {LIST_SHOT_FRAMES} --test-consoles a --test-list a --no-achievements\n")
+        f.write(f"--frames {LIST_SHOT_FRAMES} --test-consoles a --test-list a,a --no-achievements\n")
     proc, again = run_dolphin(dol)
     with open(os.path.join(outdir, "zip-game-2.log"), "w") as f:
         f.write(again)
@@ -2377,7 +2381,7 @@ def run_home_menu(dol, outdir):
         f.write("# LuWii: RetroAchievements login.\nuser=%s\ntoken=%s\n"
                 % (cheevos_live.USER, cheevos_live.TOKEN))
     with open(os.path.join(base, "args.txt"), "w") as f:
-        f.write(f"--frames {ACH_FRAMES} --test-consoles a --test-list \"a|down,a\" "
+        f.write(f"--frames {ACH_FRAMES} --test-consoles a --test-list \"a,a|down,a,a\" "
                 f"--test-menu down,down,down,down,down,a "
                 f"--ra-host {host} --screenshot sd:/luwii/shot.ppm\n"
                 + " ".join(option_args(dmg["options"])) + "\n")
@@ -2449,7 +2453,7 @@ def run_home_menu(dol, outdir):
         f.write("# LuWii: RetroAchievements login.\nuser=%s\ntoken=%s\n"
                 % (cheevos_live.USER, cheevos_live.TOKEN))
     with open(os.path.join(base, "args.txt"), "w") as f:
-        f.write(f"--frames {ACH_FRAMES} --test-consoles \"a|home\" --test-list \"down,a|home\" "
+        f.write(f"--frames {ACH_FRAMES} --test-consoles \"a|home\" --test-list \"down,a,a|home\" "
                 f"--test-menu down,down,down,down,down,a "
                 f"--test-menu-frame 120 --ra-host {host}\n")
     try:
@@ -2559,6 +2563,55 @@ def run_save_states(dol, outdir):
     return problems or ("Save state, Reset, Load state: the save at exit is the state's; the "
                         "state written on the save writer's thread, a game without a battery's "
                         "too")
+
+
+def run_details(dol, outdir):
+    """A game's details (#16, part 2): A in the list opens them; B, HOME and
+    Back go back to the list; Play starts the game; Continue starts it from
+    its newest save state, before its first frame."""
+    base = fresh_card()
+    with open(os.path.join(base, "roms", "counter.gb"), "wb") as f:
+        f.write(battery_rom.make_rom())
+    # The list's first showing: the details opened and left by B, by HOME
+    # and by Back, then Play. In the game: Save state into slot 1 (frame
+    # 30), Quit game (frame 90). The list again: the details, Continue.
+    with open(os.path.join(base, "args.txt"), "w") as f:
+        f.write(f"--frames {STATE_FRAMES} --no-achievements --test-consoles a "
+                "--test-list \"a,b,a,home,a,right,right,a,a,a|a,right,a\" "
+                "--test-menu \"down,a,b|down,down,down,down,down,a\"\n")
+    proc, log = run_dolphin(dol)
+    with open(os.path.join(outdir, "details.log"), "w") as f:
+        f.write(log)
+    if proc.returncode != 0 or "timed out" in proc.stderr:
+        return [f"run-dolphin.sh failed ({proc.returncode}) or the program did not exit"]
+    none = "game list: details of counter.gb: battery save none, save states 0x000 (newest slot 0)"
+    problems = in_order(log, [none, none, "game list: details closed by HOME", none, none,
+                              "game list: picked counter.gb", "[home] I chosen: Save state",
+                              "[state] I saved slot 1: ", "[home] I chosen: Quit game",
+                              "game list: details of counter.gb: battery save yes, save states "
+                              "0x001 (newest slot 1)",
+                              "game list: Continue, from its save state in slot 1",
+                              "[state] I loaded slot 1: ", "continue: Loaded slot 1",
+                              "pacing: "], "details")
+    # Before the game's first frame: the load comes before the pacing's
+    # line (the last before the game's loop) of the second game.
+    if log.count("game list: details of counter.gb") != 5:
+        problems.append(f"the details opened {log.count('game list: details of counter.gb')} "
+                        "times, expected 5 (four in the first showing, one after Quit game)")
+    if log.count("game list: picked counter.gb") != 2:
+        problems.append("the game was not picked twice (Play, then Continue)")
+    # The counter ROM counts each start in its save: Play counts 1, saved
+    # in the state; Continue loads the state before the game's first frame,
+    # so its start is not counted again (from its beginning: 2).
+    srm = os.path.join(base, SAVES, "counter.srm")
+    count = battery_rom.counter(open(srm, "rb").read()) if os.path.isfile(srm) else None
+    if count != 1:
+        problems.append(f"counter.srm holds {count} at exit, expected 1: the state's (2 if "
+                        "Continue started the game from its beginning)")
+    problems += ["unexpected: " + n for n in ours_noisy(log)]
+    problems += exit_problems(log, f"--frames {STATE_FRAMES} done")
+    return problems or ("the details opened by A and left by B, HOME and Back; Play; Continue "
+                        "loaded slot 1 before the first frame (the save at exit is the state's)")
 
 
 def save_state_no_battery(dol, outdir):
@@ -2833,7 +2886,7 @@ def run_rom_folders(dol, outdir):
     # consoles, on the Game Boy: right, A (the NES); its list: A.
     with open(os.path.join(base, "args.txt"), "w") as f:
         f.write(f"--frames {LIST_FRAMES} --no-achievements --test-consoles \"a|right,a\" "
-                f"--test-list \"down,down,a|home|a\" --test-menu down,down,down,down,down,a\n")
+                f"--test-list \"down,down,a,a|home|a,a\" --test-menu down,down,down,down,down,a\n")
     if os.path.exists(sd_image()):
         os.remove(sd_image())
     proc, log = run_dolphin(dol)
@@ -2886,7 +2939,7 @@ def run_rom_folders(dol, outdir):
         f.write("achievements=off\nroms.nes=usb:/roms/nes\n")
     with open(os.path.join(base, "args.txt"), "w") as f:
         f.write(f"--frames {LIST_FRAMES} --no-achievements --test-consoles held-a,a "
-                f"--test-consoles-shot sd:/luwii/consoles.ppm --test-list a\n")
+                f"--test-consoles-shot sd:/luwii/consoles.ppm --test-list a,a\n")
     if os.path.exists(sd_image()):
         os.remove(sd_image())
     proc, log = run_dolphin(dol)
@@ -2943,6 +2996,7 @@ def main():
              ("rom-folders", run_rom_folders),
              ("bench", lambda d, o: run_bench(d, o, opts.runner)),
              ("home-menu", run_home_menu), ("save-states", run_save_states),
+             ("details", run_details),
              ("home-login", run_home_login), ("net-retry", run_net_retry)]
     if opts.only:
         only = opts.only.split(",")
