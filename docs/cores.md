@@ -61,8 +61,9 @@ The build working is the start. For a core that goes to players:
 ## What follows the core by itself
 
 - **Which files are games:** each console's game list takes the files with an extension its core gives (`retro_system_info.valid_extensions`) or a `.zip` holding one (`src/core/extensions.h`, #114), and its card on the consoles screen counts them; the first game of a test run takes every core's (`lw_frontend_extensions`). In a zip, the first file with one of those extensions is the game (picked in a list, one of that list's console), and it goes to the core that takes that extension.
-- **Its card on the consoles screen** (#115): `CORE_CONSOLE` and `CORE_CONSOLE_SUBTITLE`, and the message when it has no games ("Put a .fds, .nes, .unf, .unif or .zip file in luwii/roms."). Its last game is kept in `luwii/last-game/<CORE_SYSTEM>.dat`.
-- **The "no game" message** names them: "No game found: put a .gb, .gbc, .dmg, .fds, .nes, .unf, .unif or .zip file in luwii/roms."
+- **Its card on the consoles screen** (#115): `CORE_CONSOLE` and `CORE_CONSOLE_SUBTITLE`, and the message when it has no games ("Put a .fds, .nes, .unf, .unif or .zip file in luwii/roms/nes."). Its last game is kept in `luwii/last-game/<CORE_SYSTEM>.dat`.
+- **Its games' folder** (#113): `luwii/roms/<CORE_SYSTEM>/`, made at start and in the release zip (`make release` passes `--rom-folder <CORE_SYSTEM>` for each core), or `roms.<CORE_SYSTEM>` in `luwii/settings.cfg`; `luwii/roms/` itself is read too. See [Running](running.md#on-a-wii) ("Where the Wii looks for games").
+- **The "no game" message** names the consoles' folders: "No game found: put games in luwii/roms/gb or luwii/roms/nes." (a program of one core: "put a .gb, .gbc, .dmg or .zip file in luwii/roms/gb.").
 - **Its folders on the Wii:** `luwii/saves/<CORE_SYSTEM>/<name>/` and `luwii/states/<CORE_SYSTEM>/<name>/`, for each game the core plays.
 - **The achievements:** rcheevos finds the console from the game's hash, and the User-Agent names the core (`<core>_libretro/<version>`).
 - **The frame rate, the sound's rate and the picture's size**, from the core.

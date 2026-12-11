@@ -2,6 +2,17 @@
 
 Every release of LuWii, newest first. Version numbers follow [Semantic Versioning](https://semver.org); while the version is 0.x, any release may change how things work. The format follows [Keep a Changelog](https://keepachangelog.com).
 
+## [0.3.0] - unreleased
+
+### For players
+
+- **A folder per console for your games** (#113): `luwii/roms/gb/` for Game Boy and Game Boy Color, `luwii/roms/nes/` for the NES, made by LuWii (and in the zip), empty. `luwii/roms/` itself still works as before, for every console: nothing has to move, and LuWii never moves your games. A game in both is listed once.
+- **A console's games can stay where they are** (#113): `roms.nes=usb:/roms/nes` in `luwii/settings.cfg` (a whole path, the SD card's `sd:/` or a USB drive's `usb:/`) reads that console's games from there, in place of `luwii/roms/nes/`. A folder LuWii cannot read is said on its console's card. Written by hand for now, until the settings screen.
+
+### For developers
+
+- The release zip has a `luwii/roms/<console>/` folder per core (`tools/make-release.py --rom-folder`). The zips' index is kept per folder (`luwii/cache/zips-<console>.txt` for a console's folder). `core/settings` reads and writes `roms.<console>`; `core/game_list` keeps each name's folder; `core/console_list` can say a card's problem. Dolphin case `rom-folders`.
+
 ## [0.2.0] - 2026-12-09
 
 **The NES joins the Game Boy**, in one program: a screen of consoles, then a game. Also save states, the picture at each console's shape, and LuWii's own screen when it stops working. Tested on a real Wii (CRT over AV, Wii Remote and Classic Controller) and in Dolphin.

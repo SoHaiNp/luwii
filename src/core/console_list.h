@@ -5,7 +5,8 @@
  *   Homebrew Channel -> consoles -> that console's games -> the game
  *
  *   lw_console_list_init(&l)
- *   lw_console_list_add(&l, name, subtitle, extensions, games) per console
+ *   lw_console_list_add(&l, name, subtitle, extensions, folder, games) per console
+ *   lw_console_list_problem(&l, i, line, line)    optional (#113)
  *   lw_console_list_select(&l, last_used)          where it starts
  *   each refresh:
  *     switch (lw_console_list_input(&l, buttons, now_ms)) ...
@@ -55,9 +56,10 @@ struct lw_console_card {
 	char name[LW_CONSOLE_NAME_MAX + 1];         /* "Game Boy" */
 	char subtitle[LW_CONSOLE_SUBTITLE_MAX + 1]; /* "Game Boy and Game Boy Color" */
 	/* Its two lines when it has no games: "No Game Boy games", "Put a .gb,
-	 * .gbc, .dmg or .zip file in luwii/roms." */
+	 * .gbc, .dmg or .zip file in luwii/roms/gb."; or its problem's. */
 	char why[2][LW_CONSOLE_MESSAGE_MAX + 1];
 	size_t games;
+	bool problem; /* why shows whenever the card is selected */
 };
 
 struct lw_console_list {
@@ -72,10 +74,16 @@ void lw_console_list_init(struct lw_console_list *l);
 
 /* A console, after the others (in the program's order of cores). name and
  * subtitle are cut if too long; extensions as libretro's
- * valid_extensions ("gb|gbc|dmg"), for the message. false if the list is
- * full (LW_CONSOLE_LIST_MAX). */
+ * valid_extensions ("gb|gbc|dmg") and folder, where its games go
+ * ("luwii/roms/gb"), for the message. false if the list is full
+ * (LW_CONSOLE_LIST_MAX). */
 bool lw_console_list_add(struct lw_console_list *l, const char *name, const char *subtitle,
-                         const char *extensions, size_t games);
+                         const char *extensions, const char *folder, size_t games);
+/* The card at index has a problem, said in two lines (cut if too long)
+ * under the cards whenever it is selected ("Cannot read usb:/roms/nes",
+ * "Check roms.nes in luwii/settings.cfg."). */
+void lw_console_list_problem(struct lw_console_list *l, size_t index, const char *line1,
+                             const char *line2);
 
 /* Starts on that console (the last one used) if it has games; else on the
  * first that has, else on the first. */

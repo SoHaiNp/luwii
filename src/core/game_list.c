@@ -51,6 +51,11 @@ bool lw_game_list_is_game(const char *name, const char *extensions)
 
 bool lw_game_list_add(struct lw_game_list *l, const char *name)
 {
+	return lw_game_list_add_from(l, name, 0);
+}
+
+bool lw_game_list_add_from(struct lw_game_list *l, const char *name, unsigned char folder)
+{
 	size_t len = strlen(name);
 	char *copy;
 
@@ -65,10 +70,11 @@ bool lw_game_list_add(struct lw_game_list *l, const char *name)
 		l->names = names;
 		l->cap = cap;
 	}
-	copy = malloc(len + 1);
+	copy = malloc(len + 2);
 	if (!copy)
 		goto left_out;
 	memcpy(copy, name, len + 1);
+	copy[len + 1] = (char)folder;
 	l->names[l->count++] = copy;
 	return true;
 left_out:
@@ -85,12 +91,34 @@ void lw_game_list_set_console(struct lw_game_list *l, const char *console)
 		*p = (char)toupper((unsigned char)*p);
 }
 
-static int by_name(const void *a, const void *b)
+static int compare(const char *x, const char *y)
 {
-	const char *x = *(const char *const *)a, *y = *(const char *const *)b;
 	int c = strcasecmp(x, y);
 
 	return c ? c : strcmp(x, y);
+}
+
+static int by_name(const void *a, const void *b)
+{
+	return compare(*(const char *const *)a, *(const char *const *)b);
+}
+
+bool lw_game_list_contains(const struct lw_game_list *l, size_t n, const char *name)
+{
+	size_t lo = 0, hi = n < l->count ? n : l->count;
+
+	while (lo < hi) {
+		size_t mid = lo + (hi - lo) / 2;
+		int c = compare(name, l->names[mid]);
+
+		if (c == 0)
+			return true;
+		if (c < 0)
+			hi = mid;
+		else
+			lo = mid + 1;
+	}
+	return false;
 }
 
 void lw_game_list_sort(struct lw_game_list *l)
@@ -116,6 +144,13 @@ bool lw_game_list_select(struct lw_game_list *l, const char *name)
 const char *lw_game_list_selected(const struct lw_game_list *l)
 {
 	return l->count ? l->names[l->selected] : NULL;
+}
+
+unsigned lw_game_list_selected_folder(const struct lw_game_list *l)
+{
+	const char *name = lw_game_list_selected(l);
+
+	return name ? (unsigned char)name[strlen(name) + 1] : 0;
 }
 
 static bool step(struct lw_game_list *l, unsigned move)

@@ -14,14 +14,24 @@
  * remembered), and only what changed: a game given in args.txt or by
  * wiiload moves neither.
  *
+ * Where the games are (#113): each console's folder, base/roms/<system>
+ * ("gb", "nes"; made at start) or the one set in settings.cfg
+ * (roms.<system>, in place of it), then base/roms itself, the one folder
+ * of v0.1 and v0.2, still read for every console: a loose file goes to the
+ * console whose extensions it has, a zip to each console it holds a game
+ * of. A name in both is listed once, from the console's folder. LuWii never
+ * moves a player's games.
+ *
  * What each zip holds (#114: a zip shows only in the list of a core that
- * can play it, and counts only for its console) is kept in
- * base/cache/zips.txt, core/zip_index.h.
+ * can play it, and counts only for its console) is kept per folder, in
+ * base/cache/zips.txt (base/roms) and base/cache/zips-<system>.txt (a
+ * console's folder), core/zip_index.h.
  */
 #define _DEFAULT_SOURCE
 #include "platform/wii/wii.h"
 
 #include <dirent.h>
+#include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -34,6 +44,7 @@
 #include "core/game_list.h"
 #include "core/log.h"
 #include "core/save_file.h"
+#include "core/settings.h"
 #include "core/extensions.h"
 #include "core/test_keys.h"
 #include "core/zip.h"
@@ -48,7 +59,8 @@
 #define CONSOLE_BYTES 32 /* the console's CORE_SYSTEM, NUL-padded */
 #define PATH_LEN 512
 #define INDEX_DIR "cache"
-#define INDEX_FILE INDEX_DIR "/zips.txt"
+#define INDEX_FLAT INDEX_DIR "/zips.txt" /* base/roms's */
+#define INDEX_NAME_LEN 64
 #define INDEX_BYTES_MAX (8L << 20) /* LW_ZIP_INDEX_MAX lines of the longest names */
 #define LEFT_OUT_NAMED 10 /* zips left out named in the log, each time the folder is read */
 
@@ -63,7 +75,12 @@ bool lw_wii_list_test_valid(const char *keys)
 	return lw_test_keys_valid(keys);
 }
 
-/* What each zip in roms/ holds (#114), kept in base/INDEX_FILE
+/* The folder numbers of core/game_list.h's names. */
+#define FROM_OWN 0  /* the console's folder */
+#define FROM_FLAT 1 /* base/roms */
+#define ALL_CONSOLES ((size_t)-1)
+
+/* What each zip in a folder holds (#114), kept in base/cache
  * (core/zip_index.h): reading a zip's directory costs about 3 ms on a card,
  * so seconds for hundreds; a zip the same size and time as last time is
  * not opened again. Read at each scan and freed after it (nothing kept in
@@ -109,14 +126,14 @@ static bool read_whole(const char *path, struct lw_zip_index *ix)
 	return ok;
 }
 
-static struct lw_zip_index *index_load(const char *base)
+static struct lw_zip_index *index_load(const char *base, const char *file)
 {
 	char path[PATH_LEN], tmp[PATH_LEN + 8];
 	struct lw_zip_index *ix = lw_zip_index_new();
 
 	if (!ix)
 		return NULL;
-	snprintf(path, sizeof path, "%s/%s", base, INDEX_FILE);
+	snprintf(path, sizeof path, "%s/%s", base, file);
 	/* Only path.tmp, after a power cut between core/save_file.h's delete
 	 * and rename: it is whole, and the next write puts it in place. */
 	snprintf(tmp, sizeof tmp, "%s.tmp", path);
@@ -125,7 +142,7 @@ static struct lw_zip_index *index_load(const char *base)
 	return ix;
 }
 
-static void index_save(const char *base, const struct lw_zip_index *ix)
+static void index_save(const char *base, const char *file, const struct lw_zip_index *ix)
 {
 	char path[PATH_LEN];
 	char *text;
@@ -138,7 +155,7 @@ static void index_save(const char *base, const struct lw_zip_index *ix)
 		return;
 	snprintf(path, sizeof path, "%s/%s", base, INDEX_DIR);
 	mkdir(path, 0777); /* there already, most times */
-	snprintf(path, sizeof path, "%s/%s", base, INDEX_FILE);
+	snprintf(path, sizeof path, "%s/%s", base, file);
 	if (lw_save_file_write(path, text, len)) /* a failure is logged */
 		LW_LOGI(MOD, "%s written: %lu zips", path, (unsigned long)lw_zip_index_count(ix));
 	free(text);
@@ -178,43 +195,50 @@ static bool zip_kinds(struct lw_zip_index *ix, const char *dir, const struct dir
 	return true;
 }
 
-/* Reads base/roms once: how many games each console has (counts[i], by
- * consoles[i].extensions), and, if list, the names of the games of console
- * want into it. all: every console's extensions together (a zip with none
- * of them inside is left out, and named in the log). */
-static bool scan(const char *base, const struct lw_wii_console *consoles, size_t n,
-                 const char *all, size_t *counts, size_t want, struct lw_game_list *list)
+/* Reads one folder, dir, into lists (one per console, n), with its zips'
+ * index in base/index:
+ *   only < n: console only's folder, its games only (FROM_OWN);
+ *   ALL_CONSOLES: base/roms, each file to every console whose game it is
+ *   (all: their extensions together), unless that console's list holds the
+ *   name already among its first own[i] (its folder's, sorted); want <
+ *   n: only that console's list is filled.
+ * false if the folder cannot be read (errno set). */
+static bool scan_dir(const char *base, const char *dir, const char *index,
+                     const struct lw_wii_console *consoles, size_t n, size_t only, size_t want,
+                     const char *all, struct lw_game_list *lists, const size_t *own)
 {
-	char dir[PATH_LEN];
 	DIR *d;
 	struct dirent *e;
 	struct lw_zip_index *ix;
-	unsigned long others = 0, too_long = 0;
+	unsigned long others = 0, too_long = 0, not_theirs = 0, shadowed = 0;
 	uint32_t start = lw_log_now_ms();
+	const char *exts = only < n ? consoles[only].extensions : all;
 	size_t i, total = 0;
 
-	snprintf(dir, sizeof dir, "%s/roms", base);
 	d = opendir(dir);
 	if (!d)
 		return false;
-	ix = index_load(base);
+	ix = index_load(base, index);
 	if (ix)
 		lw_zip_index_begin(ix);
 	zips_read = zips_known = 0;
-	memset(counts, 0, n * sizeof *counts);
 	while ((e = readdir(d)) != NULL) {
-		/* A full list takes no more: no zip is opened for it, but the
-		 * index still answers (and keeps its zips: the other consoles'
-		 * lists may not be full). */
-		bool full = list && list->count >= LW_GAME_LIST_MAX, known = true, other = false;
+		/* Full lists take no more: no zip is opened for them, but the
+		 * index still answers (and keeps its zips). */
+		bool full = true, known = true, other = false, counted = false, zip;
 		enum lw_zip_result r = LW_ZIP_OK;
 		struct lw_zip_kinds k;
-		bool zip;
 
-		bool counted = false;
-
-		if (!lw_game_list_is_game(e->d_name, all))
+		for (i = 0; i < n; i++)
+			if ((only < n ? i == only : want >= n || i == want) &&
+			    lists[i].count < LW_GAME_LIST_MAX)
+				full = false;
+		if (!lw_game_list_is_game(e->d_name, exts)) {
+			/* In a console's folder, another console's game. */
+			if (only < n && lw_game_list_is_game(e->d_name, all))
+				not_theirs++;
 			continue;
+		}
 		/* A name the list cannot keep is not counted either: a card
 		 * never says "1 game" for a list that shows none. */
 		if (strlen(e->d_name) > LW_GAME_LIST_NAME_MAX) {
@@ -224,34 +248,42 @@ static bool scan(const char *base, const struct lw_wii_console *consoles, size_t
 		zip = lw_zip_is_zip_name(e->d_name);
 		if (zip) {
 			known = zip_kinds(ix, dir, e, !full, &r, &k);
-			if (known && !lw_cli_zip_listed(r, &k, all, &other))
+			if (known && !lw_cli_zip_listed(r, &k, exts, &other))
 				other = true;
 		}
 		if (other) {
 			if (++others <= LEFT_OUT_NAMED)
-				LW_LOGI(MOD, "left out: %s (no game for any core inside)", e->d_name);
+				LW_LOGI(MOD, "left out: %s (no %s game inside)", e->d_name,
+				        only < n ? consoles[only].name : "game for any core");
 			continue;
 		}
 		for (i = 0; i < n; i++) {
 			bool game, unused;
 
+			if (only < n ? i != only : want < n && i != want)
+				continue;
 			if (!zip)
 				game = lw_game_list_is_game(e->d_name, consoles[i].extensions);
 			else
 				game = !known || lw_cli_zip_listed(r, &k, consoles[i].extensions, &unused);
 			if (!game)
 				continue;
-			counts[i]++;
+			if (only >= n && own && lw_game_list_contains(&lists[i], own[i], e->d_name)) {
+				if (++shadowed <= LEFT_OUT_NAMED)
+					LW_LOGI(MOD, "%s/%s: listed from %s", dir, e->d_name,
+					        consoles[i].shown);
+				continue;
+			}
 			if (!counted)
 				total++; /* files: a zip with two consoles' games once */
 			counted = true;
-			if (list && i == want)
-				lw_game_list_add(list, e->d_name); /* past the limit, counted as left out */
+			/* Past the limit: counted as left out. */
+			lw_game_list_add_from(&lists[i], e->d_name, only < n ? FROM_OWN : FROM_FLAT);
 		}
 	}
 	closedir(d);
 	if (ix) {
-		index_save(base, ix);
+		index_save(base, index, ix);
 		lw_zip_index_free(ix);
 	}
 	/* The time it takes, and how many zips had to be opened (#114). */
@@ -259,15 +291,81 @@ static bool scan(const char *base, const struct lw_wii_console *consoles, size_t
 	        (unsigned long)(lw_log_now_ms() - start), (unsigned long)total, zips_known,
 	        zips_read);
 	if (others)
-		LW_LOGI(MOD, "%lu zip%s left out: no game for any core inside%s", others,
-		        others == 1 ? "" : "s", others > LEFT_OUT_NAMED ? " (the first named above)" : "");
+		LW_LOGI(MOD, "%lu zip%s in %s left out: no %s game inside%s", others,
+		        others == 1 ? "" : "s", dir, only < n ? consoles[only].name : "core's",
+		        others > LEFT_OUT_NAMED ? " (the first named above)" : "");
+	if (not_theirs)
+		LW_LOGI(MOD, "%lu file%s in %s left out: another console's games", not_theirs,
+		        not_theirs == 1 ? "" : "s", dir);
+	if (shadowed)
+		LW_LOGI(MOD, "%lu game%s in %s also in a console's folder: listed once, from there",
+		        shadowed, shadowed == 1 ? "" : "s", dir);
 	if (too_long)
 		LW_LOGW(MOD, "%lu files in %s left out: names longer than %d bytes", too_long, dir,
 		        LW_GAME_LIST_NAME_MAX);
-	if (list && list->left_out)
-		LW_LOGW(MOD, "%lu games in %s left out of the list (more than %d, or a name too long)",
-		        (unsigned long)list->left_out, dir, LW_GAME_LIST_MAX);
 	return true;
+}
+
+/* Every console's games (want >= n) or only console want's, into lists
+ * (n, freed by the caller): each console's folder, then base/roms.
+ * problem[i] (may be NULL): console i's folder, set in settings.cfg,
+ * cannot be read (its default folder missing is no problem: base/roms may
+ * have its games). */
+static void scan(const char *base, const struct lw_wii_console *consoles, size_t n,
+                 const char *all, size_t want, struct lw_game_list *lists, bool *problem)
+{
+	char flat[PATH_LEN], index[INDEX_NAME_LEN];
+	size_t own[LW_CONSOLE_LIST_MAX] = { 0 }, i;
+
+	for (i = 0; i < n; i++) {
+		lw_game_list_init(&lists[i]);
+		own[i] = 0;
+		if (problem)
+			problem[i] = false;
+	}
+	for (i = 0; i < n; i++) {
+		if (want < n && i != want)
+			continue;
+		snprintf(index, sizeof index, INDEX_DIR "/zips-%s.txt", consoles[i].system);
+		if (!scan_dir(base, consoles[i].folder, index, consoles, n, i, want, all, lists, NULL)) {
+			int err = errno;
+
+			if (consoles[i].folder_set) {
+				LW_LOGW(MOD, "%s (roms.%s in " LW_SETTINGS_FILE ") cannot be read: %s",
+				        consoles[i].folder, consoles[i].system, strerror(err));
+				if (problem)
+					problem[i] = true;
+			} else if (err == ENOENT) {
+				LW_LOGI(MOD, "%s: no such folder", consoles[i].folder);
+			} else {
+				LW_LOGW(MOD, "%s cannot be read: %s", consoles[i].folder, strerror(err));
+			}
+		}
+		lw_game_list_sort(&lists[i]);
+		own[i] = lists[i].count;
+	}
+	snprintf(flat, sizeof flat, "%s/roms", base);
+	if (!scan_dir(base, flat, INDEX_FLAT, consoles, n, ALL_CONSOLES, want, all, lists, own)) {
+		int err = errno;
+
+		if (err == ENOENT)
+			LW_LOGI(MOD, "%s: no such folder", flat);
+		else
+			LW_LOGW(MOD, "%s cannot be read: %s", flat, strerror(err));
+	}
+	for (i = 0; i < n; i++)
+		if (lists[i].left_out)
+			LW_LOGW(MOD, "%lu %s games left out of the list (more than %d, or a name too "
+			        "long)", (unsigned long)lists[i].left_out, consoles[i].name,
+			        LW_GAME_LIST_MAX);
+}
+
+static void free_lists(struct lw_game_list *lists, size_t n)
+{
+	size_t i;
+
+	for (i = 0; i < n; i++)
+		lw_game_list_free(&lists[i]);
 }
 
 /* A record of size bytes from base/name: a NUL-terminated name ("" if
@@ -475,26 +573,41 @@ enum lw_wii_list lw_wii_consoles(const char *base, const struct lw_wii_console *
 {
 	static struct lw_console_list l;
 	static unsigned shown;
-	size_t counts[LW_CONSOLE_LIST_MAX], i;
+	static struct lw_game_list lists[LW_CONSOLE_LIST_MAX];
+	bool problem[LW_CONSOLE_LIST_MAX], any_problem = false;
+	size_t i;
 	struct screen sc = { "--test-consoles", &shown, consoles_input, consoles_draw, &l };
 	enum lw_wii_list result;
 	int w, h;
 
 	if (n > LW_CONSOLE_LIST_MAX)
 		n = LW_CONSOLE_LIST_MAX;
-	if (!scan(base, consoles, n, all, counts, 0, NULL)) {
-		LW_LOGE(MOD, "%s/roms cannot be read", base);
-		return LW_WII_LIST_EMPTY;
-	}
+	scan(base, consoles, n, all, ALL_CONSOLES, lists, problem);
 	lw_console_list_init(&l);
 	for (i = 0; i < n; i++) {
+		size_t games = lists[i].count;
+
 		lw_console_list_add(&l, consoles[i].name, consoles[i].subtitle, consoles[i].extensions,
-		                    counts[i]);
-		LW_LOGI(MOD, "consoles: %s, %lu game%s", consoles[i].name, (unsigned long)counts[i],
-		        counts[i] == 1 ? "" : "s");
+		                    consoles[i].shown, games);
+		LW_LOGI(MOD, "consoles: %s, %lu game%s", consoles[i].name, (unsigned long)games,
+		        games == 1 ? "" : "s");
+		/* A folder set by hand that cannot be read: said on its card,
+		 * never a silently empty list (#113). */
+		if (problem[i]) {
+			char line1[LW_CONSOLE_MESSAGE_MAX + 1], line2[LW_CONSOLE_MESSAGE_MAX + 1];
+
+			snprintf(line1, sizeof line1, "Cannot read %s", consoles[i].folder);
+			snprintf(line2, sizeof line2, "Check roms.%s in luwii/" LW_SETTINGS_FILE ".",
+			         consoles[i].system);
+			lw_console_list_problem(&l, i, line1, line2);
+			any_problem = true;
+		}
 	}
-	if (!lw_console_list_games(&l)) {
-		LW_LOGI(MOD, "consoles: no games in %s/roms", base);
+	free_lists(lists, n);
+	/* No games anywhere: the "no game" screen, unless a card has a
+	 * problem to show. */
+	if (!lw_console_list_games(&l) && !any_problem) {
+		LW_LOGI(MOD, "consoles: no games");
 		return LW_WII_LIST_EMPTY;
 	}
 	lw_console_list_select(&l, *console);
@@ -538,9 +651,9 @@ enum lw_wii_list lw_wii_game_list(const char *base, const struct lw_wii_console 
                                   const char *test_keys, const char *test_shot, char *rom,
                                   size_t size)
 {
+	static struct lw_game_list lists[LW_CONSOLE_LIST_MAX];
 	static struct lw_game_list list;
 	static unsigned shown; /* times the list showed: the test's script */
-	size_t counts[LW_CONSOLE_LIST_MAX];
 	struct screen sc = { "--test-list", &shown, list_input, list_draw, &list };
 	char last[LAST_BYTES];
 	bool from_old;
@@ -551,14 +664,12 @@ enum lw_wii_list lw_wii_game_list(const char *base, const struct lw_wii_console 
 		n = LW_CONSOLE_LIST_MAX;
 	if (console >= n)
 		return LW_WII_LIST_FAILED;
-	lw_game_list_init(&list);
-	if (!scan(base, consoles, n, all, counts, console, &list)) {
-		LW_LOGE(MOD, "%s/roms cannot be read", base);
-		result = LW_WII_LIST_EMPTY;
-		goto done;
-	}
+	scan(base, consoles, n, all, console, lists, NULL);
+	list = lists[console]; /* the others are empty */
+	lw_game_list_init(&lists[console]);
+	free_lists(lists, n);
 	if (!list.count) {
-		LW_LOGI(MOD, "game list: no games in %s/roms", base);
+		LW_LOGI(MOD, "game list: no %s games", consoles[console].name);
 		result = LW_WII_LIST_EMPTY;
 		goto done;
 	}
@@ -581,9 +692,12 @@ enum lw_wii_list lw_wii_game_list(const char *base, const struct lw_wii_console 
 	result = run_screen(&sc, stop, test_keys, shown ? NULL : test_shot);
 	if (result == LW_WII_LIST_PICKED) {
 		const char *name = lw_game_list_selected(&list);
+		bool own = lw_game_list_selected_folder(&list) == FROM_OWN;
+		int len = own ? snprintf(rom, size, "%s/%s", consoles[console].folder, name)
+		              : snprintf(rom, size, "%s/roms/%s", base, name);
 
 		LW_LOGI(MOD, "game list: picked %s", name);
-		if (snprintf(rom, size, "%s/roms/%s", base, name) >= (int)size) {
+		if (len < 0 || len >= (int)size) {
 			LW_LOGE(MOD, "the path of %s is too long", name);
 			result = LW_WII_LIST_FAILED;
 		} else {

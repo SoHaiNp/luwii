@@ -272,6 +272,13 @@ struct lw_wii_console {
 	const char *name;       /* "Game Boy" (CORE_CONSOLE) */
 	const char *subtitle;   /* "Game Boy and Game Boy Color" (CORE_CONSOLE_SUBTITLE) */
 	const char *extensions; /* its core's: "gb|gbc|dmg" */
+	/* Its games' folder (#113): base/roms/<system>, or roms.<system> of
+	 * settings.cfg (folder_set); shown: as the player reads it on the
+	 * screen ("luwii/roms/gb", or the setting's path). base/roms is read
+	 * after it, for every console. */
+	const char *folder;
+	const char *shown;
+	bool folder_set;
 };
 
 enum lw_wii_list {
@@ -283,12 +290,14 @@ enum lw_wii_list {
 };
 
 /* The consoles screen (#115, core/console_list.h): a card for each of the
- * n consoles with its number of games in base/roms (all: every console's
- * extensions together), starting on *console (lw_wii_last_console's, or
- * the one whose list HOME left; one without games is passed over), until
- * one with games is picked (A; 2 on the sideways Wii Remote: *console
- * receives it), the way out (HOME: BACK), or stop() (the console's Reset
- * or Power: QUIT). EMPTY if no console has a game. HOME counts only once
+ * n consoles with its number of games in its folder and base/roms (all:
+ * every console's extensions together; list.c says how), starting on
+ * *console (lw_wii_last_console's, or the one whose list HOME left; one
+ * without games is passed over), until one with games is picked (A; 2 on
+ * the sideways Wii Remote: *console receives it), the way out (HOME:
+ * BACK), or stop() (the console's Reset or Power: QUIT). A folder set in
+ * settings.cfg that cannot be read is said on its console's card (#113).
+ * EMPTY if no console has a game, and none such a problem. HOME counts only once
  * it has been up during this showing. After lw_wii_video_init; the screen
  * is gone when it returns.
  *
@@ -302,8 +311,8 @@ enum lw_wii_list lw_wii_consoles(const char *base, const struct lw_wii_console *
 size_t lw_wii_last_console(const char *base, const struct lw_wii_console *consoles, size_t n);
 
 /* The game list (#78, core/game_list.h) of console (of n): the games in
- * base/roms its core plays (files with one of its extensions, or a .zip
- * holding one) on the screen, starting on the last one picked for it,
+ * its folder and in base/roms its core plays (files with one of its
+ * extensions, or a .zip holding one; list.c says how) on the screen, starting on the last one picked for it,
  * until one is picked (A; 2 on the sideways Wii Remote), the way out
  * (HOME, or Start + Z held on the GameCube controller: BACK), or stop()
  * (the console's Reset or Power: QUIT). With more than one console, the

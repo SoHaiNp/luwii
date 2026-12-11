@@ -61,7 +61,7 @@ enum lw_list_action {
 };
 
 struct lw_game_list {
-	char **names;  /* file names, as added */
+	char **names;  /* file names, as added; after each one's NUL, its folder (a byte) */
 	size_t count, cap;
 	size_t left_out; /* names not kept (LW_GAME_LIST_MAX, too long, no memory) */
 	size_t selected;
@@ -85,6 +85,13 @@ bool lw_game_list_is_game(const char *name, const char *extensions);
 
 /* false if it was left out (counted in left_out). */
 bool lw_game_list_add(struct lw_game_list *l, const char *name);
+/* The same, with the folder it is in (#113: the caller's number, 0 for
+ * lw_game_list_add), given back by lw_game_list_selected_folder. */
+bool lw_game_list_add_from(struct lw_game_list *l, const char *name, unsigned char folder);
+/* Whether the first n names, sorted by lw_game_list_sort, hold this one
+ * (byte for byte): a binary search, for a second folder's names added
+ * after them (#113). */
+bool lw_game_list_contains(const struct lw_game_list *l, size_t n, const char *name);
 
 /* By name, case ignored (ties in byte order); the selection goes back to
  * the first. */
@@ -101,6 +108,8 @@ bool lw_game_list_select(struct lw_game_list *l, const char *name);
 
 /* The selected file name (NULL for an empty list). */
 const char *lw_game_list_selected(const struct lw_game_list *l);
+/* The folder the selected name was added from (0 for an empty list). */
+unsigned lw_game_list_selected_folder(const struct lw_game_list *l);
 
 /* The buttons held now (LW_LIST_* mask) and the time. */
 enum lw_list_action lw_game_list_input(struct lw_game_list *l, unsigned buttons, uint32_t now_ms);

@@ -4,9 +4,11 @@ card (or a USB drive), it gives
 
     apps/luwii/boot.dol, meta.xml, icon.png, licenses/, luwii-source.tar.gz
                          (one program, with every core: GB and NES, #115)
-    luwii/roms/          (empty: the games go here)
+    luwii/roms/<console>/ (empty, one per --rom-folder: roms/gb/, roms/nes/;
+                         each console's games go in its own, #113)
 
-The Homebrew Channel lists apps/luwii; LuWii lists luwii/roms.
+The Homebrew Channel lists apps/luwii; LuWii lists luwii/roms/<console> (and
+luwii/roms itself, the one folder of v0.1 and v0.2).
 
 Before writing anything it checks what a player would trip on: every file of
 the app is there, meta.xml's <version> is the program's (src/core/version.h),
@@ -24,6 +26,7 @@ itself: it is made by tar and gzip at build time.)
 
     tools/make-release.py --app build/wii/apps/luwii --version 0.1.0 \
         --out build/release/luwii-0.1.0-wii.zip [--release] \
+        [--rom-folder gb --rom-folder nes] \
         [--elf build/wii/luwii.elf --elf-out build/release/luwii-0.1.0-wii-elf.zip]
 
 With --elf, a second zip holds the program with its symbols (luwii.elf),
@@ -94,9 +97,10 @@ def check(app, version, release, require=()):
     return problems
 
 
-def entries(app):
+def entries(app, rom_folders=()):
     """(name in the zip, path on disk or None for a folder), sorted."""
     out = [("apps/", None), ("apps/luwii/", None), ("luwii/", None), ("luwii/roms/", None)]
+    out += [("luwii/roms/%s/" % system, None) for system in rom_folders]
     for root, dirs, files in os.walk(app):
         dirs.sort()
         rel_root = os.path.relpath(root, app)
@@ -108,13 +112,13 @@ def entries(app):
     return sorted(set(out))
 
 
-def write_zip(out, app):
+def write_zip(out, app, rom_folders=()):
     epoch = int(os.environ.get("SOURCE_DATE_EPOCH") or "315532800")  # 1980-01-01
     stamp = time.gmtime(max(epoch, 315532800))[:6]
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
     tmp = out + ".tmp"
     with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
-        for name, path in entries(app):
+        for name, path in entries(app, rom_folders):
             info = zipfile.ZipInfo(name, stamp)
             info.create_system = 3  # Unix, so the modes below are read
             if path is None:
@@ -177,12 +181,20 @@ def main(argv):
     ap.add_argument("--require", action="append", default=[], metavar="FILE",
                     help="another file the app must hold, e.g. licenses/FCEUmm-GPL-2.0.txt "
                     "(once per file: the Makefile gives each core's license)")
+    ap.add_argument("--rom-folder", action="append", default=[], metavar="CONSOLE",
+                    help="an empty luwii/roms/CONSOLE/ in the zip, for that console's games "
+                         "(a core's CORE_SYSTEM: gb, nes); more than once for more")
     ap.add_argument("--elf", help="the program with its symbols (build/wii/luwii.elf)")
     ap.add_argument("--elf-out", help="with --elf: the second zip to write")
     args = ap.parse_args(argv)
     if bool(args.elf) != bool(args.elf_out):
         print("make-release: --elf and --elf-out go together", file=sys.stderr)
         return 2
+    for system in args.rom_folder:
+        if not re.fullmatch(r"[a-z0-9]+", system):
+            print("make-release: --rom-folder %r: one lowercase word (a core's CORE_SYSTEM)" % system,
+                  file=sys.stderr)
+            return 2
     if not os.path.isdir(args.app):
         print("make-release: %s: no such folder (run `make wii`)" % args.app, file=sys.stderr)
         return 1
@@ -198,7 +210,7 @@ def main(argv):
         print("make-release: " + p, file=sys.stderr)
     if problems:
         return 1
-    write_zip(args.out, args.app)
+    write_zip(args.out, args.app, sorted(set(args.rom_folder)))
     if args.elf:
         write_elf_zip(args.elf_out, args.elf, args.app, args.version)
         print("make-release: %s: %d bytes" % (args.elf_out, os.path.getsize(args.elf_out)))

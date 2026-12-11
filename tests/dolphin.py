@@ -90,6 +90,14 @@ and the acid2 references:
     consoles leaves the program. A third with a NES game, last-console.dat
     naming the NES and both last-game/gb.dat and v0.1.0's last-game.dat:
     it starts on the NES, and the Game Boy list on its own record's game.
+  - a folder per console (#113): games in luwii/roms/gb, in a NES folder
+    set in settings.cfg and in luwii/roms; a name in two listed once, from
+    the console's folder; another console's games left out of a console's
+    folder; luwii/roms/nes not read once a NES folder is set; each game
+    opened from its folder. Then a NES folder that cannot be read: its card
+    says so, pixel for pixel test_console_list's
+    consoles-problem-640x480.ppm, and the NES games of luwii/roms still
+    play.
   - the HOME menu (#79), opened by --test-menu after frame 30: over the
     paused game, pixel for pixel test_menu's
     (tests/osd/menu-dmg-acid2-640x480.ppm) where opaque and the game
@@ -1300,10 +1308,16 @@ def run_no_game(dol, outdir):
     if proc.returncode != 0 or "timed out" in proc.stderr:
         return [f"through the list: run-dolphin.sh failed ({proc.returncode}) or no exit"]
     problems = exit_problems(log, 'after the error "No game found')
-    if "consoles: no games in sd:/luwii/roms" not in log:
-        problems.append("no 'consoles: no games in sd:/luwii/roms' line (were the consoles asked?)")
+    if "consoles: no games" not in log:
+        problems.append("no 'consoles: no games' line (were the consoles asked?)")
+    # Where the games go (#113): each console's folder, made at start.
+    if "No game found: put games in luwii/roms/gb or luwii/roms/nes." not in log:
+        problems.append("the error does not name luwii/roms/gb and luwii/roms/nes")
+    for system in ("gb", "nes"):
+        if not os.path.isdir(os.path.join(base, "roms", system)):
+            problems.append(f"luwii/roms/{system} was not made")
     return problems or ("says 'No game found' and exits, saying why in the log (with and "
-                        "without the game list)")
+                        "without the game list), naming each console's folder, made at start")
 
 
 def read_version():
@@ -2689,6 +2703,122 @@ def run_crash(dol, outdir):
                         "after did not")
 
 
+def run_rom_folders(dol, outdir):
+    """Games in a folder per console (#113): luwii/roms/gb, a NES folder
+    set in settings.cfg (in place of luwii/roms/nes), and luwii/roms itself,
+    a name in two of them listed once; then a folder set that cannot be
+    read, said on its card."""
+    nes = os.path.join(outdir, "rom-folders-nestest.nes")
+    with open(nes, "wb") as f:
+        f.write(nes_rom.make_rom())
+    dmg = os.path.join(acid2.ROMS, "dmg-acid2", "dmg-acid2.gb")
+    base = fresh_card()
+    roms = os.path.join(base, "roms")
+    sd = os.path.dirname(base)
+    collection = os.path.join(sd, "collection", "nes")
+    os.makedirs(os.path.join(roms, "gb"))
+    os.makedirs(os.path.join(roms, "nes"))
+    os.makedirs(collection)
+    # luwii/roms/gb: cgb-acid2.gbc, dmg-acid2.gb, and a NES game (not its).
+    shutil.copy(os.path.join(acid2.ROMS, "cgb-acid2", "cgb-acid2.gbc"), os.path.join(roms, "gb"))
+    shutil.copy(dmg, os.path.join(roms, "gb"))
+    shutil.copy(nes, os.path.join(roms, "gb", "misplaced.nes"))
+    # luwii/roms (v0.1 and v0.2's): dmg-acid2.gb again (listed once, from
+    # roms/gb), counter.gb.
+    shutil.copy(dmg, roms)
+    with open(os.path.join(roms, "counter.gb"), "wb") as f:
+        f.write(battery_rom.make_rom())
+    # The NES folder set by hand: nestest.nes, and a zip holding a Game Boy
+    # game (left out). luwii/roms/nes is not read once a folder is set.
+    shutil.copy(nes, os.path.join(collection, "nestest.nes"))
+    with zipfile.ZipFile(os.path.join(collection, "gb-inside.zip"), "w") as z:
+        z.write(dmg, "dmg-acid2.gb")
+    shutil.copy(nes, os.path.join(roms, "nes", "not-read.nes"))
+    with open(os.path.join(base, "settings.cfg"), "w") as f:
+        f.write("# LuWii settings\nachievements=off\nroms.nes=sd:/collection/nes/\n")
+    # Consoles: A (the Game Boy); its list (cgb-acid2.gbc, counter.gb,
+    # dmg-acid2.gb): down, down, A; Quit game; the list again: HOME; the
+    # consoles, on the Game Boy: right, A (the NES); its list: A.
+    with open(os.path.join(base, "args.txt"), "w") as f:
+        f.write(f"--frames {LIST_FRAMES} --no-achievements --test-consoles \"a|right,a\" "
+                f"--test-list \"down,down,a|home|a\" --test-menu down,down,down,down,down,a\n")
+    if os.path.exists(sd_image()):
+        os.remove(sd_image())
+    proc, log = run_dolphin(dol)
+    with open(os.path.join(outdir, "rom-folders.log"), "w") as f:
+        f.write(log)
+    if proc.returncode != 0 or "timed out" in proc.stderr:
+        return [f"run-dolphin.sh failed ({proc.returncode}) or the program did not exit"]
+    problems = in_order(log, [
+        "settings: the nes games in sd:/collection/nes",
+        "consoles: Game Boy, 3 games", "consoles: NES, 1 game", "consoles: picked Game Boy",
+        "game list: 3 games, starting on cgb-acid2.gbc", "game list: picked dmg-acid2.gb",
+        "loaded sd:/luwii/roms/gb/dmg-acid2.gb with gambatte", "[home] I chosen: Quit game",
+        "game list: left without a game", "consoles: picked NES",
+        "game list: 1 games, starting on nestest.nes", "game list: picked nestest.nes",
+        "loaded sd:/collection/nes/nestest.nes with fceumm", f"] I frame {LIST_FRAMES} "],
+        "the folders")
+    for line in ("sd:/luwii/roms/dmg-acid2.gb: listed from luwii/roms/gb",
+                 "left out: gb-inside.zip (no NES game inside)",
+                 "1 file in sd:/luwii/roms/gb left out: another console's games"):
+        if line not in log:
+            problems.append(f"no '{line}' line")
+    if "not-read.nes" in log:
+        problems.append("luwii/roms/nes was read, with a NES folder set")
+    # The NES folder's zip in an index of its own (luwii/roms has none).
+    if not os.path.isfile(os.path.join(base, "cache", "zips-nes.txt")):
+        problems.append("luwii/cache/zips-nes.txt was not written")
+    if read_last(base, "gb") != "dmg-acid2.gb" or read_last(base, "nes") != "nestest.nes":
+        problems.append(f"last games: Game Boy {read_last(base, 'gb')!r}, NES "
+                        f"{read_last(base, 'nes')!r}; expected dmg-acid2.gb, nestest.nes")
+    problems += ["unexpected: " + n for n in ours_noisy(log)]
+    problems += exit_problems(log, f"--frames {LIST_FRAMES} done")
+    if problems:
+        return problems
+
+    # A NES folder set that cannot be read (Dolphin has no USB drive): its
+    # card says so when selected (the last console, the NES), pixel for
+    # pixel test_console_list's consoles-problem-640x480.ppm; its games in
+    # luwii/roms still listed and played.
+    base = fresh_card()
+    roms = os.path.join(base, "roms")
+    shutil.copy(dmg, roms)
+    shutil.copy(os.path.join(acid2.ROMS, "cgb-acid2", "cgb-acid2.gbc"), roms)
+    with open(os.path.join(roms, "counter.gb"), "wb") as f:
+        f.write(battery_rom.make_rom())
+    shutil.copy(nes, os.path.join(roms, "nestest.nes"))
+    shutil.copy(nes, os.path.join(roms, "other.nes"))
+    with open(os.path.join(base, "last-console.dat"), "wb") as f:
+        f.write(b"nes".ljust(LIST_CONSOLE_BYTES, b"\0"))
+    with open(os.path.join(base, "settings.cfg"), "w") as f:
+        f.write("achievements=off\nroms.nes=usb:/roms/nes\n")
+    with open(os.path.join(base, "args.txt"), "w") as f:
+        f.write(f"--frames {LIST_FRAMES} --no-achievements --test-consoles held-a,a "
+                f"--test-consoles-shot sd:/luwii/consoles.ppm --test-list a\n")
+    if os.path.exists(sd_image()):
+        os.remove(sd_image())
+    proc, log = run_dolphin(dol)
+    with open(os.path.join(outdir, "rom-folders-problem.log"), "w") as f:
+        f.write(log)
+    if proc.returncode != 0 or "timed out" in proc.stderr:
+        return [f"folder not read: run-dolphin.sh failed ({proc.returncode}) or no exit"]
+    problems = in_order(log, [
+        "usb:/roms/nes (roms.nes in settings.cfg) cannot be read",
+        "consoles: NES, 2 games", "consoles: starting on NES", "consoles: picked NES",
+        "game list: 2 games, starting on nestest.nes", "loaded sd:/luwii/roms/nestest.nes with fceumm",
+        f"] I frame {LIST_FRAMES} "], "folder not read")
+    problems += screen_problems(os.path.join(base, "consoles.ppm"),
+                                os.path.join(REPO, "tests", "osd", "consoles-problem-640x480.ppm"), outdir)
+    problems += ["folder not read, unexpected: " + n for n in ours_noisy(log)
+                 if "cannot be read" not in n]
+    problems += exit_problems(log, f"--frames {LIST_FRAMES} done")
+    return problems or ("each console's folder read, then luwii/roms; a name in both listed once, "
+                        "from the console's; a NES folder set in settings.cfg read in place of "
+                        "luwii/roms/nes, a Game Boy zip in it left out, its game played from "
+                        "there; one that cannot be read said on its card, pixel for pixel "
+                        "consoles-problem-640x480.ppm, the NES games of luwii/roms still played")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--dol", required=True, help="build/wii/luwii.dol")
@@ -2717,6 +2847,7 @@ def main():
              ("big-set", run_big_set), ("big-set-inline", run_big_set_inline),
              ("slow-set", run_slow_set), ("game-list", run_game_list),
              ("zip-game", run_zip_game), ("consoles", run_consoles),
+             ("rom-folders", run_rom_folders),
              ("bench", lambda d, o: run_bench(d, o, opts.runner)),
              ("home-menu", run_home_menu), ("save-states", run_save_states),
              ("home-login", run_home_login), ("net-retry", run_net_retry)]
