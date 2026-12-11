@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <time.h>
 
 #include "core/cover.h"
 #include "core/extensions.h"
@@ -61,6 +62,15 @@
 #define DET_BUTTON_RING 4 /* the selected one's gold ring */
 #define DET_BUTTON_TEXT_Y 12
 #define DET_HINT_Y 392
+/* Continue's question, over the details dimmed. */
+#define ASK_W 528
+#define ASK_Y 104
+#define ASK_H 272
+#define ASK_PAD 24
+#define ASK_TEXT_Y 48
+#define ASK_DATE_X 232
+#define ASK_BUTTON_W 160
+#define ASK_BUTTON_GAP 24
 
 #define COLOR_BOX 0xFF2A1810u /* a cover's box, when there is no cover */
 #define COLOR_DIM 0xFF7A6A5Au /* its edge, a dimmed name */
@@ -78,6 +88,11 @@ static const char footer[] = "A (2 on the Wii Remote): choose    HOME: back";
 static const char footer_consoles[] = "A (2 on the Wii Remote): choose    HOME: consoles";
 static const char footer_details[] = "A (2 on the Wii Remote): choose    B (1): back";
 static const char *const button_words[LW_DETAILS_BUTTONS] = { "Play", "Continue", "Back" };
+static const char ask_title[] = "REPLACE YOUR IN-GAME SAVE?";
+static const char *const ask_lines[] = { "Your in-game save is newer than this save state.",
+	                                     "Continue puts back the save of the state's moment:",
+	                                     "what you saved after it is lost." };
+static const char *const ask_words[2] = { "Cancel", "Continue" };
 /* (On the GameCube controller, back is Start + Z held a second: input.c.) */
 
 void lw_game_list_init(struct lw_game_list *l)
@@ -300,16 +315,28 @@ static bool step(struct lw_game_list *l, unsigned move)
 	return l->selected != old;
 }
 
-void lw_game_list_set_saves(struct lw_game_list *l, bool battery, unsigned states,
-                            unsigned newest)
+void lw_game_list_set_saves(struct lw_game_list *l, const struct lw_list_saves *saves)
 {
-	l->battery = battery;
-	l->states = states & ((1u << LW_GAME_LIST_STATE_SLOTS) - 1);
-	l->newest = newest < LW_GAME_LIST_STATE_SLOTS ? newest : 0;
+	l->saves = *saves;
+	l->saves.states &= (1u << LW_GAME_LIST_STATE_SLOTS) - 1;
+	if (l->saves.newest >= LW_GAME_LIST_STATE_SLOTS)
+		l->saves.newest = 0;
+}
+
+bool lw_game_list_save_newer(const struct lw_game_list *l)
+{
+	const struct lw_list_saves *v = &l->saves;
+
+	return v->battery && v->states && !v->held && v->battery_time > 0 && v->state_time > 0 &&
+	       v->battery_time > v->state_time + LW_GAME_LIST_NEWER_S;
 }
 
 bool lw_game_list_close_details(struct lw_game_list *l)
 {
+	if (l->asking) {
+		l->asking = false; /* back to the details */
+		return true;
+	}
 	if (!l->details)
 		return false;
 	l->details = false;
@@ -318,9 +345,34 @@ bool lw_game_list_close_details(struct lw_game_list *l)
 	return true;
 }
 
+/* Continue's question: Cancel or Continue. */
+static enum lw_list_action ask_input(struct lw_game_list *l, unsigned ev)
+{
+	switch (ev) {
+	case LW_LIST_LEFT:
+	case LW_LIST_RIGHT: {
+		unsigned to = ev == LW_LIST_LEFT ? 0 : 1;
+
+		if (l->ask_button == to)
+			return LW_LIST_NONE;
+		l->ask_button = to;
+		return LW_LIST_MOVED;
+	}
+	case LW_LIST_PICK:
+		l->asking = false;
+		return l->ask_button ? LW_LIST_CONTINUE : LW_LIST_MOVED;
+	case LW_LIST_BACK:
+		l->asking = false;
+		return LW_LIST_MOVED;
+	}
+	return LW_LIST_NONE;
+}
+
 /* A button in the details: one of the three moved to or pressed. */
 static enum lw_list_action details_input(struct lw_game_list *l, unsigned ev)
 {
+	if (l->asking)
+		return ask_input(l, ev);
 	switch (ev) {
 	case LW_LIST_LEFT:
 		if (!l->button)
@@ -335,8 +387,15 @@ static enum lw_list_action details_input(struct lw_game_list *l, unsigned ev)
 	case LW_LIST_PICK:
 		if (l->button == LW_DETAILS_PLAY)
 			return LW_LIST_PICKED;
-		if (l->button == LW_DETAILS_CONTINUE)
-			return l->states ? LW_LIST_CONTINUE : LW_LIST_NONE;
+		if (l->button == LW_DETAILS_CONTINUE) {
+			if (!l->saves.states)
+				return LW_LIST_NONE;
+			if (!lw_game_list_save_newer(l))
+				return LW_LIST_CONTINUE;
+			l->asking = true;
+			l->ask_button = 0; /* Cancel */
+			return LW_LIST_MOVED;
+		}
 		lw_game_list_close_details(l); /* Back */
 		return LW_LIST_MOVED;
 	case LW_LIST_BACK:
@@ -360,7 +419,8 @@ enum lw_list_action lw_game_list_input(struct lw_game_list *l, unsigned buttons,
 		l->details = true;
 		l->button = LW_DETAILS_PLAY;
 		l->nav.repeat_move = 0; /* a move held in the list does not run on in the details */
-		lw_game_list_set_saves(l, false, 0, 0);
+		l->asking = false;
+		memset(&l->saves, 0, sizeof l->saves);
 		return LW_LIST_DETAILS;
 	}
 	if (!step(l, ev))
@@ -954,14 +1014,14 @@ static void draw_details(struct lw_game_list *l, uint32_t *pixels, size_t pitch,
 	y = detail_row(pixels, pitch, w, h, s, x, y, room, "Console", value);
 	lw_osd_latin1(value, sizeof value, l->names[l->selected]);
 	y = detail_row(pixels, pitch, w, h, s, x, y, room, "File", value);
-	y = detail_row(pixels, pitch, w, h, s, x, y, room, "Save", l->battery ? "yes" : "none");
-	states_words(l->states, value, sizeof value);
+	y = detail_row(pixels, pitch, w, h, s, x, y, room, "Save", l->saves.battery ? "yes" : "none");
+	states_words(l->saves.states, value, sizeof value);
 	detail_row(pixels, pitch, w, h, s, x, y, room, "States", value);
 
 	for (b = 0; b < LW_DETAILS_BUTTONS; b++) {
 		struct lw_cover_rect r = { (MARGIN_X + (int)b * (DET_BUTTON_W + DET_BUTTON_GAP)) * s,
 			                       DET_BUTTONS_Y * s, DET_BUTTON_W * s, DET_BUTTON_H * s };
-		bool on = b != LW_DETAILS_CONTINUE || l->states, sel = b == l->button;
+		bool on = b != LW_DETAILS_CONTINUE || l->saves.states, sel = b == l->button;
 		uint32_t color;
 
 		if (sel) {
@@ -982,12 +1042,16 @@ static void draw_details(struct lw_game_list *l, uint32_t *pixels, size_t pitch,
 	switch (l->button) {
 	case LW_DETAILS_PLAY:
 		snprintf(hint, sizeof hint, "%s",
-		         l->battery ? "Starts the game from its battery save." : "Starts the game.");
+		         l->saves.battery ? "Starts the game from its battery save." : "Starts the game.");
 		break;
 	case LW_DETAILS_CONTINUE:
-		if (l->states)
+		if (l->saves.states && lw_game_list_save_newer(l))
+			snprintf(hint, sizeof hint,
+			         "Slot %u. Your in-game save is newer: it would be replaced.",
+			         l->saves.newest + 1);
+		else if (l->saves.states)
 			snprintf(hint, sizeof hint, "Starts the game from its newest save state (slot %u).",
-			         l->newest + 1);
+			         l->saves.newest + 1);
 		else
 			snprintf(hint, sizeof hint, "No save state yet: save one from the HOME menu.");
 		break;
@@ -998,6 +1062,81 @@ static void draw_details(struct lw_game_list *l, uint32_t *pixels, size_t pitch,
 	cut(hint, strlen(hint), (size_t)max_chars < sizeof shown - 1 ? (size_t)max_chars : sizeof shown - 1,
 	    shown);
 	text_at(pixels, pitch, w, h, MARGIN_X * s, DET_HINT_Y * s, s, shown, COLOR_DIM);
+}
+
+/* "Dec 10, 21:40": a file's time as the console's clock wrote it (a Wii
+ * has no time zone: its local time is kept as if it were UTC). */
+static void when_words(long long t, char *out, size_t size)
+{
+	static const char months[12][4] = { "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+		                                "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
+	time_t tt = (time_t)t;
+	struct tm tm;
+
+	if (t <= 0 || !gmtime_r(&tt, &tm) || tm.tm_mon < 0 || tm.tm_mon > 11) {
+		snprintf(out, size, "unknown");
+		return;
+	}
+	snprintf(out, size, "%s %d, %02d:%02d", months[tm.tm_mon], tm.tm_mday, tm.tm_hour, tm.tm_min);
+}
+
+/* Continue's question over the details, dimmed as the HOME menu dims the
+ * game (the cover too: its see-through pixels become the dimmed ones). */
+static void draw_question(struct lw_game_list *l, uint32_t *pixels, size_t pitch, int w, int h,
+                          int s)
+{
+	const uint32_t a = LW_GAME_LIST_DIM_ALPHA, p = LW_OSD_COLOR_PANEL;
+	struct lw_cover_rect box = { w / 2 - ASK_W * s / 2, ASK_Y * s, ASK_W * s, ASK_H * s };
+	char label[32], when[32];
+	int x, y, ty;
+	unsigned b;
+	size_t i;
+
+	for (y = 0; y < h; y++)
+		for (x = 0; x < w; x++) {
+			uint32_t *px = &pixels[(size_t)y * pitch + (size_t)x], c = *px, out = 0xFF000000u;
+			int k;
+
+			if (c >> 24 != 0xFF) {
+				*px = COLOR_DIMMED;
+				continue;
+			}
+			for (k = 0; k < 24; k += 8)
+				out |= ((c >> k & 0xFF) * (255 - a) + (p >> k & 0xFF) * a + 127) / 255 << k;
+			*px = out;
+		}
+	fill(pixels, pitch, w, h, box.x, box.y, box.x + box.w, box.y + box.h, LW_OSD_COLOR_PANEL);
+	edge(pixels, pitch, w, h, &box, RULE_H * s, LW_OSD_COLOR_GOLD);
+	centered(pixels, pitch, w, h, w / 2, box.y + 16 * s, s, ask_title, LW_OSD_COLOR_GOLD);
+	ty = box.y + ASK_TEXT_Y * s;
+	for (i = 0; i < sizeof ask_lines / sizeof ask_lines[0]; i++, ty += DET_ROW_H * s)
+		text_at(pixels, pitch, w, h, box.x + ASK_PAD * s, ty, s, ask_lines[i], LW_OSD_COLOR_TEXT);
+	ty += 10 * s;
+	when_words(l->saves.battery_time, when, sizeof when);
+	text_at(pixels, pitch, w, h, box.x + ASK_PAD * s, ty, s, "In-game save", COLOR_DIM);
+	text_at(pixels, pitch, w, h, box.x + ASK_DATE_X * s, ty, s, when, LW_OSD_COLOR_TEXT);
+	ty += DET_ROW_H * s;
+	snprintf(label, sizeof label, "Save state, slot %u", l->saves.newest + 1);
+	when_words(l->saves.state_time, when, sizeof when);
+	text_at(pixels, pitch, w, h, box.x + ASK_PAD * s, ty, s, label, COLOR_DIM);
+	text_at(pixels, pitch, w, h, box.x + ASK_DATE_X * s, ty, s, when, LW_OSD_COLOR_TEXT);
+	for (b = 0; b < 2; b++) {
+		struct lw_cover_rect r = { w / 2 + (b ? ASK_BUTTON_GAP / 2 : -ASK_BUTTON_GAP / 2 - ASK_BUTTON_W) * s,
+			                       box.y + box.h - 64 * s, ASK_BUTTON_W * s, DET_BUTTON_H * s };
+		bool sel = b == l->ask_button;
+
+		if (sel) {
+			fill(pixels, pitch, w, h, r.x - DET_BUTTON_RING * s, r.y - DET_BUTTON_RING * s,
+			     r.x + r.w + DET_BUTTON_RING * s, r.y + r.h + DET_BUTTON_RING * s,
+			     LW_OSD_COLOR_GOLD);
+			fill(pixels, pitch, w, h, r.x, r.y, r.x + r.w, r.y + r.h, LW_OSD_COLOR_GOLD);
+		} else {
+			fill(pixels, pitch, w, h, r.x, r.y, r.x + r.w, r.y + r.h, COLOR_BOX);
+			edge(pixels, pitch, w, h, &r, s, COLOR_DIM);
+		}
+		centered(pixels, pitch, w, h, r.x + r.w / 2, r.y + DET_BUTTON_TEXT_Y * s, s, ask_words[b],
+		         sel ? LW_OSD_COLOR_PANEL : LW_OSD_COLOR_TEXT);
+	}
 }
 
 void lw_game_list_draw(struct lw_game_list *l, uint32_t *pixels, size_t pitch, int w, int h,
@@ -1052,6 +1191,8 @@ void lw_game_list_draw(struct lw_game_list *l, uint32_t *pixels, size_t pitch, i
 		draw_details(l, pixels, pitch, w, h, s, slots, n);
 		lw_osd_text(pixels, pitch, w, h, MARGIN_X * s, footer_y(h, s), s, footer_details,
 		            max_chars, LW_OSD_COLOR_GOLD);
+		if (l->asking)
+			draw_question(l, pixels, pitch, w, h, s);
 		return;
 	} else {
 		draw_names(l, pixels, pitch, w, h, s, slots, n);

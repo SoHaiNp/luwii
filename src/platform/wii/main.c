@@ -904,6 +904,8 @@ static const char usage_screens[] =
 	"                      --test-list, and b and home); scripts separated by\n"
 	"                      '|' open the menu again, each 60 frames later\n"
 	"  --test-menu-frame N with --test-menu: after frame N instead of 30\n"
+	"  --test-menu-gap N   with --test-menu: each further script N frames later\n"
+	"                      instead of 60\n"
 	"  --test-menu-shot FILE  with --test-menu: the menu over the game (PPM), the\n"
 	"                      first time; FILE-slot-N.ppm after each Save state\n"
 	"  (--frames counts each game's frames; the run ends when a game reaches it)\n";
@@ -919,7 +921,7 @@ struct session {
 	int continue_slot; /* Continue in the game's details (#16): its slot, else -1 */
 	const char *menu_keys, *menu_shot; /* --test-menu: the first game only */
 	unsigned menu_scripts, menu_opens; /* its scripts ('|'), the menus opened so far */
-	unsigned long max_frames, slow_ms, menu_frame;
+	unsigned long max_frames, slow_ms, menu_frame, menu_gap;
 	float aspect; /* the game's picture's shape on screen (the slot box's picture) */
 	const char *rom; /* the game being played */
 	void *data; /* the last game's ROM: freed after the core (rc_client hashed it) */
@@ -1051,6 +1053,10 @@ static enum lw_savestate_result home_save_state(unsigned slot)
 	struct lw_savestate_frame frame = { last.pixels, last.width, last.height, last.pitch,
 		                            last.format };
 
+	/* The battery save's changes not yet written go first: a save made in
+	 * the game just before is then not newer than the state on the card
+	 * (the details' Continue asks when it is, #16). */
+	(void)lw_battery_flush(&battery, clock_ms());
 	return lw_savestate_save(slot, &frame);
 }
 
@@ -1264,10 +1270,10 @@ static enum played play_game(struct session *ss, const char *rom)
 				home_held = home;
 			}
 			/* --test-menu: HOME pressed, as a player would, once per
-			 * script, MENU_TEST_GAP frames apart. */
+			 * script, MENU_TEST_GAP (or --test-menu-gap) frames apart. */
 			if (ss->menu_keys && tested_homes < ss->menu_scripts &&
 			    tested_homes == ss->menu_opens &&
-			    frame >= ss->menu_frame + (unsigned long)tested_homes * MENU_TEST_GAP) {
+			    frame >= ss->menu_frame + (unsigned long)tested_homes * ss->menu_gap) {
 				lw_wii_input_test_home(LW_TEST_KEYS_HOLD);
 				tested_homes++;
 			}
@@ -1686,6 +1692,7 @@ int main(int argc, char **argv)
 	size_t n_consoles = 0, console = 0;
 	bool at_consoles;
 	unsigned long max_frames = 0, games = 0, menu_frame = MENU_TEST_FRAME, bench_frames = 0;
+	unsigned long menu_gap = MENU_TEST_GAP;
 	unsigned menu_scripts = 0;
 	const char *bench_keys_spec = NULL;
 	bool core_debug = false, wait = true, use_ra = true, from_list;
@@ -1884,6 +1891,11 @@ int main(int argc, char **argv)
 		} else if (strcmp(arg, "--test-menu-frame") == 0) {
 			if (!lw_cli_parse_count(val, MAX_FRAMES, &menu_frame) || menu_frame == 0) {
 				show_error(wait, "Bad --test-menu-frame.");
+				goto out_log;
+			}
+		} else if (strcmp(arg, "--test-menu-gap") == 0) {
+			if (!lw_cli_parse_count(val, MAX_FRAMES, &menu_gap) || menu_gap == 0) {
+				show_error(wait, "Bad --test-menu-gap.");
 				goto out_log;
 			}
 		} else if (strcmp(arg, "--test-net-stall") == 0) {
@@ -2116,6 +2128,7 @@ int main(int argc, char **argv)
 	ss.menu_shot = menu_shot;
 	ss.max_frames = max_frames;
 	ss.menu_frame = menu_frame;
+	ss.menu_gap = menu_gap;
 	ss.slow_ms = slow_ms;
 	ss.wait = wait;
 	ss.use_ra = use_ra;

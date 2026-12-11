@@ -47,6 +47,7 @@
 #include "core/save_file.h"
 #include "core/savestate.h"
 #include "core/settings.h"
+#include "core/state_file.h"
 #include "core/extensions.h"
 #include "core/test_keys.h"
 #include "core/zip.h"
@@ -676,21 +677,73 @@ struct list_screen {
 	int state; /* Continue: the slot; else -1 */
 };
 
+/* The largest battery save and state read to compare them (bigger: not
+ * compared, so Continue asks). */
+#define HELD_SAVE_MAX (1u << 20)
+#define HELD_STATE_MAX (8u << 20)
+
 /* Whether file (its .tmp from a write stopped before its rename too)
- * exists: dir/<game without its extension><ext>. */
-static bool save_there(const char *dir, const char *game, const char *ext)
+ * exists: dir/<game without its extension><ext>; *when its time, and
+ * path (LW_SAVE_PATH_MAX + 8 bytes) the one found. */
+static bool save_there(const char *dir, const char *game, const char *ext, long long *when,
+                       char *path)
 {
-	char path[LW_SAVE_PATH_MAX + 8];
 	struct stat st;
 	size_t n;
 
-	if (!lw_battery_path(path, sizeof path - 4, dir, game, ext))
+	if (!lw_battery_path(path, LW_SAVE_PATH_MAX + 4, dir, game, ext))
 		return false;
-	if (stat(path, &st) == 0)
-		return true;
-	n = strlen(path);
-	memcpy(path + n, ".tmp", 5);
-	return stat(path, &st) == 0;
+	if (stat(path, &st) != 0) {
+		n = strlen(path);
+		memcpy(path + n, ".tmp", 5);
+		if (stat(path, &st) != 0)
+			return false;
+	}
+	*when = (long long)st.st_mtime;
+	return true;
+}
+
+/* A whole file of at most max bytes (malloc'd), or NULL. */
+static unsigned char *read_small(const char *path, size_t max, size_t *size)
+{
+	FILE *f = fopen(path, "rb");
+	unsigned char *data = NULL;
+	long n;
+
+	if (!f)
+		return NULL;
+	if (fseek(f, 0, SEEK_END) == 0 && (n = ftell(f)) >= 0 && (size_t)n <= max &&
+	    fseek(f, 0, SEEK_SET) == 0 && (data = malloc(n ? (size_t)n : 1)) &&
+	    fread(data, 1, (size_t)n, f) != (size_t)n) {
+		free(data);
+		data = NULL;
+	}
+	if (data)
+		*size = (size_t)n;
+	fclose(f);
+	return data;
+}
+
+/* Whether the battery save at save_path is inside the state of slot (from
+ * 0) in dir: a state loaded since wrote its save over it, so it is newer
+ * but loses nothing. Unread or too big: not held (Continue asks). */
+static bool save_held(const char *save_path, const char *dir, const char *game, unsigned slot)
+{
+	char path[LW_SAVE_PATH_MAX + 8], ext[16];
+	unsigned char *save, *state = NULL;
+	size_t save_size = 0, state_size = 0;
+	long long when;
+	bool held = false;
+
+	snprintf(ext, sizeof ext, ".state%u", slot + 1);
+	save = read_small(save_path, HELD_SAVE_MAX, &save_size);
+	if (save && save_there(dir, game, ext, &when, path))
+		state = read_small(path, HELD_STATE_MAX, &state_size);
+	if (save && state)
+		held = lw_state_holds(state, state_size, save, save_size);
+	free(save);
+	free(state);
+	return held;
 }
 
 /* The selected game's battery save and save states, for its details:
@@ -699,29 +752,47 @@ static void find_saves(struct list_screen *ls)
 {
 	const struct lw_wii_console *c = ls->console;
 	const char *name = lw_game_list_selected(ls->l);
-	char dir[LW_SAVE_PATH_MAX];
-	bool battery = false;
-	unsigned states = 0, newest = 0;
+	char dir[LW_SAVE_PATH_MAX], srm[LW_SAVE_PATH_MAX + 8];
+	struct lw_list_saves v;
+	time_t when = 0;
+	bool compared = false;
 
+	memset(&v, 0, sizeof v);
 	if (snprintf(dir, sizeof dir, "%s/saves/%s/%s", ls->base, c->system, c->core_id) <
 	    (int)sizeof dir)
-		battery = save_there(dir, name, ".srm");
-	if (!battery && c->adopts_old_saves &&
+		v.battery = save_there(dir, name, ".srm", &v.battery_time, srm);
+	if (!v.battery && c->adopts_old_saves &&
 	    snprintf(dir, sizeof dir, "%s/saves", ls->base) < (int)sizeof dir)
-		battery = save_there(dir, name, ".srm"); /* moved at its next start (#109) */
+		v.battery = save_there(dir, name, ".srm", &v.battery_time, srm); /* moved at its next start (#109) */
 	if (snprintf(dir, sizeof dir, "%s/states/%s/%s", ls->base, c->system, c->core_id) <
 	    (int)sizeof dir)
-		states = lw_savestate_find(dir, name, &newest);
-	lw_game_list_set_saves(ls->l, battery, states, newest);
-	LW_LOGI(MOD, "game list: details of %s: battery save %s, save states 0x%03x (newest slot %u)",
-	        name, battery ? "yes" : "none", states, states ? newest + 1 : 0);
+		v.states = lw_savestate_find(dir, name, &v.newest, &when);
+	v.state_time = (long long)when;
+	lw_game_list_set_saves(ls->l, &v);
+	/* Newer by the times: read both, only then (a state loaded since
+	 * wrote its own save over the battery save). */
+	if (lw_game_list_save_newer(ls->l)) {
+		v.held = save_held(srm, dir, name, v.newest);
+		compared = true;
+		lw_game_list_set_saves(ls->l, &v);
+	}
+	LW_LOGI(MOD, "game list: details of %s: battery save %s, save states 0x%03x (newest slot %u)%s",
+	        name, v.battery ? "yes" : "none", v.states, v.states ? v.newest + 1 : 0,
+	        !compared  ? ""
+	        : v.held   ? "; the battery save is newer than that state, but the one inside it"
+	                   : "; the battery save is newer than that state");
 }
 
 static enum screen_step list_input(void *ctx, unsigned buttons, uint32_t now_ms)
 {
 	struct list_screen *ls = ctx;
+	bool asking = ls->l->asking;
+	enum lw_list_action action = lw_game_list_input(ls->l, buttons, now_ms);
 
-	switch (lw_game_list_input(ls->l, buttons, now_ms)) {
+	if (ls->l->asking != asking)
+		LW_LOGI(MOD, "game list: Continue %s", ls->l->asking ? "asks first (the battery save is newer)"
+		                                                     : "not asked: back to the details");
+	switch (action) {
 	case LW_LIST_DETAILS:
 		find_saves(ls);
 		return STEP_DRAW;
@@ -729,7 +800,7 @@ static enum screen_step list_input(void *ctx, unsigned buttons, uint32_t now_ms)
 		ls->state = -1;
 		return STEP_PICKED;
 	case LW_LIST_CONTINUE:
-		ls->state = (int)ls->l->newest;
+		ls->state = (int)ls->l->saves.newest;
 		return STEP_PICKED;
 	case LW_LIST_MOVED:
 		return STEP_DRAW;

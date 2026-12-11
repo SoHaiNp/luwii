@@ -2493,6 +2493,11 @@ def run_home_menu(dol, outdir):
 
 STATES = os.path.join("states", "gb", "gambatte")
 STATE_FRAMES = 240
+# The details' newer battery save: the HOME menus 7 s apart (the battery
+# save then reaches the card well over LW_GAME_LIST_NEWER_S after the state).
+DETAILS_GAP = 420
+DETAILS_FRAMES = 30 + 2 * DETAILS_GAP + 60
+HELD_FRAMES = 30 + 3 * DETAILS_GAP + 60
 
 
 def run_save_states(dol, outdir):
@@ -2608,10 +2613,88 @@ def run_details(dol, outdir):
     if count != 1:
         problems.append(f"counter.srm holds {count} at exit, expected 1: the state's (2 if "
                         "Continue started the game from its beginning)")
+    if "Continue asks first" in log:
+        problems.append("Continue asked, though the battery save was not newer than the state")
     problems += ["unexpected: " + n for n in ours_noisy(log)]
     problems += exit_problems(log, f"--frames {STATE_FRAMES} done")
+    if problems:
+        return problems
+
+    # A battery save newer than the state: Play counts 1; Save state (the
+    # battery save written first, so not newer); after DETAILS_GAP frames
+    # Reset counts 2, written seconds after the state; Quit game. Continue
+    # then says so and asks; B goes back to the details; Continue again,
+    # right, A: the state's 1 at exit.
+    base = fresh_card()
+    srm = os.path.join(base, SAVES, "counter.srm")
+    with open(os.path.join(base, "roms", "counter.gb"), "wb") as f:
+        f.write(battery_rom.make_rom())
+    with open(os.path.join(base, "args.txt"), "w") as f:
+        f.write(f"--frames {DETAILS_FRAMES} --no-achievements --test-consoles a "
+                "--test-list \"a,a|a,right,a,b,a,right,a\" "
+                f"--test-menu-gap {DETAILS_GAP} "
+                "--test-menu \"down,a,b|down,down,down,down,a|down,down,down,down,down,a\"\n")
+    proc, log = run_dolphin(dol)
+    with open(os.path.join(outdir, "details-newer.log"), "w") as f:
+        f.write(log)
+    if proc.returncode != 0 or "timed out" in proc.stderr:
+        return [f"newer save: run-dolphin.sh failed ({proc.returncode}) or no exit"]
+    problems = in_order(log, ["game list: picked counter.gb", "[home] I chosen: Save state",
+                              "[home] I chosen: Reset", "[home] I chosen: Quit game",
+                              "save states 0x001 (newest slot 1); the battery save is newer than "
+                              "that state",
+                              "game list: Continue asks first",
+                              "game list: Continue not asked: back to the details",
+                              "game list: Continue asks first",
+                              "game list: Continue, from its save state in slot 1",
+                              "[state] I loaded slot 1: ", "pacing: "], "newer save")
+    count = battery_rom.counter(open(srm, "rb").read()) if os.path.isfile(srm) else None
+    if count != 1:
+        problems.append(f"newer save: counter.srm holds {count} at exit, expected 1: the "
+                        "state's, once Continue was confirmed")
+    problems += ["newer save, unexpected: " + n for n in ours_noisy(log)]
+    problems += exit_problems(log, f"--frames {DETAILS_FRAMES} done")
+    if problems:
+        return problems
+
+    # A battery save newer than the state but the same as inside it (a
+    # state loaded since wrote it), in one run (the card's times hold only
+    # within one: Dolphin makes the card again from the folder at each
+    # start): Save state (1), Reset (2), Load state (1 again, written over
+    # the battery save), Quit game; the details say newer but the one
+    # inside the state, and Continue goes at once.
+    base = fresh_card()
+    srm = os.path.join(base, SAVES, "counter.srm")
+    with open(os.path.join(base, "roms", "counter.gb"), "wb") as f:
+        f.write(battery_rom.make_rom())
+    with open(os.path.join(base, "args.txt"), "w") as f:
+        f.write(f"--frames {HELD_FRAMES} --no-achievements --test-consoles a "
+                "--test-list \"a,a|a,right,a\" "
+                f"--test-menu-gap {DETAILS_GAP} "
+                "--test-menu \"down,a,b|down,down,down,down,a|down,down,a|"
+                "down,down,down,down,down,a\"\n")
+    proc, log = run_dolphin(dol)
+    with open(os.path.join(outdir, "details-held.log"), "w") as f:
+        f.write(log)
+    if proc.returncode != 0 or "timed out" in proc.stderr:
+        return [f"held save: run-dolphin.sh failed ({proc.returncode}) or no exit"]
+    problems = in_order(log, ["[home] I chosen: Save state", "[home] I chosen: Reset",
+                              "[home] I chosen: Load state", "[home] I chosen: Quit game",
+                              "the battery save is newer than that state, but the one inside it",
+                              "game list: Continue, from its save state in slot 1",
+                              "[state] I loaded slot 1: "], "held save")
+    if "Continue asks first" in log:
+        problems.append("held save: Continue asked, though the battery save was the state's")
+    count = battery_rom.counter(open(srm, "rb").read()) if os.path.isfile(srm) else None
+    if count != 1:
+        problems.append(f"held save: counter.srm holds {count} at exit, expected 1")
+    problems += ["held save, unexpected: " + n for n in ours_noisy(log)]
+    problems += exit_problems(log, f"--frames {HELD_FRAMES} done")
     return problems or ("the details opened by A and left by B, HOME and Back; Play; Continue "
-                        "loaded slot 1 before the first frame (the save at exit is the state's)")
+                        "loaded slot 1 before the first frame (the save at exit is the state's); "
+                        "with a battery save newer than the state, Continue asked, B went back, "
+                        "Continue confirmed loaded it; that save, newer but the state's, asked "
+                        "nothing")
 
 
 def save_state_no_battery(dol, outdir):

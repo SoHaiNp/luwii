@@ -413,6 +413,15 @@ static void covers_checks(const char *ref, const char *out, bool update)
 	}
 }
 
+/* A game's saves for its details; times in seconds (0: unknown). */
+static void set_saves(struct lw_game_list *l, bool battery, unsigned states, unsigned newest,
+                      long long battery_time, long long state_time)
+{
+	struct lw_list_saves v = { battery, states, newest, battery_time, state_time, false };
+
+	lw_game_list_set_saves(l, &v);
+}
+
 /* A press of one button at t, after a release at t - 16. */
 static enum lw_list_action press(struct lw_game_list *l, unsigned button, uint32_t t)
 {
@@ -435,8 +444,8 @@ static void details_checks(const char *ref, const char *out, bool update)
 	CHECK(lw_game_list_select(&l, "Kirby's Adventure (USA) (Rev 1).nes") && l.selected == 3);
 	CHECK(lw_game_list_input(&l, 0, 1000) == LW_LIST_NONE);
 	CHECK(press(&l, LW_LIST_PICK, 1016) == LW_LIST_DETAILS && l.details &&
-	      l.button == LW_DETAILS_PLAY && !l.battery && !l.states);
-	lw_game_list_set_saves(&l, true, 1u << 0 | 1u << 2 | 1u << 4, 2);
+	      l.button == LW_DETAILS_PLAY && !l.saves.battery && !l.saves.states);
+	set_saves(&l, true, 1u << 0 | 1u << 2 | 1u << 4, 2, 0, 0);
 	n = lw_game_list_slots(&l, 640, 480, slots, LW_GAME_LIST_SLOTS);
 	CHECK(n == 1 && slots[0].game == 3 && !slots[0].selected && !slots[0].dimmed &&
 	      slots[0].box.x == 40 && slots[0].box.y == 72 && slots[0].box.w == LW_COVER_W &&
@@ -460,11 +469,11 @@ static void details_checks(const char *ref, const char *out, bool update)
 	CHECK(press(&l, LW_LIST_DOWN, 1144) == LW_LIST_NONE && l.selected == 3);
 	CHECK(press(&l, LW_LIST_UP, 1176) == LW_LIST_NONE && l.selected == 3);
 	CHECK(press(&l, LW_LIST_LEFT, 1208) == LW_LIST_MOVED && l.button == LW_DETAILS_CONTINUE);
-	CHECK(press(&l, LW_LIST_PICK, 1240) == LW_LIST_CONTINUE && l.newest == 2 && l.details &&
+	CHECK(press(&l, LW_LIST_PICK, 1240) == LW_LIST_CONTINUE && l.saves.newest == 2 && l.details &&
 	      l.selected == 3);
 	/* Without a state, Continue does nothing (dimmed, its hint says why);
 	 * Play picks. */
-	lw_game_list_set_saves(&l, false, 0, 0);
+	set_saves(&l, false, 0, 0, 0, 0);
 	CHECK(press(&l, LW_LIST_PICK, 1272) == LW_LIST_NONE && l.details);
 	cover_reference(ref, out, update, "details-no-state-640x480.ppm", &l, 640, 480, 0);
 	CHECK(press(&l, LW_LIST_LEFT, 1304) == LW_LIST_MOVED && l.button == LW_DETAILS_PLAY);
@@ -480,9 +489,9 @@ static void details_checks(const char *ref, const char *out, bool update)
 	CHECK(n == 5); /* the carousel again */
 	/* The Back button: the same; opening again starts on Play, with no
 	 * saves until the platform gives them (the last game's forgotten). */
-	lw_game_list_set_saves(&l, true, 5, 2);
+	set_saves(&l, true, 5, 2, 0, 0);
 	CHECK(press(&l, LW_LIST_PICK, 1464) == LW_LIST_DETAILS && l.button == LW_DETAILS_PLAY &&
-	      !l.battery && !l.states);
+	      !l.saves.battery && !l.saves.states);
 	CHECK(press(&l, LW_LIST_RIGHT, 1496) == LW_LIST_MOVED);
 	CHECK(press(&l, LW_LIST_RIGHT, 1528) == LW_LIST_MOVED && l.button == LW_DETAILS_BACK);
 	CHECK(press(&l, LW_LIST_PICK, 1560) == LW_LIST_MOVED && !l.details);
@@ -504,9 +513,76 @@ static void details_checks(const char *ref, const char *out, bool update)
 	/* HOME (the platform's): closes them. */
 	CHECK(press(&l, LW_LIST_PICK, 3600) == LW_LIST_DETAILS);
 	CHECK(lw_game_list_close_details(&l) && !l.details);
+	/* Continue's question: only when the battery save is more than
+	 * LW_GAME_LIST_NEWER_S after the state (FAT's 2 s steps, a save that
+	 * reached the card just after the state). The question's dates:
+	 * 1797450000 is Dec 16, 19:40 and 1797275000 Dec 14, 19:03 (the
+	 * console's clock, kept as UTC). */
+	CHECK(press(&l, LW_LIST_PICK, 3632) == LW_LIST_DETAILS);
+	set_saves(&l, true, 1u << 4, 4, 1797284400LL + LW_GAME_LIST_NEWER_S, 1797284400LL);
+	CHECK(!lw_game_list_save_newer(&l));
+	set_saves(&l, false, 1u << 4, 4, 1797284400LL + 100, 1797284400LL);
+	CHECK(!lw_game_list_save_newer(&l)); /* no battery save */
+	set_saves(&l, true, 1u << 4, 4, 1797284400LL + 100, 0);
+	CHECK(!lw_game_list_save_newer(&l)); /* a time unknown */
+	{
+		/* Newer, but the save inside the state (one loaded since wrote
+		 * it): nothing to lose, no question. */
+		struct lw_list_saves v = { true, 1u << 4, 4, 1797450000LL, 1797275000LL, true };
+
+		lw_game_list_set_saves(&l, &v);
+		CHECK(!lw_game_list_save_newer(&l));
+	}
+	set_saves(&l, true, 1u << 0 | 1u << 2 | 1u << 4, 4, 1797450000LL, 1797275000LL);
+	CHECK(lw_game_list_save_newer(&l));
+	CHECK(press(&l, LW_LIST_RIGHT, 3664) == LW_LIST_MOVED && l.button == LW_DETAILS_CONTINUE);
+	cover_reference(ref, out, update, "details-newer-640x480.ppm", &l, 640, 480, 0);
+	/* A asks, Cancel selected: A on it, B and HOME go back to the
+	 * details, on Continue; right and A continue. */
+	CHECK(press(&l, LW_LIST_PICK, 3696) == LW_LIST_MOVED && l.asking && l.ask_button == 0);
+	lw_game_list_draw(&l, pix, 640, 640, 480, 0);
+	/* The cover dimmed (none see-through), but where the question's box
+	 * (56..584 x 104..376) covers it. */
+	CHECK(count_alpha(640, 480, 0) == 0 &&
+	      count_alpha(640, 480, LW_GAME_LIST_DIM_ALPHA) ==
+	              (size_t)LW_COVER_W * LW_COVER_H - (size_t)(208 - 56) * (312 - 104));
+	cover_reference(ref, out, update, "details-ask-640x480.ppm", &l, 640, 480, 0);
+	CHECK(press(&l, LW_LIST_LEFT, 3728) == LW_LIST_NONE && l.ask_button == 0);
+	CHECK(press(&l, LW_LIST_UP, 3760) == LW_LIST_NONE && l.asking);
+	CHECK(press(&l, LW_LIST_PICK, 3792) == LW_LIST_MOVED && !l.asking && l.details &&
+	      l.button == LW_DETAILS_CONTINUE);
+	CHECK(press(&l, LW_LIST_PICK, 3824) == LW_LIST_MOVED && l.asking);
+	CHECK(press(&l, LW_LIST_BACK, 3856) == LW_LIST_MOVED && !l.asking && l.details);
+	CHECK(press(&l, LW_LIST_PICK, 3888) == LW_LIST_MOVED && l.asking);
+	CHECK(lw_game_list_close_details(&l) && !l.asking && l.details); /* HOME: one step */
+	CHECK(press(&l, LW_LIST_PICK, 3920) == LW_LIST_MOVED && l.asking && l.ask_button == 0);
+	CHECK(press(&l, LW_LIST_RIGHT, 3952) == LW_LIST_MOVED && l.ask_button == 1);
+	CHECK(press(&l, LW_LIST_RIGHT, 3984) == LW_LIST_NONE && l.ask_button == 1);
+	cover_reference(ref, out, update, "details-ask-continue-640x480.ppm", &l, 640, 480, 0);
+	CHECK(press(&l, LW_LIST_PICK, 4016) == LW_LIST_CONTINUE && l.saves.newest == 4 && !l.asking);
+	/* Opened again: not asking, the saves forgotten. */
+	CHECK(press(&l, LW_LIST_BACK, 4048) == LW_LIST_MOVED && !l.details);
+	CHECK(press(&l, LW_LIST_PICK, 4080) == LW_LIST_DETAILS && !l.asking && !l.saves.states &&
+	      !l.saves.battery_time);
+	/* Without the question (the save older), Continue goes at once. */
+	set_saves(&l, true, 1u << 4, 4, 1797275000LL, 1797450000LL);
+	CHECK(press(&l, LW_LIST_RIGHT, 4112) == LW_LIST_MOVED);
+	CHECK(press(&l, LW_LIST_PICK, 4144) == LW_LIST_CONTINUE && !l.asking);
+	/* The question on PAL and twice the size: on the screen. */
+	{
+		static const int qs[][2] = { { 640, 528 }, { 1280, 960 } };
+
+		for (k = 0; k < 2; k++) {
+			l.asking = true;
+			lw_game_list_draw(&l, pix, (size_t)qs[k][0], qs[k][0], qs[k][1], 0);
+			CHECK(pix[(size_t)(qs[k][1] / 2) * (size_t)qs[k][0] + (size_t)(qs[k][0] / 2)] >> 24 ==
+			      0xFF);
+		}
+		l.asking = false;
+	}
 	/* The saves given are kept within the ten slots. */
-	lw_game_list_set_saves(&l, false, 0xFFFFFu, 12);
-	CHECK(l.states == 0x3FFu && l.newest == 0);
+	set_saves(&l, false, 0xFFFFFu, 12, 0, 0);
+	CHECK(l.saves.states == 0x3FFu && l.saves.newest == 0);
 	lw_game_list_free(&l);
 	CHECK(!l.details);
 
@@ -521,7 +597,7 @@ static void details_checks(const char *ref, const char *out, bool update)
 	lw_game_list_set_cover(&l, 0, 0, 0);
 	CHECK(lw_game_list_input(&l, 0, 0) == LW_LIST_NONE);
 	CHECK(press(&l, LW_LIST_PICK, 32) == LW_LIST_DETAILS);
-	lw_game_list_set_saves(&l, false, 0x3FFu, 9);
+	set_saves(&l, false, 0x3FFu, 9, 0, 0);
 	CHECK(press(&l, LW_LIST_RIGHT, 64) == LW_LIST_MOVED);
 	CHECK(press(&l, LW_LIST_RIGHT, 96) == LW_LIST_MOVED && l.button == LW_DETAILS_BACK);
 	lw_game_list_draw(&l, pix, 640, 640, 480, 0);
@@ -542,7 +618,7 @@ static void details_checks(const char *ref, const char *out, bool update)
 				l.selected = 12;
 				CHECK(lw_game_list_input(&l, 0, 0) == LW_LIST_NONE);
 				CHECK(press(&l, LW_LIST_PICK, 32) == LW_LIST_DETAILS);
-				lw_game_list_set_saves(&l, true, 1, 0);
+				set_saves(&l, true, 1, 0, 0, 0);
 				n = lw_game_list_slots(&l, w, h, slots, LW_GAME_LIST_SLOTS);
 				CHECK(n == 1 && slots[0].box.x == 40 * s && slots[0].box.y == 72 * s &&
 				      slots[0].box.h == LW_COVER_H * s);

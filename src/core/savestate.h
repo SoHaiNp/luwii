@@ -105,8 +105,8 @@ void lw_savestate_close(void);
  * slot k + 1, a state file or its .tmp alone (a write stopped before its
  * rename, put in place when loaded); *newest the one saved last, by its
  * file's time (0 if none): the slot lw_savestate_open starts on, which
- * uses this. */
-unsigned lw_savestate_find(const char *dir, const char *game_path, unsigned *newest);
+ * uses this. when (or NULL): that file's time (0 if none). */
+unsigned lw_savestate_find(const char *dir, const char *game_path, unsigned *newest, time_t *when);
 
 /* The slot the menu shows (0 to LW_SAVESTATE_SLOTS - 1): the last one
  * saved or loaded. */

@@ -62,4 +62,13 @@ struct lw_state_parts {
 /* Reads data (size bytes) as above. */
 enum lw_state_kind lw_state_parse(const void *data, size_t size, struct lw_state_parts *out);
 
+/* Whether a state file (RetroArch's or the core's bytes alone) holds this
+ * battery save, byte for byte, in its core's bytes: then loading the state
+ * loses nothing of it (#16: Continue asks only when it would). Gambatte
+ * and FCEUmm keep their save RAM as it is in their states (checked on
+ * both); a core that keeps it another way is never matched, so the
+ * question comes, on the safe side. An empty save is held by any state;
+ * a compressed or bad file holds none. Linear time (a rolling hash). */
+bool lw_state_holds(const void *state, size_t state_size, const void *save, size_t save_size);
+
 #endif

@@ -84,7 +84,12 @@ int main(void)
 	}
 
 	/* No state: nothing, slot 1 to start on. */
-	CHECK(lw_savestate_find(dir, "sd:/luwii/roms/Game.zip", &newest) == 0 && newest == 0);
+	{
+		time_t when = 7;
+
+		CHECK(lw_savestate_find(dir, "sd:/luwii/roms/Game.zip", &newest, &when) == 0 &&
+		      newest == 0 && when == 0);
+	}
 	CHECK(opened_on("sd:/luwii/roms/Game.zip") == 0);
 
 	/* Slots 1, 3 and 5 at different times; the newest is slot 3's .tmp
@@ -100,27 +105,31 @@ int main(void)
 	file_at("Game.state6.png", 9000);
 	snprintf(sub, sizeof sub, "%s/Game.state7", dir);
 	CHECK(mkdir(sub, 0777) == 0);
-	found = lw_savestate_find(dir, "sd:/luwii/roms/Game.zip", &newest);
-	CHECK(found == (1u << 0 | 1u << 2 | 1u << 4));
-	CHECK(newest == 2);
+	{
+		time_t when = 0;
+
+		found = lw_savestate_find(dir, "sd:/luwii/roms/Game.zip", &newest, &when);
+		CHECK(found == (1u << 0 | 1u << 2 | 1u << 4));
+		CHECK(newest == 2 && when == 3000);
+	}
 	CHECK(opened_on("sd:/luwii/roms/Game.zip") == 2);
 	/* The newest by time, not the highest slot: slot 5 made newer. */
 	file_at("Game.state5", 4000);
-	CHECK(lw_savestate_find(dir, "Game.zip", &newest) == 0x15u && newest == 4);
+	CHECK(lw_savestate_find(dir, "Game.zip", &newest, NULL) == 0x15u && newest == 4);
 	CHECK(opened_on("Game.zip") == 4);
 	/* A tie: the first slot of the newest time, as before. */
 	file_at("Game.state1", 4000);
-	CHECK(lw_savestate_find(dir, "Game.zip", &newest) == 0x15u && newest == 0);
+	CHECK(lw_savestate_find(dir, "Game.zip", &newest, NULL) == 0x15u && newest == 0);
 	CHECK(opened_on("Game.zip") == 0);
 	/* Both the file and its .tmp: one slot, the file's time. */
 	file_at("Game.state3", 500);
-	CHECK(lw_savestate_find(dir, "Game.zip", &newest) == 0x15u && newest == 0);
+	CHECK(lw_savestate_find(dir, "Game.zip", &newest, NULL) == 0x15u && newest == 0);
 	/* Slot 10, the longest name. */
 	file_at("Game.state10", 8000);
-	CHECK(lw_savestate_find(dir, "Game.zip", &newest) == (0x15u | 1u << 9) && newest == 9);
+	CHECK(lw_savestate_find(dir, "Game.zip", &newest, NULL) == (0x15u | 1u << 9) && newest == 9);
 	CHECK(opened_on("Game.zip") == 9);
 	/* A folder that is not there: nothing. */
-	CHECK(lw_savestate_find("/tmp/luwii-no-such-folder/x", "Game.zip", &newest) == 0 &&
+	CHECK(lw_savestate_find("/tmp/luwii-no-such-folder/x", "Game.zip", &newest, NULL) == 0 &&
 	      newest == 0);
 
 	{

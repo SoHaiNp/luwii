@@ -136,7 +136,7 @@ static void make_dir(void)
 	}
 }
 
-unsigned lw_savestate_find(const char *dir, const char *game_path, unsigned *newest)
+unsigned lw_savestate_find(const char *dir, const char *game_path, unsigned *newest, time_t *when_out)
 {
 	char path[LW_SAVE_PATH_MAX], ext[16];
 	time_t when = 0;
@@ -165,6 +165,8 @@ unsigned lw_savestate_find(const char *dir, const char *game_path, unsigned *new
 			*newest = k;
 		}
 	}
+	if (when_out)
+		*when_out = when;
 	return found;
 }
 
@@ -192,7 +194,7 @@ bool lw_savestate_open(const char *dir, size_t keep_len, const char *game_path,
 		return false;
 	}
 	s.open = true;
-	(void)lw_savestate_find(s.dir, s.game, &s.current);
+	(void)lw_savestate_find(s.dir, s.game, &s.current, NULL);
 	return true;
 }
 
