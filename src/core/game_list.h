@@ -88,9 +88,9 @@ bool lw_game_list_add(struct lw_game_list *l, const char *name);
 /* The same, with the folder it is in (#113: the caller's number, 0 for
  * lw_game_list_add), given back by lw_game_list_selected_folder. */
 bool lw_game_list_add_from(struct lw_game_list *l, const char *name, unsigned char folder);
-/* Whether the first n names, sorted by lw_game_list_sort, hold this one
- * (byte for byte): a binary search, for a second folder's names added
- * after them (#113). */
+/* Whether the first n names, sorted by lw_game_list_sort, hold this one,
+ * case ignored (FAT's names are: Zelda.nes and ZELDA.NES are one file): a
+ * binary search, for a second folder's names added after them (#113). */
 bool lw_game_list_contains(const struct lw_game_list *l, size_t n, const char *name);
 
 /* By name, case ignored (ties in byte order); the selection goes back to

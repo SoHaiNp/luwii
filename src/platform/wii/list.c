@@ -252,9 +252,13 @@ static bool scan_dir(const char *base, const char *dir, const char *index,
 				other = true;
 		}
 		if (other) {
-			if (++others <= LEFT_OUT_NAMED)
-				LW_LOGI(MOD, "left out: %s (no %s game inside)", e->d_name,
-				        only < n ? consoles[only].name : "game for any core");
+			if (++others <= LEFT_OUT_NAMED) {
+				if (only < n)
+					LW_LOGI(MOD, "left out: %s (no %s game inside)", e->d_name,
+					        consoles[only].name);
+				else
+					LW_LOGI(MOD, "left out: %s (no game for any core inside)", e->d_name);
+			}
 			continue;
 		}
 		for (i = 0; i < n; i++) {
@@ -290,10 +294,13 @@ static bool scan_dir(const char *base, const char *dir, const char *index,
 	LW_LOGI(MOD, "%s read in %lu ms: %lu games; zips: %lu known, %lu read", dir,
 	        (unsigned long)(lw_log_now_ms() - start), (unsigned long)total, zips_known,
 	        zips_read);
-	if (others)
+	if (others && only < n)
 		LW_LOGI(MOD, "%lu zip%s in %s left out: no %s game inside%s", others,
-		        others == 1 ? "" : "s", dir, only < n ? consoles[only].name : "core's",
+		        others == 1 ? "" : "s", dir, consoles[only].name,
 		        others > LEFT_OUT_NAMED ? " (the first named above)" : "");
+	else if (others)
+		LW_LOGI(MOD, "%lu zip%s left out: no game for any core inside%s", others,
+		        others == 1 ? "" : "s", others > LEFT_OUT_NAMED ? " (the first named above)" : "");
 	if (not_theirs)
 		LW_LOGI(MOD, "%lu file%s in %s left out: another console's games", not_theirs,
 		        not_theirs == 1 ? "" : "s", dir);
@@ -596,7 +603,10 @@ enum lw_wii_list lw_wii_consoles(const char *base, const struct lw_wii_console *
 		if (problem[i]) {
 			char line1[LW_CONSOLE_MESSAGE_MAX + 1], line2[LW_CONSOLE_MESSAGE_MAX + 1];
 
-			snprintf(line1, sizeof line1, "Cannot read %s", consoles[i].folder);
+			if (snprintf(line1, sizeof line1, "Cannot read %s", consoles[i].folder) >
+			    LW_CONSOLE_MESSAGE_FITS)
+				snprintf(line1, sizeof line1, "Cannot read the %s games' folder",
+				         consoles[i].name);
 			snprintf(line2, sizeof line2, "Check roms.%s in luwii/" LW_SETTINGS_FILE ".",
 			         consoles[i].system);
 			lw_console_list_problem(&l, i, line1, line2);
@@ -611,6 +621,14 @@ enum lw_wii_list lw_wii_consoles(const char *base, const struct lw_wii_console *
 		return LW_WII_LIST_EMPTY;
 	}
 	lw_console_list_select(&l, *console);
+	/* No card to start on has games: start on one with a problem, so that
+	 * its message shows at once. */
+	if (!l.cards[l.selected].games && !l.cards[l.selected].problem)
+		for (i = 0; i < l.count; i++)
+			if (l.cards[i].problem) {
+				l.selected = i;
+				break;
+			}
 	LW_LOGI(MOD, "consoles: starting on %s", l.cards[l.selected].name);
 	lw_wii_video_size(&w, &h);
 	if (!lw_console_list_fits(w, h)) {

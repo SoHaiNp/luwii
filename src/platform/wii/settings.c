@@ -57,6 +57,10 @@ void lw_wii_settings_load(const char *base, struct lw_settings *s)
 	LW_LOGI(MOD, "settings from %s: achievements %s", path, s->achievements ? "on" : "off");
 	for (i = 0; i < s->n_roms; i++)
 		LW_LOGI(MOD, "settings: the %s games in %s", s->roms[i].system, s->roms[i].path);
+	if (s->roms_skipped)
+		LW_LOGW(MOD, "%s: %u roms. line%s not taken (write roms.<console>=<folder>, the folder "
+		        "a whole path of at most %d bytes, at most %d consoles)", path, s->roms_skipped,
+		        s->roms_skipped == 1 ? "" : "s", LW_SETTINGS_PATH_MAX, LW_SETTINGS_ROMS_MAX);
 	if (n == sizeof text - 1)
 		LW_LOGW(MOD, "%s is longer than %lu bytes: the rest is not read", path,
 		        (unsigned long)(sizeof text - 1));

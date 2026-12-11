@@ -109,7 +109,9 @@ bool lw_game_list_contains(const struct lw_game_list *l, size_t n, const char *n
 
 	while (lo < hi) {
 		size_t mid = lo + (hi - lo) / 2;
-		int c = compare(name, l->names[mid]);
+		/* Case ignored, the sort's first key: on FAT, Zelda.nes and
+		 * ZELDA.NES are one name. */
+		int c = strcasecmp(name, l->names[mid]);
 
 		if (c == 0)
 			return true;

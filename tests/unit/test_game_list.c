@@ -163,7 +163,7 @@ int main(int argc, char **argv)
 	CHECK(l.count == 0 && l.names == NULL);
 
 	/* Two folders (#113): each name keeps its folder through the sort; a
-	 * name of the first folder (sorted) is found, case and bytes exact. */
+	 * name of the first folder (sorted) is found, case ignored (FAT's). */
 	lw_game_list_init(&l);
 	CHECK(lw_game_list_selected_folder(&l) == 0);
 	CHECK(lw_game_list_add_from(&l, "Metroid.nes", 0) && lw_game_list_add_from(&l, "Kirby.nes", 0) &&
@@ -173,7 +173,9 @@ int main(int argc, char **argv)
 	      lw_game_list_contains(&l, l.count, "kirby.nes") &&
 	      lw_game_list_contains(&l, l.count, "Contra.nes") &&
 	      lw_game_list_contains(&l, l.count, "Metroid.nes") &&
-	      !lw_game_list_contains(&l, l.count, "KIRBY.nes") &&
+	      lw_game_list_contains(&l, l.count, "KIRBY.NES") &&
+	      lw_game_list_contains(&l, l.count, "contra.NES") &&
+	      !lw_game_list_contains(&l, l.count, "Kirby.ne") &&
 	      !lw_game_list_contains(&l, l.count, "Zelda.nes") &&
 	      !lw_game_list_contains(&l, l.count, "") && !lw_game_list_contains(&l, 0, "Kirby.nes"));
 	CHECK(lw_game_list_add(&l, "Battletoads.nes") && lw_game_list_add_from(&l, "Zelda.nes", 1));

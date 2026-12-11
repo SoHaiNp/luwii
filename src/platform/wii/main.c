@@ -530,7 +530,9 @@ static const char *find_base(void)
 /* The first ROM in base/roms (one of the core's extensions, or a .zip
  * holding one: lw_cli_is_game_file), in
  * alphabetical order (case ignored): the game of a test run (--frames)
- * given none, as before the game list. */
+ * given none, as before the game list. Only base/roms, not the consoles'
+ * folders (#113): the Dolphin cases and the benchmark put their game
+ * there. */
 static bool first_rom(const char *base, const char *extensions, char *out, size_t size)
 {
 	char dir[PATH_MAX_LEN], best[256] = "";
@@ -565,6 +567,15 @@ static void no_game_message(char *out, size_t size, const struct lw_wii_console 
 	size_t used, i;
 	int len;
 
+	if (n == 1 && consoles[0].folder_set && !is_dir(consoles[0].folder)) {
+		/* A program of one console has no consoles screen to say it. */
+		if (snprintf(out, size, "No game found: cannot read %s (roms.%s in luwii/settings.cfg).",
+		             consoles[0].folder, consoles[0].system) < (int)size)
+			return;
+		snprintf(out, size, "No game found: cannot read the folder of roms.%s in "
+		         "luwii/settings.cfg.", consoles[0].system);
+		return;
+	}
 	if (n == 1) {
 		/* "put a .gb, .gbc, .dmg or .zip file in luwii/roms/gb." */
 		if (lw_extensions_describe(extensions, kinds, sizeof kinds) &&
@@ -2017,6 +2028,22 @@ int main(int argc, char **argv)
 			c->shown = rom_shown[n_consoles];
 			n_consoles++;
 		}
+	}
+	/* A folder set for a console this program does not play ("roms.gbc"):
+	 * never used, so said. */
+	for (i = 0; i < settings.n_roms; i++) {
+		char systems[LW_CORES_MAX * 16] = "";
+		size_t k;
+
+		for (k = 0; k < n_consoles && strcmp(consoles[k].system, settings.roms[i].system); k++)
+			;
+		if (k < n_consoles)
+			continue;
+		for (k = 0; k < n_consoles; k++)
+			snprintf(systems + strlen(systems), sizeof systems - strlen(systems), "%s%s",
+			         k ? ", " : "", consoles[k].system);
+		LW_LOGW(MOD, "settings: roms.%s names no console of this program (%s)",
+		        settings.roms[i].system, systems);
 	}
 	/* One console: no consoles screen, its list at once. */
 	at_consoles = n_consoles > 1;

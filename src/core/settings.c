@@ -1,8 +1,10 @@
 /* LuWii's settings: see settings.h. */
 #include "core/settings.h"
 
+#include <ctype.h>
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 
 void lw_settings_defaults(struct lw_settings *s)
 {
@@ -20,38 +22,55 @@ static int on_off(const char *v, size_t n)
 	return -1;
 }
 
-static bool system_char(char c)
+static bool blank(char c)
 {
-	return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
+	return c == ' ' || c == '\t';
 }
 
-/* "roms.<system>=<path>" in [line, line + n): s's folder for that system
- * set (or, empty, back to the default). false if the line is not one. */
+/* "roms.<system>=<path>" in [line, line + n), blanks around the key, the
+ * '=' and the path allowed, the system in any case (kept in small
+ * letters): s's folder for that system set (or, empty, back to the
+ * default). false if the line is not one that can be taken. */
 static bool roms_line(const char *line, size_t n, struct lw_settings *s)
 {
 	static const char key[] = "roms.";
-	const char *sys = line + sizeof key - 1, *eq = memchr(line, '=', n), *path;
+	const char *end = line + n, *sys, *sys_end, *path, *eq;
+	char system[LW_SETTINGS_SYSTEM_MAX + 1];
 	size_t sys_len, path_len, i;
 
-	if (n <= sizeof key - 1 || memcmp(line, key, sizeof key - 1) != 0 || !eq)
+	while (line < end && blank(*line))
+		line++;
+	if ((size_t)(end - line) < sizeof key - 1 || strncasecmp(line, key, sizeof key - 1) != 0)
 		return false;
-	sys_len = (size_t)(eq - sys);
+	sys = line + sizeof key - 1;
+	eq = memchr(sys, '=', (size_t)(end - sys));
+	if (!eq)
+		return false;
+	for (sys_end = eq; sys_end > sys && blank(sys_end[-1]); sys_end--)
+		;
+	sys_len = (size_t)(sys_end - sys);
 	if (sys_len == 0 || sys_len > LW_SETTINGS_SYSTEM_MAX)
 		return false;
-	for (i = 0; i < sys_len; i++)
-		if (!system_char(sys[i]))
+	for (i = 0; i < sys_len; i++) {
+		char c = (char)tolower((unsigned char)sys[i]);
+
+		if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')))
 			return false;
-	path = eq + 1;
-	path_len = n - (size_t)(path - line);
-	while (path_len && (path[path_len - 1] == ' ' || path[path_len - 1] == '\t'))
+		system[i] = c;
+	}
+	system[sys_len] = '\0';
+	for (path = eq + 1; path < end && blank(*path); path++)
+		;
+	path_len = (size_t)(end - path);
+	while (path_len && blank(path[path_len - 1]))
 		path_len--;
 	/* "sd:/roms/nes/" as "sd:/roms/nes"; a device's root ("sd:/") kept. */
 	while (path_len > 1 && path[path_len - 1] == '/' && path[path_len - 2] != ':')
 		path_len--;
-	if (path_len > LW_SETTINGS_PATH_MAX || memchr(path, '\0', path_len))
+	if (path_len > LW_SETTINGS_PATH_MAX)
 		return false;
 	for (i = 0; i < s->n_roms; i++)
-		if (strlen(s->roms[i].system) == sys_len && memcmp(s->roms[i].system, sys, sys_len) == 0)
+		if (strcmp(s->roms[i].system, system) == 0)
 			break;
 	if (path_len == 0) { /* the default again */
 		if (i < s->n_roms) {
@@ -64,12 +83,22 @@ static bool roms_line(const char *line, size_t n, struct lw_settings *s)
 		if (s->n_roms == LW_SETTINGS_ROMS_MAX)
 			return false;
 		s->n_roms++;
-		memcpy(s->roms[i].system, sys, sys_len);
-		s->roms[i].system[sys_len] = '\0';
+		memcpy(s->roms[i].system, system, sys_len + 1);
 	}
 	memcpy(s->roms[i].path, path, path_len);
 	s->roms[i].path[path_len] = '\0';
 	return true;
+}
+
+/* Whether [line, line + n) starts with "roms." (blanks first, any case):
+ * a line meant for a folder, counted when it cannot be taken. */
+static bool roms_like(const char *line, size_t n)
+{
+	while (n && blank(*line)) {
+		line++;
+		n--;
+	}
+	return n >= 5 && strncasecmp(line, "roms.", 5) == 0;
 }
 
 unsigned lw_settings_parse(const char *text, struct lw_settings *s)
@@ -90,6 +119,8 @@ unsigned lw_settings_parse(const char *text, struct lw_settings *s)
 			}
 		} else if (roms_line(line, n, s)) {
 			known++;
+		} else if (roms_like(line, n)) {
+			s->roms_skipped++;
 		}
 		line = strchr(line, '\n');
 		if (line)

@@ -12,8 +12,9 @@
  * roms.<console> (#113): the folder of that console's games (its
  * CORE_SYSTEM, "gb" or "nes"), in place of luwii/roms/<console>: a
  * collection that lives elsewhere, used where it is. A whole path, device
- * included ("sd:/roms/nes", "usb:/games/nes"); a trailing '/' is dropped,
- * an empty value means the default. Written by hand for now: the file is
+ * included ("sd:/roms/nes", "usb:/games/nes"); blanks around the key, the
+ * '=' and the path and a trailing '/' are dropped, the console's name may
+ * be in any case, an empty value means the default. Written by hand for now: the file is
  * written again when a setting changes on the Wii, with every key this
  * module knows (roms.* included) and nothing else.
  */
@@ -43,6 +44,10 @@ struct lw_settings {
 	 * the file's order; none by default. */
 	struct lw_settings_roms roms[LW_SETTINGS_ROMS_MAX];
 	size_t n_roms;
+	/* roms.* lines that could not be taken (a bad console name, a path
+	 * over LW_SETTINGS_PATH_MAX bytes, more than LW_SETTINGS_ROMS_MAX
+	 * consoles): for the log; never written. */
+	unsigned roms_skipped;
 };
 
 void lw_settings_defaults(struct lw_settings *s);

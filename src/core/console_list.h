@@ -44,6 +44,9 @@
 #define LW_CONSOLE_NAME_MAX 31
 #define LW_CONSOLE_SUBTITLE_MAX 63
 #define LW_CONSOLE_MESSAGE_MAX 127
+/* Characters a message line shows whole on a 640x480 screen (inside the
+ * margins): a longer one is cut there, so the lines are made to fit. */
+#define LW_CONSOLE_MESSAGE_FITS 70
 
 enum lw_console_action {
 	LW_CONSOLES_NONE,    /* nothing changed */
@@ -75,7 +78,8 @@ void lw_console_list_init(struct lw_console_list *l);
 /* A console, after the others (in the program's order of cores). name and
  * subtitle are cut if too long; extensions as libretro's
  * valid_extensions ("gb|gbc|dmg") and folder, where its games go
- * ("luwii/roms/gb"), for the message. false if the list is full
+ * ("luwii/roms/gb"), for the message (shorter words if it would not fit
+ * LW_CONSOLE_MESSAGE_FITS). false if the list is full
  * (LW_CONSOLE_LIST_MAX). */
 bool lw_console_list_add(struct lw_console_list *l, const char *name, const char *subtitle,
                          const char *extensions, const char *folder, size_t games);

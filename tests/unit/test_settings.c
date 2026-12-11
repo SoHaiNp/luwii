@@ -54,8 +54,17 @@ int main(void)
 	      lw_settings_roms_folder(&s, "gb") == NULL &&
 	      strcmp(lw_settings_roms_folder(&s, "nes"), "usb:/roms/nes") == 0);
 	lw_settings_defaults(&s);
-	CHECK(lw_settings_parse("roms.sd:/x\nroms.=sd:/x\nroms.NES=sd:/x\nroms.n-s=sd:/x\n"
-	                        "roms.abcdefghijklmnop=sd:/x\nroms.\n", &s) == 0 && s.n_roms == 0);
+	CHECK(lw_settings_parse("roms.sd:/x\nroms.=sd:/x\nroms.n-s=sd:/x\n"
+	                        "roms.abcdefghijklmnop=sd:/x\nroms.\nromsnes=sd:/x\n", &s) == 0 &&
+	      s.n_roms == 0 && s.roms_skipped == 5); /* romsnes is no roms. line: not counted */
+	/* Blanks around the key, the '=' and the path; the name in any case. */
+	lw_settings_defaults(&s);
+	CHECK(lw_settings_parse("  roms.NES = usb:/roms/nes \r\nROMS.Gb\t=\tsd:/gb\n", &s) == 2 &&
+	      s.roms_skipped == 0);
+	CHECK(strcmp(lw_settings_roms_folder(&s, "nes"), "usb:/roms/nes") == 0 &&
+	      strcmp(lw_settings_roms_folder(&s, "gb"), "sd:/gb") == 0 &&
+	      strcmp(s.roms[0].system, "nes") == 0);
+	lw_settings_defaults(&s);
 	{
 		/* "roms.nes=" then a path of exactly LW_SETTINGS_PATH_MAX bytes:
 		 * kept; one byte more: skipped. */
@@ -69,7 +78,7 @@ int main(void)
 		n = snprintf(line, sizeof line, "roms.gb=sd:/");
 		memset(line + n, 'b', LW_SETTINGS_PATH_MAX - 3);
 		line[n + LW_SETTINGS_PATH_MAX - 3] = '\0';
-		CHECK(lw_settings_parse(line, &s) == 0 && s.n_roms == 1);
+		CHECK(lw_settings_parse(line, &s) == 0 && s.n_roms == 1 && s.roms_skipped == 1);
 	}
 	/* At most LW_SETTINGS_ROMS_MAX consoles: the rest skipped. */
 	lw_settings_defaults(&s);
@@ -79,7 +88,8 @@ int main(void)
 
 		for (i = 0; i < LW_SETTINGS_ROMS_MAX + 2; i++)
 			snprintf(text + strlen(text), sizeof text - strlen(text), "roms.c%d=sd:/%d\n", i, i);
-		CHECK(lw_settings_parse(text, &s) == LW_SETTINGS_ROMS_MAX && s.n_roms == LW_SETTINGS_ROMS_MAX);
+		CHECK(lw_settings_parse(text, &s) == LW_SETTINGS_ROMS_MAX &&
+		      s.n_roms == LW_SETTINGS_ROMS_MAX && s.roms_skipped == 2);
 	}
 	/* Written with the rest, and read back the same: a setting changed on
 	 * the Wii (achievements) keeps the folders written by hand. */

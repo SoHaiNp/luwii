@@ -56,12 +56,16 @@ bool lw_console_list_add(struct lw_console_list *l, const char *name, const char
 	snprintf(c->subtitle, sizeof c->subtitle, "%s", subtitle);
 	c->games = games;
 	snprintf(c->why[0], sizeof c->why[0], "No %.*s games", LW_CONSOLE_NAME_MAX, name);
-	/* ".gb, .gbc, .dmg or .zip"; too many to name: none cut in the middle. */
+	/* ".gb, .gbc, .dmg or .zip"; too many to name, or a folder too long
+	 * for the line: never one cut in the middle. */
 	if (lw_extensions_describe(extensions, kinds, sizeof kinds) &&
-	    (size_t)snprintf(c->why[1], sizeof c->why[1], "Put a %s file in %s.", kinds, folder) <
-	        sizeof c->why[1])
+	    snprintf(c->why[1], sizeof c->why[1], "Put a %s file in %s.", kinds, folder) <=
+	        LW_CONSOLE_MESSAGE_FITS)
 		return true;
-	snprintf(c->why[1], sizeof c->why[1], "Put its games in %s.", folder);
+	if (snprintf(c->why[1], sizeof c->why[1], "Put its games in %s.", folder) <=
+	    LW_CONSOLE_MESSAGE_FITS)
+		return true;
+	snprintf(c->why[1], sizeof c->why[1], "Put its games in its folder (luwii/settings.cfg).");
 	return true;
 }
 

@@ -33,7 +33,7 @@ On the TV the picture tears (frames are copied out whatever the TV is showing) a
 WII_IP=<wii-ip> tools/send-wii.sh build/wii/luwii.dol --bench 3600 "sd:/luwii/roms/<game>"
 ```
 
-Or put the arguments in `luwii/args.txt`. Without a game it takes the first in `luwii/roms` (as a test run does): name it, so runs compare. Reset or Power stop it (no report then).
+Or put the arguments in `luwii/args.txt`. Without a game it takes the first in `luwii/roms` itself, not the consoles' folders (as a test run does): name it, so runs compare. Reset or Power stop it (no report then).
 
 **Several runs.** `tools/bench-wii.sh` sends each `.dol` with each game, waiting for the Homebrew Channel between runs:
 
