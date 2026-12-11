@@ -42,7 +42,7 @@ The picture as a GX texture in `GX_TF_CMPR`: the Wii's 4-bit-a-pixel compressed 
 - **Size:** the data is `ceil8(w) * ceil8(h) / 2` bytes, and the 32-byte header keeps it 32-byte aligned when read into an aligned buffer, as GX wants.
 
 **Size on the card:**
-- Pictures are fitted into **168×240**, the carousel's middle cover, aspect kept, never enlarged. 240 is a whole number of tiles (the screen preview's box was 168×238; the list draws 168×240, #16). Other boxes on screen are drawn smaller (the grids, the carousel's sides) or larger (the list's 210×300) by the GPU.
+- Pictures are fitted into **168×240**, the carousel's middle cover, aspect kept, never enlarged. 240 is a whole number of tiles (the screen preview's box was 168×238; the carousel's middle cover is drawn at 168×240, #16). Other boxes on screen are drawn smaller (the grids, the carousel's sides) or larger (the list's 210×300) by the GPU.
 - A NES cover is 168×240, 20 KB. A square Game Boy one is 168×168.
 
 ## On the Wii

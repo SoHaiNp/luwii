@@ -5,7 +5,8 @@
  * read first: decoded, shrunk into LW_COVER_W x LW_COVER_H, tiled as
  * RGBA8) or .cmp (tools/covers.py's: read straight into a CMPR texture).
  * Textures are kept up to CACHE_BYTES, the least recently drawn dropped
- * first (never one on the screen); lw_wii_covers_close frees them all when
+ * first (never one of the draw under way: list.c marks those first);
+ * lw_wii_covers_close frees them all when
  * the list goes, so that a game has its memory.
  */
 #define _DEFAULT_SOURCE
@@ -133,7 +134,14 @@ static void *read_file(const char *path, size_t max, size_t *size)
 
 	if (!f)
 		return NULL;
-	if (fstat(fileno(f), &st) != 0 || st.st_size <= 0 || (size_t)st.st_size > max) {
+	if (fstat(fileno(f), &st) != 0) {
+		int err = errno;
+
+		fclose(f);
+		errno = err;
+		return NULL;
+	}
+	if (st.st_size <= 0 || (size_t)st.st_size > max) {
 		fclose(f);
 		errno = EFBIG;
 		return NULL;
@@ -155,9 +163,10 @@ static bool load_png(const char *path, size_t game)
 	size_t size, bytes;
 	unsigned w, h, fw, fh, tw, th;
 	unsigned char *file = read_file(path, PNG_FILE_MAX, &size);
-	uint32_t *argb, *fit;
+	uint32_t *argb, *fit, *padded;
 	struct entry *e;
 	void *tex;
+	unsigned x, y;
 
 	if (!file) {
 		int err = errno;
@@ -177,19 +186,24 @@ static bool load_png(const char *path, size_t game)
 	}
 	fit = lw_cover_fit(argb, w, h, &fw, &fh);
 	free(argb);
-	if (!fit)
-		return false;
 	lw_tile_size(fw, fh, LW_PIXEL_XRGB8888, &tw, &th, &bytes);
-	e = room_for(bytes);
+	/* The texture's whole blocks, the edge pixels repeated into the
+	 * padding: a filtered cover drawn larger blends them, not black. */
+	padded = fit ? malloc(sizeof *padded * tw * th) : NULL;
+	e = padded ? room_for(bytes) : NULL;
 	tex = e ? memalign(32, bytes) : NULL;
 	if (!tex) {
 		free(fit);
+		free(padded);
 		LW_LOGW(MOD, "covers: no memory for %s", path);
 		return false;
 	}
-	memset(tex, 0, bytes);
-	lw_tile_argb(tex, tw, fit, fw, fh, fw);
+	for (y = 0; y < th; y++)
+		for (x = 0; x < tw; x++)
+			padded[y * tw + x] = fit[(y < fh ? y : fh - 1) * fw + (x < fw ? x : fw - 1)];
 	free(fit);
+	lw_tile_argb(tex, tw, padded, tw, th, tw);
+	free(padded);
 	DCFlushRange(tex, bytes);
 	e->used = true;
 	e->game = game;
@@ -232,9 +246,11 @@ static bool load_cmp(const char *path, size_t game)
 	e = room_for(c.tex_bytes);
 	tex = e ? memalign(32, c.tex_bytes) : NULL;
 	if (!tex || fread(tex, 1, c.tex_bytes, f) != c.tex_bytes) {
+		const char *why = tex ? "cannot be read" : "no memory for it";
+
 		fclose(f);
 		free(tex);
-		LW_LOGW(MOD, "covers: %s: %s", path, tex ? "cannot be read" : "no memory for it");
+		LW_LOGW(MOD, "covers: %s: %s", path, why);
 		return false;
 	}
 	fclose(f);

@@ -61,7 +61,8 @@
 #define LW_GAME_LIST_SLOTS 18 /* covers a screen shows at most: the 6 x 3 grid */
 #define LW_GAME_LIST_CONSOLE_MAX 31
 
-/* Buttons: core/nav.h's (left and right: a page; BACK does nothing). */
+/* Buttons: core/nav.h's (what each moves depends on the layout: see
+ * above; BACK does nothing). */
 enum {
 	LW_LIST_UP = LW_NAV_UP,
 	LW_LIST_DOWN = LW_NAV_DOWN,
@@ -105,7 +106,7 @@ struct lw_game_list {
 	size_t top;    /* the first name (list) or row (grid) shown */
 	size_t rows;   /* names a page of the list holds: set by lw_game_list_slots */
 	char title[LW_GAME_LIST_TITLE_MAX + 1]; /* "" until lw_game_list_set_console */
-	char console[LW_GAME_LIST_CONSOLE_MAX + 1]; /* for a box without a cover */
+	char console[LW_GAME_LIST_CONSOLE_MAX + 1]; /* for a box without a cover: set_console(_name) */
 	struct lw_list_look look;
 	struct lw_nav nav;
 	uint32_t marquee_t0; /* when the selection last moved (or the first draw) */
@@ -144,6 +145,9 @@ void lw_game_list_sort(struct lw_game_list *l);
  * footer says HOME goes back to the consoles. Without it, "CHOOSE A GAME"
  * and "HOME: back" (a program with one console has no consoles screen). */
 void lw_game_list_set_console(struct lw_game_list *l, const char *console);
+/* The console's name only, for a game's box without a cover
+ * (list.no_cover=console): what a program with one console sets. */
+void lw_game_list_set_console_name(struct lw_game_list *l, const char *console);
 
 /* How the games are shown (core/list_look.h); the defaults until then. */
 void lw_game_list_set_look(struct lw_game_list *l, const struct lw_list_look *look);

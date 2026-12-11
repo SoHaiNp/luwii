@@ -686,6 +686,14 @@ static void list_draw(void *ctx, uint32_t *pixels, int w, int h, uint32_t now_ms
 		bool changed = false;
 
 		n = lw_game_list_slots(l, w, h, slots, LW_GAME_LIST_SLOTS);
+		/* The covers loaded already marked as drawn first: reading a new
+		 * one never drops one of this screen. */
+		for (i = 0; i < n; i++) {
+			struct lw_wii_video_cover c;
+
+			if (lw_game_list_cover_state(l, slots[i].game) == LW_COVER_SHOWN)
+				lw_wii_covers_get(slots[i].game, &slots[i].cover, &c);
+		}
 		for (i = 0; i < n; i++) {
 			size_t game = slots[i].game;
 			enum lw_cover_state state = lw_game_list_cover_state(l, game);
@@ -753,6 +761,8 @@ enum lw_wii_list lw_wii_game_list(const char *base, const struct lw_wii_console 
 	 * title, and HOME goes back to it. */
 	if (n > 1)
 		lw_game_list_set_console(&list, consoles[console].name);
+	else
+		lw_game_list_set_console_name(&list, consoles[console].name);
 	read_last(base, consoles[console].system, last, &from_old);
 	if (last[0] && !lw_game_list_select(&list, last) && !from_old)
 		LW_LOGI(MOD, "the last game picked (%s) is gone", last);

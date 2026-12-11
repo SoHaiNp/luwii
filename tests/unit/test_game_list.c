@@ -375,11 +375,16 @@ static void covers_checks(const char *ref, const char *out, bool update)
 	lw_game_list_draw(&l, pix, 640, 640, 480, 2000 + 25 * 40);
 	CHECK(l.marquee_drawn == 40);
 	cover_reference(ref, out, update, "covers-marquee-640x480.ppm", &l, 640, 480, 3000);
-	/* A move starts it again. */
+	/* A move starts it again: down a row, to another long name, still
+	 * for a second from the move. */
 	CHECK(lw_game_list_input(&l, 0, 4000) == LW_LIST_NONE);
-	CHECK(lw_game_list_input(&l, LW_LIST_LEFT, 4016) == LW_LIST_MOVED);
+	CHECK(lw_game_list_input(&l, LW_LIST_DOWN, 4016) == LW_LIST_MOVED &&
+	      strcmp(lw_game_list_selected(&l), "The Legend of Zelda (USA) (Rev 1).nes") == 0);
 	lw_game_list_draw(&l, pix, 640, 640, 480, 4016);
-	CHECK(l.marquee_drawn <= 0);
+	CHECK(l.marquee_drawn == 0 && !lw_game_list_marquee_due(&l, 640, 480, 4016 + 999) &&
+	      lw_game_list_marquee_due(&l, 640, 480, 4016 + 1025));
+	/* Too small a screen draws nothing: never due. */
+	CHECK(!lw_game_list_marquee_due(&l, 160, 144, 9000));
 	/* A short name that fits: never due. */
 	CHECK(lw_game_list_select(&l, "Contra (USA).nes"));
 	lw_game_list_draw(&l, pix, 640, 640, 480, 5000);
@@ -595,7 +600,10 @@ int main(int argc, char **argv)
 	lw_game_list_set_console(&l, "A console with a name far too long for the title");
 	CHECK(strlen(l.title) == LW_GAME_LIST_TITLE_MAX);
 	lw_game_list_free(&l);
-	CHECK(l.title[0] == '\0');
+	CHECK(l.title[0] == '\0' && l.console[0] == '\0');
+	/* A program with one console: its name for the boxes, not the title. */
+	lw_game_list_set_console_name(&l, "Game Boy");
+	CHECK(strcmp(l.console, "Game Boy") == 0 && l.title[0] == '\0');
 
 	/* The Dolphin case's screen: three games of the Game Boy (from the
 	 * consoles screen), the second selected. */

@@ -122,11 +122,16 @@ left_out:
 	return false;
 }
 
+void lw_game_list_set_console_name(struct lw_game_list *l, const char *console)
+{
+	snprintf(l->console, sizeof l->console, "%s", console);
+}
+
 void lw_game_list_set_console(struct lw_game_list *l, const char *console)
 {
 	char *p;
 
-	snprintf(l->console, sizeof l->console, "%s", console);
+	lw_game_list_set_console_name(l, console);
 	snprintf(l->title, sizeof l->title, "%s: %s", console, title);
 	for (p = l->title; *p; p++)
 		*p = (char)toupper((unsigned char)*p);
@@ -637,29 +642,33 @@ static void draw_slot(struct lw_game_list *l, uint32_t *pixels, size_t pitch, in
 	} else {
 		fill(pixels, pitch, w, h, r->x, r->y, r->x + r->w, r->y + r->h, COLOR_BOX);
 		edge(pixels, pitch, w, h, r, s, COLOR_DIM);
+		/* The game's name, or the console's (twice the size where it
+		 * fits on one line), in lines broken at spaces. */
+		char name[LW_GAME_LIST_NAME_MAX + 4], lines[WRAP_LINES][LW_GAME_LIST_NAME_MAX + 4];
+		uint32_t color = LW_OSD_COLOR_TEXT;
+		size_t len, max, fit, n, i;
+		int k = s;
+
 		if (l->look.no_cover_name) {
-			char name[LW_GAME_LIST_NAME_MAX + 4], lines[WRAP_LINES][LW_GAME_LIST_NAME_MAX + 4];
-			size_t max = (size_t)((r->w - 8 * s) / (LW_FONT_W * s)), fit, n, i;
-
-			if (max < 3)
-				max = 3;
-			shown_name(l->names[slot->game], name, sizeof name);
-			n = wrap(name, max, lines);
-			fit = (size_t)((r->h - 8 * s) / (18 * s));
-			if (n > fit)
-				n = fit;
-			for (i = 0; i < n; i++)
-				centered(pixels, pitch, w, h, r->x + r->w / 2,
-				         r->y + r->h / 2 - (int)n * 9 * s + (int)i * 18 * s, s, lines[i],
-				         LW_OSD_COLOR_TEXT);
+			len = shown_name(l->names[slot->game], name, sizeof name);
 		} else {
-			char name[LW_GAME_LIST_CONSOLE_MAX + 4];
-			int big = r->w >= 2 * (int)lw_osd_latin1(name, sizeof name, l->console) *
-			                        LW_FONT_W * s + 8 * s ? 2 * s : s;
-
-			centered(pixels, pitch, w, h, r->x + r->w / 2, r->y + r->h / 2 - LW_FONT_H * big / 2,
-			         big, name, COLOR_DIM);
+			len = lw_osd_latin1(name, sizeof name, l->console);
+			color = COLOR_DIM;
+			if (r->w >= (int)len * LW_FONT_W * 2 * s + 8 * s)
+				k = 2 * s;
 		}
+		max = (size_t)((r->w - 8 * s) / (LW_FONT_W * k));
+		if (max < 3)
+			max = 3;
+		n = len ? wrap(name, max, lines) : 0;
+		fit = (size_t)((r->h - 8 * s) / ((LW_FONT_H + 2) * k));
+		if (n > fit)
+			n = fit;
+		for (i = 0; i < n; i++)
+			centered(pixels, pitch, w, h, r->x + r->w / 2,
+			         r->y + r->h / 2 - (int)n * (LW_FONT_H + 2) * k / 2 +
+			                 (int)i * (LW_FONT_H + 2) * k,
+			         k, lines[i], color);
 		if (slot->dimmed)
 			dim(pixels, pitch, w, h, r);
 	}
@@ -851,7 +860,7 @@ bool lw_game_list_marquee_due(struct lw_game_list *l, int w, int h, uint32_t now
 	bool center;
 	uint32_t color;
 
-	if (!l->count || !l->marquee_started)
+	if (!l->count || !l->marquee_started || !lw_game_list_rows(w, h))
 		return false;
 	n = lw_game_list_slots(l, w, h, slots, LW_GAME_LIST_SLOTS);
 	for (i = 0; i < n; i++)
