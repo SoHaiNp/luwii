@@ -43,9 +43,9 @@
  * controller) opens the HOME menu (home.c): Resume, Save state, Load
  * state, Achievements, Reset, Quit game (back to the list; the core and
  * the achievements' login stay).
- * In the game list, HOME goes back to the consoles (with one console in
- * the program, to the loader); on the consoles, HOME goes back to the
- * loader. The console's Reset button
+ * In a game's details (#16), HOME goes back to the list; in the game list,
+ * to the consoles (with one console in the program, to the loader); on the
+ * consoles, to the loader. The console's Reset button
  * quits at once; its Power button (or a Wii Remote's) turns the Wii off.
  */
 /* newlib: fileno, fsync and usleep with -std=c99. */
@@ -82,6 +82,7 @@
 #include "core/log.h"
 #include "core/health.h"
 #include "core/missed.h"
+#include "core/osd.h"
 #include "core/settings.h"
 #include "core/test_keys.h"
 #include "core/version.h"
@@ -888,8 +889,9 @@ static const char usage_screens[] =
 	"                      --test-list when the program has more than one console\n"
 	"  --test-consoles-shot FILE  with --test-consoles: its screen (PPM)\n"
 	"  --test-list KEYS    with --frames and no ROM: the game list, with these\n"
-	"                      buttons pressed in turn, e.g. down,up,a (up, down,\n"
-	"                      left, right, a; a first held-a holds A from the start)\n"
+	"                      buttons pressed in turn, e.g. down,a,a (up, down,\n"
+	"                      left, right, a, b, home; a first held-a holds A from\n"
+	"                      the start; A opens a game's details, A again plays)\n"
 	"  --test-list-shot FILE  with --test-list: the list's screen (PPM)\n"
 	"                      (several scripts separated by |: one each time the\n"
 	"                      list shows, after a Quit game in the HOME menu, a\n"
@@ -902,6 +904,8 @@ static const char usage_screens[] =
 	"                      --test-list, and b and home); scripts separated by\n"
 	"                      '|' open the menu again, each 60 frames later\n"
 	"  --test-menu-frame N with --test-menu: after frame N instead of 30\n"
+	"  --test-menu-gap N   with --test-menu: each further script N frames later\n"
+	"                      instead of 60\n"
 	"  --test-menu-shot FILE  with --test-menu: the menu over the game (PPM), the\n"
 	"                      first time; FILE-slot-N.ppm after each Save state\n"
 	"  (--frames counts each game's frames; the run ends when a game reaches it)\n";
@@ -914,9 +918,10 @@ struct session {
 	 * the same), set as each game loads. */
 	char save_dir[PATH_MAX_LEN], states_dir[PATH_MAX_LEN];
 	const char *old_save_dir; /* luwii/saves: v0.1.0's, all cores' (#109) */
+	int continue_slot; /* Last state in the game's details (#16): its slot, else -1 */
 	const char *menu_keys, *menu_shot; /* --test-menu: the first game only */
 	unsigned menu_scripts, menu_opens; /* its scripts ('|'), the menus opened so far */
-	unsigned long max_frames, slow_ms, menu_frame;
+	unsigned long max_frames, slow_ms, menu_frame, menu_gap;
 	float aspect; /* the game's picture's shape on screen (the slot box's picture) */
 	const char *rom; /* the game being played */
 	void *data; /* the last game's ROM: freed after the core (rc_client hashed it) */
@@ -1048,6 +1053,11 @@ static enum lw_savestate_result home_save_state(unsigned slot)
 	struct lw_savestate_frame frame = { last.pixels, last.width, last.height, last.pitch,
 		                            last.format };
 
+	/* The battery save's changes not yet handed over go to the save
+	 * writer first, so they usually reach the card before the state (the
+	 * details' Last state compares the two, #16; one that lands after it
+	 * holds the state's save RAM, so it asks nothing for it). */
+	(void)lw_battery_flush(&battery, clock_ms());
 	return lw_savestate_save(slot, &frame);
 }
 
@@ -1145,6 +1155,27 @@ static enum played play_game(struct session *ss, const char *rom)
 
 		(void)lw_savestate_open(ss->states_dir, strlen(ss->base), rom, &io);
 	}
+	/* Last state in the game's details (#16): its newest save state, before
+	 * the first frame. The achievements' set loads after it, so they start
+	 * from that moment (the state's progress is read only into a set
+	 * already loaded, as Load state in the HOME menu). Said on screen:
+	 * loaded, or why the game starts from its beginning instead. */
+	if (ss->continue_slot >= 0) {
+		unsigned slot = (unsigned)ss->continue_slot;
+		enum lw_savestate_result r = lw_savestate_load(slot, lw_cheevos_hardcore());
+		char said[64], text[128];
+
+		lw_savestate_message(r, slot, said, sizeof said);
+		snprintf(text, sizeof text, "last state: %s%s", said,
+		         r == LW_SAVESTATE_LOADED ? "" : "; the game starts from its beginning");
+		if (r == LW_SAVESTATE_LOADED)
+			LW_LOGI(MOD, "%s", text);
+		else
+			LW_LOGW(MOD, "%s", text);
+		/* As Load state's in the HOME menu (home.c). */
+		lw_osd_push(r == LW_SAVESTATE_LOADED ? LW_OSD_INFO : LW_OSD_PROBLEM, "SAVE STATE", said,
+		            NULL);
+	}
 	/* Logging in (with the first game, once: it lasts from game to game)
 	 * and identifying the game happen on the network thread while the game
 	 * runs; data stays loaded until the game goes. */
@@ -1240,10 +1271,10 @@ static enum played play_game(struct session *ss, const char *rom)
 				home_held = home;
 			}
 			/* --test-menu: HOME pressed, as a player would, once per
-			 * script, MENU_TEST_GAP frames apart. */
+			 * script, MENU_TEST_GAP (or --test-menu-gap) frames apart. */
 			if (ss->menu_keys && tested_homes < ss->menu_scripts &&
 			    tested_homes == ss->menu_opens &&
-			    frame >= ss->menu_frame + (unsigned long)tested_homes * MENU_TEST_GAP) {
+			    frame >= ss->menu_frame + (unsigned long)tested_homes * ss->menu_gap) {
 				lw_wii_input_test_home(LW_TEST_KEYS_HOLD);
 				tested_homes++;
 			}
@@ -1662,6 +1693,7 @@ int main(int argc, char **argv)
 	size_t n_consoles = 0, console = 0;
 	bool at_consoles;
 	unsigned long max_frames = 0, games = 0, menu_frame = MENU_TEST_FRAME, bench_frames = 0;
+	unsigned long menu_gap = MENU_TEST_GAP;
 	unsigned menu_scripts = 0;
 	const char *bench_keys_spec = NULL;
 	bool core_debug = false, wait = true, use_ra = true, from_list;
@@ -1862,6 +1894,11 @@ int main(int argc, char **argv)
 				show_error(wait, "Bad --test-menu-frame.");
 				goto out_log;
 			}
+		} else if (strcmp(arg, "--test-menu-gap") == 0) {
+			if (!lw_cli_parse_count(val, MAX_FRAMES, &menu_gap) || menu_gap == 0) {
+				show_error(wait, "Bad --test-menu-gap.");
+				goto out_log;
+			}
 		} else if (strcmp(arg, "--test-net-stall") == 0) {
 			unsigned long ms;
 
@@ -2032,6 +2069,8 @@ int main(int argc, char **argv)
 			c->name = core.console;
 			c->subtitle = core.console_subtitle;
 			c->extensions = core.extensions;
+			c->core_id = core.id;
+			c->adopts_old_saves = core.adopts_old_saves;
 			c->folder_set = set != NULL;
 			if (set) {
 				snprintf(rom_folders[n_consoles], sizeof rom_folders[0], "%s", set);
@@ -2080,6 +2119,7 @@ int main(int argc, char **argv)
 		lw_wii_home_prepare();
 
 	memset(&ss, 0, sizeof ss);
+	ss.continue_slot = -1;
 	ss.base = base;
 	ss.old_save_dir = old_save_dir;
 	ss.shot = shot;
@@ -2089,6 +2129,7 @@ int main(int argc, char **argv)
 	ss.menu_shot = menu_shot;
 	ss.max_frames = max_frames;
 	ss.menu_frame = menu_frame;
+	ss.menu_gap = menu_gap;
 	ss.slow_ms = slow_ms;
 	ss.wait = wait;
 	ss.use_ra = use_ra;
@@ -2130,7 +2171,7 @@ int main(int argc, char **argv)
 			switch (video_ok ? lw_wii_game_list(base, consoles, n_consoles, console, extensions,
 			                                    &list_look, stop_requested, list_keys,
 			                                    games ? NULL : list_shot, rom_path,
-			                                    sizeof rom_path)
+			                                    sizeof rom_path, &ss.continue_slot)
 			                 : LW_WII_LIST_FAILED) {
 			case LW_WII_LIST_PICKED:
 				rom = rom_path;
@@ -2173,6 +2214,8 @@ int main(int argc, char **argv)
 		}
 		games++;
 		ss.from_list = from_list;
+		if (!from_list)
+			ss.continue_slot = -1; /* a game given in args.txt: from its beginning */
 		ss.extensions = from_list ? consoles[console].extensions : extensions;
 		if (bench_frames) {
 			status = bench_game(&ss, rom, bench_frames, bench_keys_spec) == PLAYED_DONE ? 0 : 1;

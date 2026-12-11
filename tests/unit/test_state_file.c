@@ -27,6 +27,54 @@ static uint32_t le32(const unsigned char *p)
 	return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
 }
 
+/* lw_state_holds: a battery save found in a state's core bytes. */
+static void holds_tests(void)
+{
+	enum { MEM = 40000, SAVE = 8192 };
+	unsigned char *mem = calloc(MEM, 1), *save = calloc(SAVE, 1), *file;
+	struct lw_state_layout l;
+	size_t i, at;
+
+	for (i = 0; i < SAVE; i++)
+		save[i] = (unsigned char)(i * 7 + (i >> 8));
+	/* At the start, in the middle, at the very end of the core's bytes. */
+	for (at = 0; at <= MEM - SAVE; at += (MEM - SAVE) / 2) {
+		memset(mem, 0xA5, MEM);
+		memcpy(mem + at, save, SAVE);
+		CHECK(lw_state_layout(&l, MEM, 16));
+		file = calloc(l.total, 1);
+		lw_state_frame(file, &l);
+		memcpy(file + l.mem_at, mem, MEM);
+		CHECK(lw_state_holds(file, l.total, save, SAVE));
+		CHECK(lw_state_holds(mem, MEM, save, SAVE)); /* the old format */
+		/* One byte changed in the save: not held (the game saved since). */
+		save[SAVE / 3] ^= 1;
+		CHECK(!lw_state_holds(file, l.total, save, SAVE));
+		save[SAVE / 3] ^= 1;
+		/* Only in the ACHV block: not the core's, not held. */
+		memset(file + l.mem_at, 0xA5, MEM);
+		CHECK(!lw_state_holds(file, l.total, save, 16));
+		memcpy(file + l.achv_at, save, 16);
+		CHECK(!lw_state_holds(file, l.total, save, 16));
+		free(file);
+	}
+	/* Cut by the end; longer than the state; an empty save; a save of
+	 * zeros in a state of zeros (as a game that never saved). */
+	memset(mem, 0xA5, MEM);
+	memcpy(mem + MEM - SAVE + 1, save, SAVE - 1);
+	CHECK(!lw_state_holds(mem, MEM, save, SAVE));
+	CHECK(!lw_state_holds(save, 100, save, SAVE));
+	CHECK(lw_state_holds(mem, MEM, save, 0));
+	memset(mem, 0, MEM);
+	memset(save, 0, SAVE);
+	CHECK(lw_state_holds(mem, MEM, save, SAVE));
+	/* Compressed and bad files hold nothing. */
+	CHECK(!lw_state_holds("#RZIPv1#", 8, "#", 1));
+	CHECK(!lw_state_holds("RASTATE\2END \0\0\0\0", 16, "E", 1));
+	free(mem);
+	free(save);
+}
+
 static void state_tests(void)
 {
 	struct lw_state_layout l;
@@ -93,6 +141,7 @@ static void state_tests(void)
 	      parts.mem_size == sizeof mem && !parts.achv);
 	/* RetroArch's compressed states are told apart. */
 	CHECK(lw_state_parse("#RZIPv1#", 8, &parts) == LW_STATE_COMPRESSED);
+	holds_tests();
 }
 
 /* A test frame: each pixel's colour from its place. */

@@ -105,3 +105,38 @@ enum lw_state_kind lw_state_parse(const void *data, size_t size, struct lw_state
 	}
 	return out->mem && out->mem_size ? LW_STATE_RASTATE : LW_STATE_BAD;
 }
+
+/* A rolling hash of n bytes: h = sum of b[i] * B^(n - 1 - i), mod 2^32. */
+#define HASH_B 257u
+
+bool lw_state_holds(const void *state, size_t state_size, const void *save, size_t save_size)
+{
+	struct lw_state_parts parts;
+	const unsigned char *hay, *needle = save;
+	uint32_t want = 0, got = 0, top = 1;
+	size_t n, i;
+	enum lw_state_kind kind;
+
+	if (save_size == 0)
+		return true;
+	kind = lw_state_parse(state, state_size, &parts);
+	if (kind != LW_STATE_RASTATE && kind != LW_STATE_RAW)
+		return false;
+	hay = parts.mem;
+	n = parts.mem_size;
+	if (save_size > n)
+		return false;
+	for (i = 0; i < save_size; i++) {
+		want = want * HASH_B + needle[i];
+		got = got * HASH_B + hay[i];
+		if (i)
+			top *= HASH_B; /* B^(save_size - 1) */
+	}
+	for (i = 0;; i++) {
+		if (got == want && memcmp(hay + i, needle, save_size) == 0)
+			return true;
+		if (i + save_size >= n)
+			return false;
+		got = (got - hay[i] * top) * HASH_B + hay[i + save_size];
+	}
+}

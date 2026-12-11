@@ -136,12 +136,44 @@ static void make_dir(void)
 	}
 }
 
+unsigned lw_savestate_find(const char *dir, const char *game_path, unsigned *newest, time_t *when_out)
+{
+	char path[LW_SAVE_PATH_MAX], ext[16];
+	time_t when = 0;
+	unsigned k, found = 0;
+
+	*newest = 0;
+	for (k = 0; k < LW_SAVESTATE_SLOTS; k++) {
+		struct stat st;
+
+		snprintf(ext, sizeof ext, ".state%u.tmp", k + 1);
+		if (!lw_battery_path(path, sizeof path, dir, game_path, ext))
+			continue;
+		/* The file, else its .tmp alone. */
+		path[strlen(path) - 4] = '\0';
+		if (stat(path, &st) != 0) {
+			path[strlen(path)] = '.';
+			if (stat(path, &st) != 0)
+				continue;
+		}
+		if (!S_ISREG(st.st_mode))
+			continue;
+		found |= 1u << k;
+		/* As lw_savestate_open: the first of the newest time. */
+		if (st.st_mtime > when) {
+			when = st.st_mtime;
+			*newest = k;
+		}
+	}
+	if (when_out)
+		*when_out = when;
+	return found;
+}
+
 bool lw_savestate_open(const char *dir, size_t keep_len, const char *game_path,
                        const struct lw_savestate_io *io)
 {
 	char path[LW_SAVE_PATH_MAX];
-	time_t newest = 0;
-	unsigned k;
 
 	lw_savestate_close();
 	if (strlen(dir) >= sizeof s.dir || strlen(game_path) >= sizeof s.game ||
@@ -162,14 +194,7 @@ bool lw_savestate_open(const char *dir, size_t keep_len, const char *game_path,
 		return false;
 	}
 	s.open = true;
-	for (k = 0; k < LW_SAVESTATE_SLOTS; k++) {
-		struct stat st;
-
-		if (state_path(path, sizeof path, k) && stat(path, &st) == 0 && st.st_mtime > newest) {
-			newest = st.st_mtime;
-			s.current = k;
-		}
-	}
+	(void)lw_savestate_find(s.dir, s.game, &s.current, NULL);
 	return true;
 }
 
