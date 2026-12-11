@@ -10,6 +10,7 @@ void lw_settings_defaults(struct lw_settings *s)
 {
 	memset(s, 0, sizeof *s);
 	s->achievements = true;
+	lw_list_look_defaults(&s->look);
 }
 
 /* "on" or "off" in [v, v + n): 1, 0, or -1 for anything else. */
@@ -90,6 +91,30 @@ static bool roms_line(const char *line, size_t n, struct lw_settings *s)
 	return true;
 }
 
+/* "list.<option>=<value>" in [line, line + n), blanks around the key,
+ * the '=' and the value allowed: set in s->look if known. */
+static bool look_line(const char *line, size_t n, struct lw_settings *s)
+{
+	const char *end = line + n, *key, *key_end, *eq, *value, *value_end;
+
+	while (line < end && blank(*line))
+		line++;
+	if ((size_t)(end - line) < 5 || memcmp(line, "list.", 5) != 0)
+		return false;
+	key = line;
+	eq = memchr(key, '=', (size_t)(end - key));
+	if (!eq)
+		return false;
+	for (key_end = eq; key_end > key && blank(key_end[-1]); key_end--)
+		;
+	for (value = eq + 1; value < end && blank(*value); value++)
+		;
+	for (value_end = end; value_end > value && blank(value_end[-1]); value_end--)
+		;
+	return lw_list_look_set(&s->look, key, (size_t)(key_end - key), value,
+	                        (size_t)(value_end - value));
+}
+
 /* Whether [line, line + n) starts with "roms." (blanks first, any case):
  * a line meant for a folder, counted when it cannot be taken. */
 static bool roms_like(const char *line, size_t n)
@@ -117,7 +142,7 @@ unsigned lw_settings_parse(const char *text, struct lw_settings *s)
 				s->achievements = v;
 				known++;
 			}
-		} else if (roms_line(line, n, s)) {
+		} else if (roms_line(line, n, s) || look_line(line, n, s)) {
 			known++;
 		} else if (roms_like(line, n)) {
 			s->roms_skipped++;
@@ -142,8 +167,13 @@ const char *lw_settings_roms_folder(const struct lw_settings *s, const char *sys
 size_t lw_settings_format(const struct lw_settings *s, char *buf, size_t cap)
 {
 	size_t used, i;
-	int n = snprintf(buf, cap, "# LuWii settings\nachievements=%s\n",
-	                 s->achievements ? "on" : "off");
+	int n = snprintf(buf, cap,
+	                 "# LuWii settings\nachievements=%s\nlist.layout=%s\nlist.names=%s\n"
+	                 "list.no_cover=%s\nlist.highlight=%s\n",
+	                 s->achievements ? "on" : "off", lw_list_layout_name(s->look.layout),
+	                 s->look.names_each ? "each" : "selected",
+	                 s->look.no_cover_name ? "name" : "console",
+	                 s->look.dim_others ? "dim" : "frame");
 
 	if (n < 0 || (size_t)n >= cap)
 		goto too_long;

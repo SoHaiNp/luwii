@@ -6,6 +6,9 @@
 
 static int failures;
 
+/* The list's options as written by default (#16). */
+#define LOOK "list.layout=carousel\nlist.names=each\nlist.no_cover=name\nlist.highlight=dim\n"
+
 #define CHECK(cond)                                                          \
 	do {                                                                 \
 		if (!(cond)) {                                               \
@@ -34,9 +37,9 @@ int main(void)
 	/* Written, then read back. */
 	s.achievements = false;
 	CHECK(lw_settings_format(&s, buf, sizeof buf) == strlen(buf) && strlen(buf) > 0);
-	CHECK(strcmp(buf, "# LuWii settings\nachievements=off\n") == 0);
+	CHECK(strcmp(buf, "# LuWii settings\nachievements=off\n" LOOK) == 0);
 	lw_settings_defaults(&s);
-	CHECK(lw_settings_parse(buf, &s) == 1 && !s.achievements);
+	CHECK(lw_settings_parse(buf, &s) == 5 && !s.achievements);
 	CHECK(lw_settings_format(&s, buf, 8) == 0 && buf[0] == '\0');
 
 	/* A console's games folder (#113): roms.<system>, a trailing '/' and
@@ -98,20 +101,52 @@ int main(void)
 		struct lw_settings back;
 
 		lw_settings_defaults(&back);
-		CHECK(lw_settings_parse(buf, &back) == 1 + LW_SETTINGS_ROMS_MAX);
+		CHECK(lw_settings_parse(buf, &back) == 5 + LW_SETTINGS_ROMS_MAX);
 		CHECK(back.n_roms == s.n_roms && memcmp(back.roms, s.roms, sizeof s.roms) == 0);
 	}
 	lw_settings_defaults(&s);
 	lw_settings_parse("achievements=off\nroms.nes=usb:/roms/nes\n", &s);
 	CHECK(lw_settings_format(&s, buf, sizeof buf) > 0 &&
-	      strcmp(buf, "# LuWii settings\nachievements=off\nroms.nes=usb:/roms/nes\n") == 0);
-	CHECK(lw_settings_format(&s, buf, 40) == 0 && buf[0] == '\0'); /* the roms line cut */
+	      strcmp(buf, "# LuWii settings\nachievements=off\n" LOOK "roms.nes=usb:/roms/nes\n") == 0);
+	CHECK(lw_settings_format(&s, buf, sizeof "# LuWii settings\nachievements=off\n" LOOK + 5) ==
+	              0 &&
+	      buf[0] == '\0'); /* the roms line cut */
+
+	/* How the game list shows its games (#16): list.*, blanks allowed,
+	 * unknown values skipped, every value read and written back. */
+	lw_settings_defaults(&s);
+	CHECK(s.look.layout == LW_LAYOUT_CAROUSEL && s.look.names_each && s.look.no_cover_name &&
+	      s.look.dim_others);
+	CHECK(lw_settings_parse("list.layout = grid6 \r\nlist.names=selected\n"
+	                        "  list.no_cover=console\nlist.highlight=frame\n", &s) == 4);
+	CHECK(s.look.layout == LW_LAYOUT_GRID6 && !s.look.names_each && !s.look.no_cover_name &&
+	      !s.look.dim_others);
+	CHECK(lw_settings_parse("list.layout=grid7\nlist.layout=\nlist.names=all\nlist.colour=red\n"
+	                        "list.layout\nList.layout=list\nlist.highlight=DIM\n", &s) == 0);
+	CHECK(s.look.layout == LW_LAYOUT_GRID6 && !s.look.dim_others);
+	{
+		static const char *const layouts[] = { "carousel", "grid4", "grid5", "grid6", "list" };
+		struct lw_settings back;
+		char line[40];
+		int i;
+
+		for (i = 0; i < LW_LAYOUT_COUNT; i++) {
+			snprintf(line, sizeof line, "list.layout=%s\n", layouts[i]);
+			CHECK(lw_settings_parse(line, &s) == 1 && s.look.layout == (enum lw_list_layout)i);
+			CHECK(strcmp(lw_list_layout_name(s.look.layout), layouts[i]) == 0);
+			CHECK(lw_settings_format(&s, buf, sizeof buf) > 0 && strstr(buf, line));
+			lw_settings_defaults(&back);
+			CHECK(lw_settings_parse(buf, &back) == 5 &&
+			      memcmp(&back.look, &s.look, sizeof s.look) == 0);
+		}
+	}
 	/* The longest file fits LW_SETTINGS_TEXT_MAX. */
 	lw_settings_defaults(&s);
 	{
 		size_t i;
 
 		s.achievements = false;
+		s.look.names_each = s.look.no_cover_name = s.look.dim_others = false; /* the longest words */
 		s.n_roms = LW_SETTINGS_ROMS_MAX;
 		for (i = 0; i < LW_SETTINGS_ROMS_MAX; i++) {
 			memset(s.roms[i].system, 'z', LW_SETTINGS_SYSTEM_MAX);

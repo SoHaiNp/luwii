@@ -17,6 +17,12 @@
  * be in any case, an empty value means the default. Written by hand for now: the file is
  * written again when a setting changes on the Wii, with every key this
  * module knows (roms.* included) and nothing else.
+ *
+ * list.layout, list.names, list.no_cover, list.highlight (#16): how the
+ * game list shows its games, core/list_look.h (blanks around the '=' and
+ * the value allowed; an unknown value is skipped). Written by hand until
+ * the settings screen (#129); always written back, so that the player
+ * sees them in the file.
  */
 #ifndef LUWII_CORE_SETTINGS_H
 #define LUWII_CORE_SETTINGS_H
@@ -24,13 +30,15 @@
 #include <stdbool.h>
 #include <stddef.h>
 
+#include "core/list_look.h"
+
 #define LW_SETTINGS_FILE "settings.cfg"
 #define LW_SETTINGS_ROMS_MAX 8     /* consoles with a folder of their own (core/cores.h's LW_CORES_MAX) */
 #define LW_SETTINGS_SYSTEM_MAX 15  /* "nes": letters and digits */
 #define LW_SETTINGS_PATH_MAX 255   /* bytes of a folder's path */
 /* The longest file lw_settings_format writes. */
 #define LW_SETTINGS_TEXT_MAX                                                                 \
-	(64 + LW_SETTINGS_ROMS_MAX * (sizeof "roms.=\n" - 1 + LW_SETTINGS_SYSTEM_MAX +           \
+	(64 + 96 + LW_SETTINGS_ROMS_MAX * (sizeof "roms.=\n" - 1 + LW_SETTINGS_SYSTEM_MAX +           \
 	                              LW_SETTINGS_PATH_MAX))
 
 struct lw_settings_roms {
@@ -40,6 +48,7 @@ struct lw_settings_roms {
 
 struct lw_settings {
 	bool achievements; /* RetroAchievements on (default) */
+	struct lw_list_look look; /* the game list's (#16) */
 	/* The consoles whose games are in a folder of their own (#113), in
 	 * the file's order; none by default. */
 	struct lw_settings_roms roms[LW_SETTINGS_ROMS_MAX];

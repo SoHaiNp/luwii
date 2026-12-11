@@ -42,8 +42,16 @@ The picture as a GX texture in `GX_TF_CMPR`: the Wii's 4-bit-a-pixel compressed 
 - **Size:** the data is `ceil8(w) * ceil8(h) / 2` bytes, and the 32-byte header keeps it 32-byte aligned when read into an aligned buffer, as GX wants.
 
 **Size on the card:**
-- Pictures are fitted into **168×240**, the carousel's middle cover, aspect kept, never enlarged. 240 is a whole number of tiles (the screen preview's box was 168×238: #16 is to draw 168×240). Smaller boxes on screen are drawn smaller by the GPU.
+- Pictures are fitted into **168×240**, the carousel's middle cover, aspect kept, never enlarged. 240 is a whole number of tiles (the screen preview's box was 168×238; the list draws 168×240, #16). Other boxes on screen are drawn smaller (the grids, the carousel's sides) or larger (the list's 210×300) by the GPU.
 - A NES cover is 168×240, 20 KB. A square Game Boy one is 168×168.
+
+## On the Wii
+
+The game list (#16, [Running](running.md#on-a-wii) for its layouts) reads a game's cover when it first shows it, from `luwii/covers/<console>/` on the card LuWii runs from:
+- `<name>.png` first (`src/platform/wii/covers.c`): decoded by `core/png.c`, shrunk into 168×240 by averaging (`lw_cover_fit`, `src/core/cover.c`) and tiled as an RGBA8 texture. One that cannot be read leaves the `.cmp`, if there is one; the log names it.
+- then `<name>.cmp`: its header checked (`lw_cover_cmp_header`: the magic, version 1, CMPR, at most 168×240, exactly the tiles' bytes after it), its tiles read as they are into a GX texture. One that does not pass is named in the log and the game shown without a cover.
+- The textures are kept while the list shows, up to 64 covers and 4 MB (26 `.png` covers at 168×240); past that, the least recently drawn are dropped and read again when they come back. All are freed when the list goes, for the game. Leaving the list logs how many covers were read, how many games had none, how many could not be read and the time it took.
+- The GPU draws the covers, then the list's screen over them (`video.c`): its pixels are see-through over a cover, and 0.55 of the panel's colour over a dimmed one. A cover drawn at its own size is drawn texel for texel (`GX_NEAR`), a larger or smaller one filtered (`GX_LINEAR`). The Dolphin case `covers` checks a `.cmp` drawn 1:1 against an independent reading of CMPR, pixel for pixel.
 
 ## The tool
 

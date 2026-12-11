@@ -471,7 +471,9 @@ struct screen {
 	const char *flag;   /* the test's option, for its errors: "--test-list" */
 	unsigned *shown;    /* times this screen showed: the test's script */
 	enum screen_step (*input)(void *ctx, unsigned buttons, uint32_t now_ms);
-	void (*draw)(void *ctx, uint32_t *pixels, int w, int h);
+	void (*draw)(void *ctx, uint32_t *pixels, int w, int h, uint32_t now_ms);
+	/* Whether to draw again with no input (the game list's marquee), or NULL. */
+	bool (*due)(void *ctx, int w, int h, uint32_t now_ms);
 	void *ctx;
 };
 
@@ -480,6 +482,7 @@ static enum lw_wii_list run_screen(const struct screen *sc, bool (*stop)(void),
 {
 	struct lw_test_keys keys;
 	unsigned refresh;
+	uint32_t now, slowest = 0; /* the slowest redraw, for the log */
 	bool test = test_keys != NULL, home_up = false;
 	uint32_t *pixels;
 	int w, h;
@@ -497,7 +500,7 @@ static enum lw_wii_list run_screen(const struct screen *sc, bool (*stop)(void),
 		        (unsigned long)(sizeof *pixels * (size_t)w * (size_t)h));
 		return LW_WII_LIST_FAILED;
 	}
-	sc->draw(sc->ctx, pixels, w, h);
+	sc->draw(sc->ctx, pixels, w, h, lw_log_now_ms());
 	if (!lw_wii_video_screen(pixels))
 		goto done;
 
@@ -529,14 +532,20 @@ static enum lw_wii_list run_screen(const struct screen *sc, bool (*stop)(void),
 			}
 			buttons |= lw_test_keys_buttons(&keys, refresh) & ~LW_TEST_KEY_HOME;
 		}
-		step = sc->input(sc->ctx, buttons, lw_log_now_ms());
+		now = lw_log_now_ms();
+		step = sc->input(sc->ctx, buttons, now);
 		if (step == STEP_PICKED) {
 			result = LW_WII_LIST_PICKED;
 			break;
 		}
-		if (step == STEP_DRAW) {
-			sc->draw(sc->ctx, pixels, w, h);
+		if (step == STEP_DRAW || (sc->due && sc->due(sc->ctx, w, h, now))) {
+			uint32_t t0 = lw_log_now_ms(), took;
+
+			sc->draw(sc->ctx, pixels, w, h, now);
 			lw_wii_video_screen(pixels); /* the texture exists: cannot fail */
+			took = lw_log_now_ms() - t0;
+			if (took > slowest)
+				slowest = took;
 		}
 		lw_wii_video_draw();
 		if (test_shot && refresh == TEST_SHOT && !lw_wii_video_screenshot(test_shot))
@@ -546,6 +555,7 @@ static enum lw_wii_list run_screen(const struct screen *sc, bool (*stop)(void),
 done:
 	lw_wii_video_screen_end();
 	free(pixels);
+	LW_LOGI(MOD, "%s: the slowest redraw took %lu ms", sc->flag + 7, (unsigned long)slowest);
 	return result;
 }
 
@@ -569,8 +579,9 @@ static enum screen_step consoles_input(void *ctx, unsigned buttons, uint32_t now
 	return STEP_NONE;
 }
 
-static void consoles_draw(void *ctx, uint32_t *pixels, int w, int h)
+static void consoles_draw(void *ctx, uint32_t *pixels, int w, int h, uint32_t now_ms)
 {
+	(void)now_ms;
 	lw_console_list_draw(ctx, pixels, (size_t)w, w, h);
 }
 
@@ -583,7 +594,7 @@ enum lw_wii_list lw_wii_consoles(const char *base, const struct lw_wii_console *
 	static struct lw_game_list lists[LW_CONSOLE_LIST_MAX];
 	bool problem[LW_CONSOLE_LIST_MAX], any_problem = false;
 	size_t i;
-	struct screen sc = { "--test-consoles", &shown, consoles_input, consoles_draw, &l };
+	struct screen sc = { "--test-consoles", &shown, consoles_input, consoles_draw, NULL, &l };
 	enum lw_wii_list result;
 	int w, h;
 
@@ -659,20 +670,64 @@ static enum screen_step list_input(void *ctx, unsigned buttons, uint32_t now_ms)
 	return STEP_NONE;
 }
 
-static void list_draw(void *ctx, uint32_t *pixels, int w, int h)
+/* The list's covers (#16): each one the screen shows read if it was not
+ * yet (its shape moves its frame: the slots asked again), then handed to
+ * the video with the screen. */
+static void list_draw(void *ctx, uint32_t *pixels, int w, int h, uint32_t now_ms)
 {
-	lw_game_list_draw(ctx, pixels, (size_t)w, w, h);
+	struct lw_game_list *l = ctx;
+	struct lw_list_slot slots[LW_GAME_LIST_SLOTS];
+	struct lw_wii_video_cover shown[LW_GAME_LIST_SLOTS];
+	size_t n, i, k = 0;
+	int pass;
+
+	lw_wii_covers_frame();
+	for (pass = 0; pass < 3; pass++) {
+		bool changed = false;
+
+		n = lw_game_list_slots(l, w, h, slots, LW_GAME_LIST_SLOTS);
+		for (i = 0; i < n; i++) {
+			size_t game = slots[i].game;
+			enum lw_cover_state state = lw_game_list_cover_state(l, game);
+			struct lw_wii_video_cover c;
+			unsigned cw, ch;
+
+			/* Not looked for, or dropped for room since: read. */
+			if (state == LW_COVER_UNKNOWN ||
+			    (state == LW_COVER_SHOWN && !lw_wii_covers_get(game, &slots[i].cover, &c))) {
+				if (!lw_wii_covers_load(game, l->names[game], &cw, &ch))
+					cw = ch = 0;
+				lw_game_list_set_cover(l, game, cw, ch);
+				changed = true;
+			}
+		}
+		if (!changed)
+			break;
+	}
+	lw_game_list_draw(l, pixels, (size_t)w, w, h, now_ms);
+	n = lw_game_list_slots(l, w, h, slots, LW_GAME_LIST_SLOTS);
+	for (i = 0; i < n; i++)
+		if (lw_game_list_cover_state(l, slots[i].game) == LW_COVER_SHOWN &&
+		    lw_wii_covers_get(slots[i].game, &slots[i].cover, &shown[k]))
+			k++;
+	lw_wii_video_covers(shown, k);
+}
+
+static bool list_due(void *ctx, int w, int h, uint32_t now_ms)
+{
+	return lw_game_list_marquee_due(ctx, w, h, now_ms);
 }
 
 enum lw_wii_list lw_wii_game_list(const char *base, const struct lw_wii_console *consoles,
-                                  size_t n, size_t console, const char *all, bool (*stop)(void),
+                                  size_t n, size_t console, const char *all,
+                                  const struct lw_list_look *look, bool (*stop)(void),
                                   const char *test_keys, const char *test_shot, char *rom,
                                   size_t size)
 {
 	static struct lw_game_list lists[LW_CONSOLE_LIST_MAX];
 	static struct lw_game_list list;
 	static unsigned shown; /* times the list showed: the test's script */
-	struct screen sc = { "--test-list", &shown, list_input, list_draw, &list };
+	struct screen sc = { "--test-list", &shown, list_input, list_draw, list_due, &list };
 	char last[LAST_BYTES];
 	bool from_old;
 	int w, h;
@@ -692,6 +747,8 @@ enum lw_wii_list lw_wii_game_list(const char *base, const struct lw_wii_console 
 		goto done;
 	}
 	lw_game_list_sort(&list);
+	lw_game_list_set_look(&list, look);
+	LW_LOGI(MOD, "game list: shown as %s", lw_list_layout_name(look->layout));
 	/* With a consoles screen (more than one console): its name in the
 	 * title, and HOME goes back to it. */
 	if (n > 1)
@@ -707,7 +764,9 @@ enum lw_wii_list lw_wii_game_list(const char *base, const struct lw_wii_console 
 		LW_LOGE(MOD, "the screen (%dx%d) is too small for the list", w, h);
 		goto done;
 	}
+	lw_wii_covers_open(base, consoles[console].system);
 	result = run_screen(&sc, stop, test_keys, shown ? NULL : test_shot);
+	lw_wii_covers_close(); /* their memory, for the game */
 	if (result == LW_WII_LIST_PICKED) {
 		const char *name = lw_game_list_selected(&list);
 		bool own = lw_game_list_selected_folder(&list) == FROM_OWN;

@@ -1,30 +1,42 @@
-/* The game list (#78): the games in a folder, one to pick with the
- * controller, when the program starts without a game. Kept simple on
- * purpose: the launcher (#16) replaces it as the main way in, and this list
- * stays as the fallback.
+/* The game list (#78, #16): a console's games, one to pick with the
+ * controller, with their box art (#128, core/cover.h).
  *
  *   lw_game_list_init(&list)
  *   lw_game_list_add(&list, name) for each file (lw_game_list_is_game)
  *   lw_game_list_sort(&list)
  *   lw_game_list_set_console(&list, "Game Boy")  optional (#115)
+ *   lw_game_list_set_look(&list, &look)           optional: core/list_look.h
  *   lw_game_list_select(&list, last_played)      optional: start on it
  *   each refresh:
  *     switch (lw_game_list_input(&list, buttons, now_ms)) ...
- *     if it changed, lw_game_list_draw(&list, pixels, pitch, w, h)
+ *     if it changed, or lw_game_list_marquee_due(&list, now_ms):
+ *       n = lw_game_list_slots(&list, w, h, slots, LW_GAME_LIST_SLOTS)
+ *       for a slot whose game's cover is LW_COVER_UNKNOWN: look for it,
+ *         lw_game_list_set_cover(&list, game, w, h) (0, 0: none), and ask
+ *         the slots again (a cover's shape moves its frame)
+ *       lw_game_list_draw(&list, pixels, pitch, w, h, now_ms)
+ *       draw each slot's cover (LW_COVER_SHOWN) at its cover rectangle,
+ *       then the pixels over them: see lw_game_list_draw
  *   lw_game_list_free(&list)
  *
- * Moving: up and down one game, left and right one page; A picks the
- * selected game. Presses and repeats as core/nav.h: a button already held
- * at the first input (the A that started the program from the Homebrew
- * Channel, a direction) does nothing until released.
- * Start does not pick: on the GameCube controller, Start + Z is the way
- * out. Quitting (HOME, Start + Z) is the platform's.
+ * The layouts are the maintainer's choice from an HTML preview
+ * (2026-12-11): the carousel (default), grids of 4 x 2, 5 x 2 and 6 x 3,
+ * and the list with the selected game's cover. Moving: left and right one
+ * game, up and down ten in the carousel and a row in a grid; in the list,
+ * up and down one game and left and right a page. A picks the selected
+ * game. Presses and repeats as core/nav.h: a button already held at the
+ * first input (the A that started the program from the Homebrew Channel,
+ * a direction) does nothing until released. Start does not pick: on the
+ * GameCube controller, Start + Z is the way out. Quitting (HOME, Start +
+ * Z) is the platform's.
  *
  * The screen follows the visual prototype (#16) and the notes (core/osd.h):
  * the Castlevania palette, 16 px letters on a 640x480 screen (whole steps
  * larger on a larger one), inside a CRT's safe area. Names are shown
  * without their extension (".zip" too: Game.zip shows as "Game"), cut
- * with "..." when too long.
+ * with "..." when too long; the selected game's scrolls instead (a
+ * marquee: 1 s still at its start, 40 px a second to its end, 1 s still,
+ * and again).
  *
  * Pure C, no platform: unit tested on Linux (tests/unit/test_game_list.c).
  * Allocates when adding names (not in the frame path: the game has not
@@ -37,6 +49,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "core/cover.h"
+#include "core/list_look.h"
 #include "core/nav.h"
 
 #define LW_GAME_LIST_MAX 2000 /* games kept; the rest of a bigger folder (in its order) is left out */
@@ -44,6 +58,8 @@
 #define LW_GAME_LIST_TITLE_MAX 47
 #define LW_GAME_LIST_REPEAT_DELAY_MS LW_NAV_REPEAT_DELAY_MS
 #define LW_GAME_LIST_REPEAT_MS LW_NAV_REPEAT_MS
+#define LW_GAME_LIST_SLOTS 18 /* covers a screen shows at most: the 6 x 3 grid */
+#define LW_GAME_LIST_CONSOLE_MAX 31
 
 /* Buttons: core/nav.h's (left and right: a page; BACK does nothing). */
 enum {
@@ -60,15 +76,41 @@ enum lw_list_action {
 	LW_LIST_PICKED   /* the selected game was picked */
 };
 
+enum lw_cover_state {
+	LW_COVER_UNKNOWN, /* not looked for yet */
+	LW_COVER_NONE,    /* the game has none (or it could not be read) */
+	LW_COVER_SHOWN    /* the platform has it: its size known */
+};
+
+struct lw_list_cover {
+	uint16_t w, h;
+	unsigned char state; /* enum lw_cover_state */
+};
+
+/* A game the screen shows with a cover (or the box in its place). */
+struct lw_list_slot {
+	size_t game;
+	struct lw_cover_rect box;   /* the room for its cover */
+	struct lw_cover_rect cover; /* where its cover goes (LW_COVER_SHOWN), or its box's */
+	bool selected;
+	bool dimmed;                /* drawn dimmed: the pixels over it are half see-through */
+};
+
 struct lw_game_list {
 	char **names;  /* file names, as added; after each one's NUL, its folder (a byte) */
+	struct lw_list_cover *covers; /* one per name, after the sort */
 	size_t count, cap;
 	size_t left_out; /* names not kept (LW_GAME_LIST_MAX, too long, no memory) */
 	size_t selected;
-	size_t top;    /* the first name shown */
-	size_t rows;   /* names a screen shows: set by lw_game_list_draw */
+	size_t top;    /* the first name (list) or row (grid) shown */
+	size_t rows;   /* names a page of the list holds: set by lw_game_list_slots */
 	char title[LW_GAME_LIST_TITLE_MAX + 1]; /* "" until lw_game_list_set_console */
+	char console[LW_GAME_LIST_CONSOLE_MAX + 1]; /* for a box without a cover */
+	struct lw_list_look look;
 	struct lw_nav nav;
+	uint32_t marquee_t0; /* when the selection last moved (or the first draw) */
+	bool marquee_started;
+	int marquee_drawn;   /* the selected name's offset last drawn (-1: it fits) */
 };
 
 void lw_game_list_init(struct lw_game_list *l);
@@ -103,6 +145,13 @@ void lw_game_list_sort(struct lw_game_list *l);
  * and "HOME: back" (a program with one console has no consoles screen). */
 void lw_game_list_set_console(struct lw_game_list *l, const char *console);
 
+/* How the games are shown (core/list_look.h); the defaults until then. */
+void lw_game_list_set_look(struct lw_game_list *l, const struct lw_list_look *look);
+
+/* A game's cover: its picture's size (both 0: it has none). */
+void lw_game_list_set_cover(struct lw_game_list *l, size_t game, unsigned w, unsigned h);
+enum lw_cover_state lw_game_list_cover_state(const struct lw_game_list *l, size_t game);
+
 /* Selects the game of that file name, if there is one. */
 bool lw_game_list_select(struct lw_game_list *l, const char *name);
 
@@ -114,11 +163,27 @@ unsigned lw_game_list_selected_folder(const struct lw_game_list *l);
 /* The buttons held now (LW_LIST_* mask) and the time. */
 enum lw_list_action lw_game_list_input(struct lw_game_list *l, unsigned buttons, uint32_t now_ms);
 
-/* How many names a screen of w x h pixels shows (0: too small). */
+/* How many names a page of the list shows on a screen of w x h pixels (0:
+ * too small for any layout). */
 size_t lw_game_list_rows(int w, int h);
 
-/* Draws the whole screen: w x h ARGB8888 values, pitch values per row.
- * Scrolls so that the selection is shown. */
-void lw_game_list_draw(struct lw_game_list *l, uint32_t *pixels, size_t pitch, int w, int h);
+/* The games the screen shows with a cover, at most max (LW_GAME_LIST_SLOTS
+ * is enough), in out: their number. Scrolls so that the selection is
+ * shown. */
+size_t lw_game_list_slots(struct lw_game_list *l, int w, int h, struct lw_list_slot *out,
+                          size_t max);
+
+/* Draws the whole screen: w x h ARGB8888 values, pitch values per row, at
+ * now_ms (the marquee). A shown cover's rectangle is left see-through
+ * (alpha 0), or the panel's colour at alpha LW_GAME_LIST_DIM_ALPHA when
+ * it is dimmed: the platform draws the covers first and these pixels over
+ * them, blended by their alpha. Everything else is opaque. */
+#define LW_GAME_LIST_DIM_ALPHA 140 /* 0.55: the preview's */
+void lw_game_list_draw(struct lw_game_list *l, uint32_t *pixels, size_t pitch, int w, int h,
+                       uint32_t now_ms);
+
+/* Whether the selected name's marquee has moved since it was last drawn:
+ * time to draw again. */
+bool lw_game_list_marquee_due(struct lw_game_list *l, int w, int h, uint32_t now_ms);
 
 #endif

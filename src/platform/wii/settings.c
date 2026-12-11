@@ -55,6 +55,10 @@ void lw_wii_settings_load(const char *base, struct lw_settings *s)
 	text[n] = '\0';
 	lw_settings_parse(text, s);
 	LW_LOGI(MOD, "settings from %s: achievements %s", path, s->achievements ? "on" : "off");
+	LW_LOGI(MOD, "settings: the game list as %s, names %s, a game without a cover with %s, "
+	        "the others %s", lw_list_layout_name(s->look.layout),
+	        s->look.names_each ? "under each cover" : "of the selected game only",
+	        s->look.no_cover_name ? "its name" : "the console's", s->look.dim_others ? "dimmed" : "not dimmed");
 	for (i = 0; i < s->n_roms; i++)
 		LW_LOGI(MOD, "settings: the %s games in %s", s->roms[i].system, s->roms[i].path);
 	if (s->roms_skipped)

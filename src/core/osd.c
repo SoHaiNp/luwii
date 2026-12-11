@@ -346,6 +346,28 @@ static void draw_line(uint32_t *pixels, size_t pitch, const struct lw_osd_box *b
 	}
 }
 
+size_t lw_osd_latin1(char *out, size_t cap, const char *text)
+{
+	if (!cap)
+		return 0;
+	to_latin1(out, cap, text, false);
+	return strlen(out);
+}
+
+void lw_osd_text_latin1(uint32_t *pixels, size_t pitch, int w, int h, int x, int y, int scale,
+                        const char *latin1, int n, uint32_t color)
+{
+	struct lw_osd_box screen;
+	int col = 0;
+
+	screen.x = screen.y = 0;
+	screen.w = w;
+	screen.h = h;
+	screen.scale = scale;
+	screen.compact = false;
+	put(pixels, pitch, &screen, x, y, &col, latin1, n, color);
+}
+
 int lw_osd_scale(int w, int h)
 {
 	return scale_for(w, h);

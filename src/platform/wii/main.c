@@ -2109,7 +2109,7 @@ int main(int argc, char **argv)
 		}
 		if (from_list) {
 			switch (video_ok ? lw_wii_game_list(base, consoles, n_consoles, console, extensions,
-			                                    stop_requested, list_keys,
+			                                    &settings.look, stop_requested, list_keys,
 			                                    games ? NULL : list_shot, rom_path,
 			                                    sizeof rom_path)
 			                 : LW_WII_LIST_FAILED) {
