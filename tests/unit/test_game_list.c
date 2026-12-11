@@ -513,14 +513,15 @@ static void details_checks(const char *ref, const char *out, bool update)
 	/* HOME (the platform's): closes them. */
 	CHECK(press(&l, LW_LIST_PICK, 3600) == LW_LIST_DETAILS);
 	CHECK(lw_game_list_close_details(&l) && !l.details);
-	/* Continue's question: only when the battery save is more than
-	 * LW_GAME_LIST_NEWER_S after the state (FAT's 2 s steps, a save that
-	 * reached the card just after the state). The question's dates:
-	 * 1797450000 is Dec 16, 19:40 and 1797275000 Dec 14, 19:03 (the
-	 * console's clock, kept as UTC). */
+	/* Continue's question: only when the battery save is after the state
+	 * (a second is enough) and not inside it. The question's dates:
+	 * 1797450000 is 16 Dec 2026, 19:40 and 1797275000 14 Dec 2026, 19:03
+	 * (the console's clock, kept as UTC). */
 	CHECK(press(&l, LW_LIST_PICK, 3632) == LW_LIST_DETAILS);
-	set_saves(&l, true, 1u << 4, 4, 1797284400LL + LW_GAME_LIST_NEWER_S, 1797284400LL);
-	CHECK(!lw_game_list_save_newer(&l));
+	set_saves(&l, true, 1u << 4, 4, 1797284400LL, 1797284400LL);
+	CHECK(!lw_game_list_save_newer(&l)); /* the same time */
+	set_saves(&l, true, 1u << 4, 4, 1797284400LL + 1, 1797284400LL);
+	CHECK(lw_game_list_save_newer(&l));
 	set_saves(&l, false, 1u << 4, 4, 1797284400LL + 100, 1797284400LL);
 	CHECK(!lw_game_list_save_newer(&l)); /* no battery save */
 	set_saves(&l, true, 1u << 4, 4, 1797284400LL + 100, 0);
@@ -568,15 +569,26 @@ static void details_checks(const char *ref, const char *out, bool update)
 	set_saves(&l, true, 1u << 4, 4, 1797275000LL, 1797450000LL);
 	CHECK(press(&l, LW_LIST_RIGHT, 4112) == LW_LIST_MOVED);
 	CHECK(press(&l, LW_LIST_PICK, 4144) == LW_LIST_CONTINUE && !l.asking);
-	/* The question on PAL and twice the size: on the screen. */
+	/* The question on PAL and twice the size: its box's gold corners and
+	 * Cancel's gold (selected) inside the screen, the rest dimmed. */
 	{
-		static const int qs[][2] = { { 640, 528 }, { 1280, 960 } };
+		static const int qs[][3] = { { 640, 528, 1 }, { 1280, 960, 2 } };
 
 		for (k = 0; k < 2; k++) {
+			int w = qs[k][0], h = qs[k][1], s = qs[k][2];
+			int bx = w / 2 - 264 * s, by = 104 * s, bw = 528 * s, bh = 272 * s;
+			int cx = w / 2 - 12 * s - 80 * s, cy = by + bh - 64 * s + 20 * s;
+
 			l.asking = true;
-			lw_game_list_draw(&l, pix, (size_t)qs[k][0], qs[k][0], qs[k][1], 0);
-			CHECK(pix[(size_t)(qs[k][1] / 2) * (size_t)qs[k][0] + (size_t)(qs[k][0] / 2)] >> 24 ==
-			      0xFF);
+			l.ask_button = 0;
+			lw_game_list_draw(&l, pix, (size_t)w, w, h, 0);
+			CHECK(bx >= 0 && by + bh <= h);
+			CHECK(pix[(size_t)by * (size_t)w + (size_t)bx] == LW_OSD_COLOR_GOLD);
+			CHECK(pix[(size_t)(by + bh - 1) * (size_t)w + (size_t)(bx + bw - 1)] ==
+			      LW_OSD_COLOR_GOLD);
+			CHECK(pix[(size_t)cy * (size_t)w + (size_t)(cx - 70 * s)] == LW_OSD_COLOR_GOLD);
+			CHECK(pix[(size_t)(by - 1) * (size_t)w + (size_t)bx] != LW_OSD_COLOR_GOLD);
+			CHECK(count_alpha(w, h, 0) == 0);
 		}
 		l.asking = false;
 	}

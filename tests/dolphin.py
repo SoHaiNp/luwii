@@ -2494,7 +2494,7 @@ def run_home_menu(dol, outdir):
 STATES = os.path.join("states", "gb", "gambatte")
 STATE_FRAMES = 240
 # The details' newer battery save: the HOME menus 7 s apart (the battery
-# save then reaches the card well over LW_GAME_LIST_NEWER_S after the state).
+# save then reaches the card well after the state, on FAT's 2 s times).
 DETAILS_GAP = 420
 DETAILS_FRAMES = 30 + 2 * DETAILS_GAP + 60
 HELD_FRAMES = 30 + 3 * DETAILS_GAP + 60
@@ -2646,6 +2646,7 @@ def run_details(dol, outdir):
                               "game list: Continue asks first",
                               "game list: Continue not asked: back to the details",
                               "game list: Continue asks first",
+                              "game list: Continue confirmed: the battery save will be replaced",
                               "game list: Continue, from its save state in slot 1",
                               "[state] I loaded slot 1: ", "pacing: "], "newer save")
     count = battery_rom.counter(open(srm, "rb").read()) if os.path.isfile(srm) else None

@@ -328,7 +328,7 @@ bool lw_game_list_save_newer(const struct lw_game_list *l)
 	const struct lw_list_saves *v = &l->saves;
 
 	return v->battery && v->states && !v->held && v->battery_time > 0 && v->state_time > 0 &&
-	       v->battery_time > v->state_time + LW_GAME_LIST_NEWER_S;
+	       v->battery_time > v->state_time;
 }
 
 bool lw_game_list_close_details(struct lw_game_list *l)
@@ -1064,7 +1064,7 @@ static void draw_details(struct lw_game_list *l, uint32_t *pixels, size_t pitch,
 	text_at(pixels, pitch, w, h, MARGIN_X * s, DET_HINT_Y * s, s, shown, COLOR_DIM);
 }
 
-/* "Dec 10, 21:40": a file's time as the console's clock wrote it (a Wii
+/* "10 Dec 2026, 21:40" (the HOME menu's slots' order): a file's time as the console's clock wrote it (a Wii
  * has no time zone: its local time is kept as if it were UTC). */
 static void when_words(long long t, char *out, size_t size)
 {
@@ -1077,7 +1077,8 @@ static void when_words(long long t, char *out, size_t size)
 		snprintf(out, size, "unknown");
 		return;
 	}
-	snprintf(out, size, "%s %d, %02d:%02d", months[tm.tm_mon], tm.tm_mday, tm.tm_hour, tm.tm_min);
+	snprintf(out, size, "%d %s %d, %02d:%02d", tm.tm_mday, months[tm.tm_mon], tm.tm_year + 1900,
+	         tm.tm_hour, tm.tm_min);
 }
 
 /* Continue's question over the details, dimmed as the HOME menu dims the

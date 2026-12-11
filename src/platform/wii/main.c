@@ -1053,9 +1053,10 @@ static enum lw_savestate_result home_save_state(unsigned slot)
 	struct lw_savestate_frame frame = { last.pixels, last.width, last.height, last.pitch,
 		                            last.format };
 
-	/* The battery save's changes not yet written go first: a save made in
-	 * the game just before is then not newer than the state on the card
-	 * (the details' Continue asks when it is, #16). */
+	/* The battery save's changes not yet handed over go to the save
+	 * writer first, so they usually reach the card before the state (the
+	 * details' Continue compares the two, #16; one that lands after it
+	 * holds the state's save RAM, so it asks nothing for it). */
 	(void)lw_battery_flush(&battery, clock_ms());
 	return lw_savestate_save(slot, &frame);
 }

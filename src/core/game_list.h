@@ -35,8 +35,8 @@
  * Play, Continue (from its newest save state; dimmed without one) and
  * Back. Left and right move between them, A presses one, B (and HOME,
  * through lw_game_list_close_details) goes back to the list on that game.
- * When the battery save was written after that state (more than
- * LW_GAME_LIST_NEWER_S later) and is not the one inside it, Continue
+ * When the battery save was written after that state and is not the one
+ * inside it (the platform reads both then), Continue
  * would put the state's older save back: the line under the buttons says
  * so, and Continue asks first
  * (Cancel selected; B, HOME and Cancel go back to the details), with the
@@ -78,10 +78,6 @@
 #define LW_GAME_LIST_SLOTS 18 /* covers a screen shows at most: the 6 x 3 grid */
 #define LW_GAME_LIST_CONSOLE_MAX 31
 #define LW_GAME_LIST_STATE_SLOTS 10 /* core/savestate.h's LW_SAVESTATE_SLOTS */
-/* A battery save this many seconds after the state, or more, is newer:
- * FAT keeps a file's time in steps of 2 s, and a save made just before the
- * state may reach the card a little after it. */
-#define LW_GAME_LIST_NEWER_S 5
 
 /* Buttons: core/nav.h's (what each moves depends on the layout: see
  * above; BACK closes the details). */
@@ -211,10 +207,11 @@ enum lw_cover_state lw_game_list_cover_state(const struct lw_game_list *l, size_
 /* The selected game's saves, for its details (after LW_LIST_DETAILS):
  * copied (slots past LW_GAME_LIST_STATE_SLOTS dropped). */
 void lw_game_list_set_saves(struct lw_game_list *l, const struct lw_list_saves *saves);
-/* Whether the battery save is newer than the state Continue loads (more
- * than LW_GAME_LIST_NEWER_S later) and not held in it: Continue then asks
- * first. (A state loaded writes its save over the battery save, newer
- * then but the same: no question for it.) */
+/* Whether the battery save is newer than the state Continue loads and not
+ * held in it: Continue then asks first. (A state loaded writes its save
+ * over the battery save, newer then but the same; a battery write handed
+ * over just before a state may reach the card just after it, the same
+ * too: no question for them. The times alone say only when to compare.) */
 bool lw_game_list_save_newer(const struct lw_game_list *l);
 /* Closes Continue's question, else the details (HOME there): one step
  * back. false if neither was open (HOME is then the platform's way out). */

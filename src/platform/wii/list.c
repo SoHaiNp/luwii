@@ -770,7 +770,8 @@ static void find_saves(struct list_screen *ls)
 	v.state_time = (long long)when;
 	lw_game_list_set_saves(ls->l, &v);
 	/* Newer by the times: read both, only then (a state loaded since
-	 * wrote its own save over the battery save). */
+	 * wrote its own save over the battery save; a write handed over just
+	 * before the state may land just after it). */
 	if (lw_game_list_save_newer(ls->l)) {
 		v.held = save_held(srm, dir, name, v.newest);
 		compared = true;
@@ -789,9 +790,12 @@ static enum screen_step list_input(void *ctx, unsigned buttons, uint32_t now_ms)
 	bool asking = ls->l->asking;
 	enum lw_list_action action = lw_game_list_input(ls->l, buttons, now_ms);
 
-	if (ls->l->asking != asking)
-		LW_LOGI(MOD, "game list: Continue %s", ls->l->asking ? "asks first (the battery save is newer)"
-		                                                     : "not asked: back to the details");
+	if (!asking && ls->l->asking)
+		LW_LOGI(MOD, "game list: Continue asks first (the battery save is newer)");
+	else if (asking && !ls->l->asking)
+		LW_LOGI(MOD, "game list: Continue %s", action == LW_LIST_CONTINUE
+		                                               ? "confirmed: the battery save will be replaced"
+		                                               : "not asked: back to the details");
 	switch (action) {
 	case LW_LIST_DETAILS:
 		find_saves(ls);
@@ -814,10 +818,12 @@ static enum screen_step list_input(void *ctx, unsigned buttons, uint32_t now_ms)
 static bool list_home(void *ctx)
 {
 	struct list_screen *ls = ctx;
+	bool asking = ls->l->asking;
 
 	if (!lw_game_list_close_details(ls->l))
 		return false;
-	LW_LOGI(MOD, "game list: details closed by HOME");
+	LW_LOGI(MOD, "game list: %s by HOME",
+	        asking ? "Continue not asked: back to the details" : "details closed");
 	return true;
 }
 
