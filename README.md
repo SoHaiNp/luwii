@@ -44,6 +44,7 @@ The [Wiki](https://github.com/SoHaiNp/luwii/wiki/Installing) has the full guide,
 - [Architecture](docs/architecture.md): goals, shape, source layout, milestones
 - [Adding a core](docs/cores.md): what a core needs, and the checklist
 - [Benchmark](docs/benchmark.md): what a core costs per frame on a real Wii, and how to compare cores
+- [Covers](docs/covers.md): box art on the card, its file format, and `tools/covers.py`
 - [AGENTS.md](AGENTS.md): the rules for every change, by a person or an AI agent
 
 ## Use of AI

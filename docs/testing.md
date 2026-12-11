@@ -21,7 +21,8 @@ It runs, in this order (Makefile, target `test`):
 3. the HTTP test (`tests/http_live.py`);
 4. every core's tests (`CORE_TESTS` in `cores/<core>.mk`), with the one program that holds them all: Gambatte's, the achievements test, `tests/cheevos_live.py`, the picture tests, `tests/acid2.py`, and the battery save test, `tests/battery.py`; FCEUmm's, [the NES test](#the-nes-test), `tests/nes.py`; then `test_cores` (#115, `tests/unit/test_cores.c`): a Game Boy game (dmg-acid2), a NES game (`tests/nes_rom.py`'s), the GB game and the NES game again, in one process as the Wii plays them; each game must go to its core and show the same frame 180 both times (a core's state kept apart from the other's), at its own frame rate. Under `SANITIZE=1` it has its own leak suppression for Gambatte's resampler (`tests/lsan-test-cores.supp`; see [cores.md](cores.md#problems-met));
 5. the license script's test (`tests/check_licenses.py`);
-6. the release test (`tests/release.py`).
+6. the release test (`tests/release.py`);
+7. the covers test (`tests/covers.py`).
 
 Python scripts use the standard library only. Output goes to `build/test-output/` (the emulator frames as PNG files); CI uploads it as the `test-output` artifact.
 
@@ -186,6 +187,27 @@ Among those that must pass: a GPL-3.0 file in the core that is not linked, a map
 With `--elf` it writes a second zip, `luwii.elf` with the app's licenses, its source (`luwii-source.tar.gz`, the app's) and a README; a file that is not an ELF stops both zips, and `--elf` alone is refused.
 
 It also checks `tools/release-notes.py`: only its version's section, never one still marked unreleased or missing, trailing link definitions dropped, the install line printed. And the real `meta.xml` and `CHANGELOG.md` must carry the program's version, and `icon.png` must be a 128x48 PNG.
+
+### The covers test
+
+`tests/covers.py` checks `tools/covers.py` (#128, [covers.md](covers.md)) offline: a made-up card, with made-up No-Intro lists and thumbnails served from a local HTTP server (`--database-url`, `--thumbnails-url`).
+
+- **PNG:** each colour type and depth the tool reads (1-bit grey, RGB, a palette with transparency, 16-bit grey with alpha, RGBA, interlaced) reads back to its pixels; a GIF is refused.
+- **Fitting:** a picture is shrunk into 168×240 by averaging, its shape kept, never enlarged; transparency goes on the panel colour.
+- **CMPR:** the header and size. A flat picture and a two-colour block come back exact (after RGB565), and a gradient comes back close (over 35 dB). A 13×10 picture is padded to 16×16.
+- **A run:**
+  - The games come from a console's folder, the folder of `roms.gb` in `settings.cfg`, and `luwii/roms/`.
+  - They are named by CRC (a `.nes` with its header, a game in a `.zip`) or by file name (a hack, to its USA release; a name that only one title starts with). A name that two titles start with is not guessed, and a game nobody knows is said.
+  - A thumbnail that is a libretro-thumbnails link is followed. A `--from` picture named after the ROM is used.
+  - A player's `.png` is never touched, and one the Wii cannot read is said. No `.tmp` is left.
+- **Runs again:**
+  - A second run makes nothing and downloads nothing.
+  - `--dry-run` writes nothing.
+  - `--offline` downloads nothing and uses what an earlier run kept.
+  - `--replace` makes the `.cmp` again.
+  - `--console` limits the run to one console.
+  - A folder without `luwii/` is refused, and a `usb:/` folder without `--usb` is said and skipped.
+- **The consoles** the tool knows are the cores' `CORE_SYSTEM` (`cores/*.mk`): a new core needs a line in its `CONSOLES`.
 
 ## `make SANITIZE=1 test`
 

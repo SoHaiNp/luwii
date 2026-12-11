@@ -431,6 +431,7 @@ ifeq ($(PROGRAM),luwii)
 endif
 	python3 tests/check_licenses.py --out $(TEST_OUT)/licenses
 	python3 tests/release.py --out $(TEST_OUT)/release
+	python3 tests/covers.py --out $(TEST_OUT)/covers
 
 # The licenses of everything linked into the Linux programs (#54), from their
 # link maps: warnings only, as they are not distributed, and the PC's own
